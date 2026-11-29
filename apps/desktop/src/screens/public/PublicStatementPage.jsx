@@ -11,6 +11,7 @@ import {
   Layers, DownloadCloud
 } from "lucide-react";
 import { getWebSafeImageUrl } from "../../utils/photoStorage";
+import { downloadOrPrintA4Statement } from "../../utils/statementPdfGenerator";
 
 export default function PublicStatementPage() {
   const { partyId } = useParams();
@@ -299,6 +300,15 @@ export default function PublicStatementPage() {
             <div className="flex items-center gap-2 print:hidden w-full sm:w-auto justify-end">
               <button
                 type="button"
+                onClick={() => downloadOrPrintA4Statement(party, data, transactions, company)}
+                className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-md cursor-pointer active:scale-95"
+                title="A4 साइज में PDF स्टेटमेंट डाउनलोड या प्रिंट करें"
+              >
+                <Download size={14} />
+                <span>📄 A4 PDF</span>
+              </button>
+              <button
+                type="button"
                 onClick={handleExportExcel}
                 className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-md cursor-pointer"
                 title="Excel फाइल डाउनलोड करें (फोटो लिंक सहित)"
@@ -308,12 +318,12 @@ export default function PublicStatementPage() {
               </button>
               <button
                 type="button"
-                onClick={() => window.print()}
+                onClick={() => downloadOrPrintA4Statement(party, data, transactions, company)}
                 className="px-3 py-2 bg-white/10 hover:bg-white/20 text-white border border-white/20 rounded-xl text-xs font-bold transition flex items-center gap-1.5 shadow-md cursor-pointer"
                 title="प्रिंट या PDF डाउनलोड करें"
               >
                 <Printer size={15} />
-                <span>PDF / Print</span>
+                <span>Print</span>
               </button>
             </div>
           </div>
@@ -364,6 +374,23 @@ export default function PublicStatementPage() {
                 </div>
               )}
             </div>
+          </div>
+
+          {/* Quick Action Bar inside Hero Card (Mobile-First 1-Click A4 Download) */}
+          <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 print:hidden">
+            <div className="flex items-center gap-2 text-xs text-slate-600 font-medium">
+              <span className="text-base">📄</span>
+              <span><strong>A4 खाता विवरण:</strong> अपने मोबाइल या कंप्यूटर में आधिकारिक A4 लेजर स्टेटमेंट PDF डाउनलोड करें।</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => downloadOrPrintA4Statement(party, data, transactions, company)}
+              className="px-4 py-2 bg-gradient-to-r from-blue-700 to-indigo-700 hover:from-blue-800 hover:to-indigo-800 text-white font-extrabold text-xs rounded-xl shadow-md transition flex items-center gap-1.5 cursor-pointer active:scale-95"
+              title="A4 साइज में आधिकारिक खाता विवरण डाउनलोड करें"
+            >
+              <Download size={14} />
+              <span>📥 A4 PDF स्टेटमेंट डाउनलोड करें</span>
+            </button>
           </div>
         </div>
 

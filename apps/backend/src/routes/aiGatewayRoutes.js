@@ -3,20 +3,37 @@
 import express from 'express';
 import {
   searchProductByName,
+  getProductStock,
   getCustomerHistoryByPhone,
-  createQuotationForAI,
-  getProductStock
+  checkCallEligibility,
+  getDebtorCallingQueue,
+  logAICallResult,
+  getContactsDirectory,
+  createTradeContact,
+  createQuotationForAI
 } from '../controllers/aiGatewayController.js';
-import { protectAIGateway } from '../middleware/authmiddleware.js'; // AI के लिए नया, सुरक्षित middleware
+import { protectAIGateway } from '../middleware/authmiddleware.js';
 
 const router = express.Router();
 
-// यह एक सीक्रेट API Key से सुरक्षित है ताकि केवल आपका व्हाट्सएप कंट्रोलर ही इसे एक्सेस कर सके
+// Protected with internal API token / API key
 router.use(protectAIGateway);
 
-// AI की क्षमताओं के अनुसार रूट्स
+// 🔍 1. Product & Stock Lookup
 router.get('/products/search', searchProductByName);
 router.get('/products/stock', getProductStock);
+
+// 📞 2. AI Calling Agent: Live Balance, Eligibility Check & Queue
+router.get('/customer/balance', checkCallEligibility);
+router.get('/customer/call-eligibility', checkCallEligibility);
+router.get('/calling/debtor-queue', getDebtorCallingQueue);
+router.post('/calling/call-log', logAICallResult);
+
+// 📇 3. Unified Tradesmen & Business Contacts Directory
+router.get('/contacts/directory', getContactsDirectory);
+router.post('/contacts/create', createTradeContact);
+
+// 📜 4. Customer History & Quotation
 router.get('/customers/history', getCustomerHistoryByPhone);
 router.post('/quotations/create', createQuotationForAI);
 

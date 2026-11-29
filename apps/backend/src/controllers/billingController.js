@@ -1,3 +1,4 @@
+import crypto from "crypto";
 import axios from "axios";
 import { GoogleGenerativeAI } from "@google/generative-ai";
 import Bill from "../model/bill.js";
@@ -156,6 +157,8 @@ export const createBill = async (req, res) => {
 
     // 🛡️ GENERATE LEGAL PROMISSORY NOTE & DELIVERY OTP (IT Act 2000 Section 10A)
     let otpCode = "";
+    let approvalToken = "";
+    let approvalLink = "";
     let legalAgreementText = "";
     let otpExpiresAt = null;
     let handoverStatus = isUdhar 
@@ -165,12 +168,16 @@ export const createBill = async (req, res) => {
     const finalDueDate = dueDate || (isUdhar ? new Date(Date.now() + 15 * 86400000) : undefined);
 
     if (shouldProtectWithOtp) {
-      // 4-digit secure numeric OTP
+      // 4-digit secure numeric OTP (for customer-only on-screen reveal or emergency fallback)
       otpCode = Math.floor(1000 + Math.random() * 9000).toString();
       otpExpiresAt = new Date(Date.now() + 30 * 60 * 1000); // 30 minutes validity
+      approvalToken = crypto.randomBytes(16).toString("hex");
+
+      const frontendBase = process.env.FRONTEND_URL || "https://monorapo-accountingapp-1-web.vercel.app";
+      approvalLink = `${frontendBase}/approve-udhar/${approvalToken}`;
       
       const custNameDisplay = (pName || "ग्राहक").trim();
-      const shopName = company.name || "हमारी फर्म";
+      const shopName = company?.name || "हमारी फर्म";
       const dueDateDisplay = finalDueDate 
         ? new Date(finalDueDate).toLocaleDateString("hi-IN", { day: 'numeric', month: 'short', year: 'numeric' }) 
         : "15 दिन";
@@ -188,10 +195,10 @@ export const createBill = async (req, res) => {
 • स्वीकृत क्रेडिट लिमिट: *₹${creditLineSnapshot.sanctionedLimit.toLocaleString('en-IN')}*
 • बची हुई उपलब्ध लिमिट: *₹${creditLineSnapshot.remainingLimit.toLocaleString('en-IN')}*
 
-🔐 *बिल स्वीकृति एवं डिलीवरी OTP:*
-👉 *[ ${otpCode} ]*
+🔐 *सुरक्षित उधारी स्वीकृति एवं डिलीवरी लिंक:*
+👉 ${approvalLink}
 
-_(नोट: कृपया यह OTP दुकानदार को बताकर बिल स्वीकृत करें। स्वीकृति के बाद ही आपकी शेष ₹${creditLineSnapshot.remainingLimit.toLocaleString('en-IN')} की लिमिट सक्रिय रहेगी।)_`;
+_(नोट: उपरोक्त लिंक पर क्लिक करके 1-सेकंड में बिल स्वीकार करें। स्वीकृति के बाद ही आपकी शेष ₹${creditLineSnapshot.remainingLimit.toLocaleString('en-IN')} की लिमिट सक्रिय रहेगी।)_`;
       } else {
         legalAgreementText = 
 `📜 *कानूनी उधारी वचनपत्र (IT Act 2000 Section 10A)*
@@ -200,16 +207,16 @@ _(नोट: कृपया यह OTP दुकानदार को बत�
 फर्म: *${shopName}*
 बिल संख्या: *${billNumber}*
 कुल उधारी राशि: *₹${finalBillAmount.toLocaleString('en-IN')}*
-भुगतान की देय तारीख (Due Date): *${dueDateDisplay}*
-विलंब ब्याज दर (Late Interest): *${lateInt}% प्रति माह*
+भुगतान की देय तारीख: *${dueDateDisplay}*
+विलंब ब्याज दर: *${lateInt}% प्रति माह*
 
 *वचनपत्र (Undertaking):* 
 मैं प्रमाणित करता हूँ कि मैंने उपरोक्त बिल का समस्त सामान/सेवाएं सही स्थिति में प्राप्त कर ली हैं। मैं इस बकाया राशि का भुगतान नियत देय तारीख तक करने का वचन देता हूँ। नियत तारीख तक भुगतान न होने पर ${lateInt}% प्रति माह की दर से विलंब ब्याज देय होगा।
 
-🔐 *माल हैंडओवर/प्राप्ति का OTP:*
-👉 *[ ${otpCode} ]*
+🔐 *सुरक्षित उधारी स्वीकृति एवं डिलीवरी लिंक:*
+👉 ${approvalLink}
 
-_(कृपया यह OTP दुकानदार को तभी बताएं जब आप सामान प्राप्त कर लें। OTP बताना आपकी कानूनी स्वीकृति मानी जाएगी।)_`;
+_(नोट: कृपया अपने मोबाइल पर उपरोक्त सुरक्षित लिंक खोलकर सामान प्राप्ति व उधारी स्वीकार करें।)_`;
       }
     }
 
@@ -229,10 +236,13 @@ _(कृपया यह OTP दुकानदार को तभी बता
       paymentStatus: isUdhar ? "unpaid" : "paid",
       status: req.body.status || (isUdhar ? "issued" : "paid"),
       finalAmount: finalBillAmount,
-      billImageUrl: req.body.billImageUrl,
+      billImageUrl: req.body.billImageUrl || req.body.handoverPhotoUrl || "",
+      handoverPhotoUrl: req.body.handoverPhotoUrl || req.body.billImageUrl || "",
+      handoverGeoLocation: req.body.handoverGeoLocation || null,
       dueDate: finalDueDate,
       isUdharProtected: shouldProtectWithOtp,
       otpCode,
+      approvalToken,
       otpExpiresAt,
       isOtpVerified: !shouldProtectWithOtp,
       legalAgreementText,
@@ -417,6 +427,8 @@ _(कृपया यह OTP दुकानदार को तभी बता
         udharProtection: shouldProtectWithOtp ? {
           isUdharProtected: true,
           otpCode,
+          approvalToken,
+          approvalLink,
           handoverStatus: "PENDING_OTP",
           legalAgreementText,
           customerMobile: customerMobile || req.body.customerPhone || req.body.phone,
@@ -2162,5 +2174,139 @@ export const linkItemAlias = async (req, res) => {
     res.status(500).json({ success: false, message: err.message });
   }
 };
+
+/**
+ * 🌐 PUBLIC: GET Bill by Approval Token (Customer WhatsApp Magic Link)
+ */
+export const getPublicBillApproval = async (req, res) => {
+  try {
+    const { token } = req.params;
+    if (!token) {
+      return res.status(400).json({ success: false, message: "टोकन आवश्यक है" });
+    }
+
+    const bill = await Bill.findOne({ approvalToken: token });
+    if (!bill) {
+      return res.status(404).json({ success: false, message: "बिल नहीं मिला या लिंक अमान्य है!" });
+    }
+
+    const company = await Company.findById(bill.companyId).select("name phone address gstin upiId");
+    const isExpired = bill.otpExpiresAt && new Date() > new Date(bill.otpExpiresAt);
+
+    res.json({
+      success: true,
+      alreadyApproved: bill.isOtpVerified || bill.handoverStatus === "VERIFIED_HANDED_OVER",
+      isExpired: Boolean(isExpired),
+      bill: {
+        id: bill._id,
+        billNumber: bill.billNumber,
+        date: bill.date,
+        dueDate: bill.dueDate,
+        finalAmount: bill.finalAmount,
+        customerName: bill.customerName,
+        customerMobile: bill.customerMobile,
+        lateInterestPercent: bill.lateInterestPercent,
+        items: (bill.items || []).map(it => ({
+          name: it.name,
+          quantity: it.quantity,
+          unit: it.unit || "pcs",
+          rate: it.rate,
+          total: it.total
+        })),
+        handoverPhotoUrl: bill.handoverPhotoUrl || bill.billImageUrl || "",
+        handoverStatus: bill.handoverStatus,
+        otpCode: bill.otpCode // Customer gets to see their OTP on their screen!
+      },
+      company: {
+        name: company?.name || "हमारी फर्म",
+        phone: company?.phone || "",
+        address: company?.address || "",
+        gstin: company?.gstin || ""
+      }
+    });
+  } catch (err) {
+    console.error("getPublicBillApproval error:", err);
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+/**
+ * 🌐 PUBLIC: Accept Bill Approval (Customer Clicks "Accept & Confirm Delivery")
+ */
+export const acceptPublicBillApproval = async (req, res) => {
+  try {
+    const { token } = req.params;
+    const bill = await Bill.findOne({ approvalToken: token });
+    if (!bill) {
+      return res.status(404).json({ success: false, message: "बिल नहीं मिला या लिंक अमान्य है!" });
+    }
+
+    if (bill.isOtpVerified || bill.handoverStatus === "VERIFIED_HANDED_OVER") {
+      return res.json({
+        success: true,
+        alreadyApproved: true,
+        message: "यह बिल पहले ही स्वीकृत किया जा चुका है!",
+        otpCode: bill.otpCode
+      });
+    }
+
+    // Capture Digital Evidence: IP Address, User Agent, Timestamp
+    const clientIp = req.headers['x-forwarded-for'] || req.socket?.remoteAddress || "";
+    const clientUserAgent = req.headers['user-agent'] || "";
+
+    bill.isOtpVerified = true;
+    bill.otpVerifiedAt = new Date();
+    bill.handoverStatus = "VERIFIED_HANDED_OVER";
+    bill.approvalMethod = "CUSTOMER_MAGIC_LINK";
+    bill.customerApprovedAt = new Date();
+    bill.customerIpAddress = String(clientIp).split(',')[0].trim();
+    bill.customerUserAgent = clientUserAgent;
+    bill.updatedAt = new Date();
+    await bill.save();
+
+    // Unlock party credit limit
+    await Party.updateMany(
+      { companyId: bill.companyId, pendingApprovalBillId: bill._id },
+      { $set: { hasPendingBillApproval: false, pendingApprovalBillId: null, creditLimitLockedReason: "" } }
+    );
+
+    // Sync to Supabase
+    syncBillToSupabase(bill).catch(() => {});
+
+    res.json({
+      success: true,
+      message: "✅ उधारी एवं माल प्राप्ति सफलतापूर्वक स्वीकार की गई! धन्यवाद।",
+      otpCode: bill.otpCode
+    });
+  } catch (err) {
+    console.error("acceptPublicBillApproval error:", err);
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+/**
+ * 📡 Merchant Polling: Check if bill has been verified by customer in real-time
+ */
+export const getBillApprovalStatus = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const bill = await Bill.findOne({ _id: id, companyId: req.companyId }).select("isOtpVerified handoverStatus approvalMethod customerApprovedAt otpCode");
+    if (!bill) {
+      return res.status(404).json({ success: false, message: "बिल नहीं मिला" });
+    }
+
+    res.json({
+      success: true,
+      isOtpVerified: Boolean(bill.isOtpVerified),
+      handoverStatus: bill.handoverStatus,
+      approvalMethod: bill.approvalMethod,
+      customerApprovedAt: bill.customerApprovedAt,
+      otpCode: bill.otpCode
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+};
+
 
 

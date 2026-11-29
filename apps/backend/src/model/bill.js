@@ -83,6 +83,18 @@ const billSchema = new mongoose.Schema({
   isUdharProtected: { type: Boolean, default: false },
   otpCode: { type: String, default: "" },
   otpExpiresAt: { type: Date },
+  approvalToken: { type: String, index: true },
+  approvalMethod: { type: String, default: "NONE" },
+  customerApprovedAt: { type: Date },
+  customerIpAddress: { type: String, default: "" },
+  customerUserAgent: { type: String, default: "" },
+  handoverPhotoUrl: { type: String, default: "" },
+  handoverGeoLocation: {
+    latitude: { type: Number },
+    longitude: { type: Number },
+    accuracy: { type: Number },
+    capturedAt: { type: Date }
+  },
   isOtpVerified: { type: Boolean, default: false },
   otpVerifiedAt: { type: Date },
   legalAgreementText: { type: String, default: "" },

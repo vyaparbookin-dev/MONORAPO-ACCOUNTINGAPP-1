@@ -143,17 +143,35 @@ export default function MobileFamilyExpenseModal({ isOpen, onClose, onOpenSaving
   };
 
   const isFamilyExpense = (e) => {
+    if (!e) return false;
     const type = String(e.expenseType || e.type || "").toLowerCase();
-    if (type === "operating") return false; // Strict separation: shop expense is NOT family expense
     const cat = String(e.category || "").toLowerCase();
-    const title = String(e.title || e.description || "").toLowerCase();
-    const member = String(e.familyMember || "").trim();
+    const title = String(e.title || "").toLowerCase();
+    const desc = String(e.description || e.notes || "").toLowerCase();
+    const member = String(e.familyMember || e.member || "").trim();
 
-    if (member && member !== "Shop") return true;
+    // 🛑 If assigned to a family member (not Admin/Shop/Dukan), it is ALWAYS Personal / Drawings!
+    if (member && !['admin', 'shop', 'dukan', 'दुकान'].includes(member.toLowerCase())) {
+      return true;
+    }
+
+    // 🛑 Strict separation: operating / business shop expense is NEVER family expense
+    if (type === "operating" || type === "business") return false;
+
+    // Explicit drawings / personal / family
     if (type.includes("drawing") || type.includes("ghar") || type.includes("personal") || type.includes("family")) return true;
-    if (cat.includes("ghar") || cat.includes("home") || cat.includes("family") || cat.includes("personal") || cat.includes("drawing") || cat.includes("राशन") || cat.includes("किराना") || cat.includes("दवाई") || cat.includes("दूध") || cat.includes("फीस")) return true;
-    if (title.includes("ghar") || title.includes("घर") || title.includes("personal") || title.includes("राशन") || title.includes("मम्मी") || title.includes("पापा") || title.includes("बच्चे")) return true;
-    return false;
+
+    // 🛑 Vendor / Supplier / Wholesale payments must NEVER be treated as personal / house expense!
+    if (title.includes('vendor') || title.includes('vender') || title.includes('सप्लायर') || title.includes('वेंडर') || title.includes('व्यापारी') ||
+        desc.includes('vendor') || desc.includes('vender') || desc.includes('सप्लायर') || desc.includes('वेंडर') || desc.includes('व्यापारी') ||
+        cat.includes('सप्लायर') || cat.includes('वेंडर') || cat.includes('व्यापारी') ||
+        cat.includes('बिजनेस') || title.includes('बिजनेस') || cat.includes('मजदूरी') ||
+        /\b(dukan|shop|store)\b/i.test(title) || /\b(dukan|shop|store)\b/i.test(desc)) {
+      return false;
+    }
+
+    return cat.includes("ghar") || cat.includes("home") || cat.includes("family") || cat.includes("personal") || cat.includes("drawing") || cat.includes("राशन") || cat.includes("किराना") || cat.includes("दवाई") || cat.includes("दूध") || cat.includes("फीस") || cat.includes("घरेलू") || cat.includes("पेट्रोल") || cat.includes("वाहन") || cat.includes("स्कूल") || cat.includes("कपड़े") ||
+      title.includes("ghar") || title.includes("घर") || title.includes("personal") || title.includes("राशन") || title.includes("मम्मी") || title.includes("पापा") || title.includes("बच्चे");
   };
 
   const getMemberName = (e) => {

@@ -301,6 +301,22 @@ export const addPaymentEntry = async (req, res) => {
       mongoParty.currentBalance = newPartyBal;
       mongoParty.balance = newPartyBal;
       mongoParty.updatedAt = new Date();
+
+      // 📞 AI CALLING & PROMISE-TO-PAY SYNC
+      if (type === 'received') {
+        if (req.body.nextFollowUpDate) {
+          mongoParty.nextFollowUpDate = new Date(req.body.nextFollowUpDate);
+          mongoParty.promisedAmount = Number(req.body.promisedAmount || (newPartyBal > 0 ? newPartyBal : 0));
+          mongoParty.followUpNotes = req.body.followUpNotes || notes || "";
+          mongoParty.callStatus = 'promised';
+        } else if (newPartyBal <= 0) {
+          // Full payment done: clear follow-up date and mark as paid so AI stops calling!
+          mongoParty.nextFollowUpDate = null;
+          mongoParty.promisedAmount = 0;
+          mongoParty.callStatus = 'paid';
+        }
+      }
+
       await mongoParty.save();
     }
 

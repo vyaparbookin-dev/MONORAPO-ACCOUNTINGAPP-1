@@ -14,13 +14,20 @@ import {
   verifyUdharOtp,
   resendUdharOtp,
   bypassUdharOtp,
-  linkItemAlias
+  linkItemAlias,
+  getPublicBillApproval,
+  acceptPublicBillApproval,
+  getBillApprovalStatus
 } from "../controllers/billingController.js";
 import { protect, requireCompany } from "../middleware/authmiddleware.js";
 import { validateRequest } from "../middleware/validateData.js";
 import { createBillSchema } from "../utils/validators.js";
 
 const router = express.Router();
+
+// 🌐 PUBLIC ROUTES: Customer Magic Link Udhar Approval (No merchant login required)
+router.get("/public/approval/:token", getPublicBillApproval);
+router.post("/public/approval/:token", acceptPublicBillApproval);
 
 // 🚀 SAAS LOCK
 router.use(protect);
@@ -30,6 +37,7 @@ router.route("/").post(validateRequest(createBillSchema), createBill).get(listBi
 router.post("/create", validateRequest(createBillSchema), createBill);
 
 // 🛡️ LEGAL UDHAR OTP & HANDOVER ROUTES
+router.get("/:id/approval-status", getBillApprovalStatus);
 router.post("/:id/verify-udhar-otp", verifyUdharOtp);
 router.post("/:id/resend-udhar-otp", resendUdharOtp);
 router.post("/:id/bypass-udhar-otp", bypassUdharOtp);

@@ -12,7 +12,10 @@ import {
   FileText,
   Calendar,
   Percent,
-  CheckCircle2
+  CheckCircle2,
+  Camera,
+  ExternalLink,
+  Lock
 } from "lucide-react";
 import api from "../../services/api";
 
@@ -34,6 +37,9 @@ export default function UdharOtpVerificationModal({
     ? new Date(billData.dueDate).toLocaleDateString("hi-IN", { day: "numeric", month: "short", year: "numeric" })
     : "15 दिन";
 
+  const approvalToken = billData.approvalToken || "";
+  const approvalLink = billData.approvalLink || (approvalToken ? `${window.location.origin}/approve-udhar/${approvalToken}` : "");
+
   const [otpInput, setOtpInput] = useState("");
   const [verifying, setVerifying] = useState(false);
   const [resending, setResending] = useState(false);
@@ -54,7 +60,39 @@ export default function UdharOtpVerificationModal({
     }
   }, [billData]);
 
-  // Construct default WhatsApp text if empty
+  // 📡 Real-time Polling: Check if customer tapped "Accept & Confirm" on their phone
+  useEffect(() => {
+    if (!isOpen || !billId) return;
+
+    let isSubscribed = true;
+    const intervalId = setInterval(async () => {
+      try {
+        const res = await api.get(`/api/billing/${billId}/approval-status`);
+        if (isSubscribed && res.data?.success && res.data.isOtpVerified) {
+          clearInterval(intervalId);
+          setStatusMessage({
+            type: "success",
+            text: "🎉 ग्राहक ने अपने मोबाइल से उधारी एवं डिलीवरी सफलतापूर्वक स्वीकार कर ली है!"
+          });
+          if (onVerified) {
+            onVerified({ ...billData, isOtpVerified: true, handoverStatus: "VERIFIED_HANDED_OVER" });
+          }
+          setTimeout(() => {
+            if (isSubscribed) onClose();
+          }, 2000);
+        }
+      } catch (err) {
+        // Silently ignore polling network blips
+      }
+    }, 3000);
+
+    return () => {
+      isSubscribed = false;
+      clearInterval(intervalId);
+    };
+  }, [isOpen, billId, billData, onVerified, onClose]);
+
+  // Construct secure WhatsApp text (Safe from seller snooping - plain OTP is NOT revealed!)
   const waText = currentLegalText || 
 `📜 *कानूनी उधारी वचनपत्र (IT Act 2000 Section 10A)*
 
@@ -67,12 +105,12 @@ export default function UdharOtpVerificationModal({
 *वचनपत्र (Undertaking):* 
 मैं प्रमाणित करता हूँ कि मैंने उपरोक्त बिल का समस्त सामान सही स्थिति में प्राप्त कर लिया है। मैं इस बकाया राशि का भुगतान नियत देय तारीख तक करने का वचन देता हूँ। नियत तारीख के बाद विलंब ब्याज देय होगा।
 
-🔐 *माल प्राप्ति/हैंडओवर का OTP:*
-👉 *[ ${currentOtpCode} ]*
+🔐 *उधारी स्वीकृति एवं डिलीवरी लिंक:*
+👉 ${approvalLink || "https://app.ganeshhardware.com"}
 
-_(कृपया यह OTP दुकानदार को तभी बताएं जब आप सामान प्राप्त कर लें।)_`;
+_(नोट: यह सुरक्षित लिंक केवल आपके लिए है। लिंक खोलकर 1-सेकंड में डिलीवरी स्वीकार करें।)_`;
 
-  // 1. WhatsApp Direct Share Link (Works on Normal WhatsApp & Web)
+  // 1. WhatsApp Direct Share Link
   const handleOpenWhatsApp = () => {
     if (billData.waLink) {
       window.open(billData.waLink, "_blank");
@@ -85,18 +123,18 @@ _(कृपया यह OTP दुकानदार को तभी बता
     window.open(waUrl, "_blank");
   };
 
-  // 2. Copy Legal Undertaking
-  const handleCopyLegalText = () => {
-    navigator.clipboard.writeText(waText);
+  // 2. Copy Link
+  const handleCopyLink = () => {
+    navigator.clipboard.writeText(approvalLink || waText);
     setCopied(true);
     setTimeout(() => setCopied(false), 2500);
   };
 
-  // 3. Verify OTP
+  // 3. Verify Manual OTP (Fallback if customer reveals OTP on their screen)
   const handleVerifyOtp = async (e) => {
     if (e) e.preventDefault();
     if (!otpInput.trim()) {
-      setStatusMessage({ type: "error", text: "कृपया ग्राहक द्वारा बताया गया 4-अंकों का OTP दर्ज करें!" });
+      setStatusMessage({ type: "error", text: "कृपया ग्राहक की स्क्रीन पर दिखा 4-अंकों का OTP दर्ज करें!" });
       return;
     }
 
@@ -118,7 +156,7 @@ _(कृपया यह OTP दुकानदार को तभी बता
     }
   };
 
-  // 4. Resend OTP
+  // 4. Resend OTP / Link
   const handleResendOtp = async () => {
     setResending(true);
     setStatusMessage(null);
@@ -128,7 +166,7 @@ _(कृपया यह OTP दुकानदार को तभी बता
         setCurrentOtpCode(res.data.otpCode);
         if (res.data.legalAgreementText) setCurrentLegalText(res.data.legalAgreementText);
       }
-      setStatusMessage({ type: "success", text: "नया OTP जनरेट हुआ! नीचे दिए बटन से WhatsApp पर भेजें।" });
+      setStatusMessage({ type: "success", text: "नया लिंक व कोड जनरेट हुआ! नीचे दिए बटन से WhatsApp पर भेजें।" });
     } catch (err) {
       setStatusMessage({ type: "error", text: err.response?.data?.message || "OTP दोबारा भेजने में विफल।" });
     } finally {
@@ -138,7 +176,7 @@ _(कृपया यह OTP दुकानदार को तभी बता
 
   // 5. Bypass OTP Handover
   const handleBypass = async () => {
-    if (!window.confirm("⚠️ क्या आप बिना OTP के इस उधारी बिल का माल हैंडओवर करना चाहते हैं? भविष्य में कानूनी सुरक्षा के लिए OTP सत्यापन अनुशंसित है।")) {
+    if (!window.confirm("⚠️ क्या आप बिना ग्राहक स्वीकृति के इस उधारी बिल का माल हैंडओवर करना चाहते हैं? भविष्य में कानूनी सुरक्षा के लिए डिजिटल स्वीकृति अनुशंसित है।")) {
       return;
     }
     setBypassing(true);
@@ -156,22 +194,24 @@ _(कृपया यह OTP दुकानदार को तभी बता
     }
   };
 
+  const photoToDisplay = billData.handoverPhotoUrl || billData.billImageUrl;
+
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-200">
       <div className="bg-white rounded-3xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden flex flex-col max-h-[92vh]">
         
         {/* MODAL HEADER */}
-        <div className="bg-gradient-to-r from-amber-600 to-rose-600 px-5 py-4 text-white flex justify-between items-center shrink-0">
+        <div className="bg-gradient-to-r from-amber-600 via-rose-600 to-indigo-700 px-5 py-4 text-white flex justify-between items-center shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="p-2 bg-white/20 rounded-xl backdrop-blur-xs">
               <ShieldCheck size={22} className="text-amber-100" />
             </div>
             <div>
               <h3 className="font-black text-base leading-tight">
-                कानूनी उधारी वचनपत्र एवं OTP सत्यापन
+                कानूनी उधारी एवं डिलीवरी स्वीकृति
               </h3>
               <p className="text-[11px] text-amber-100 font-medium">
-                IT Act 2000 Sec 10A • अकाट्य डिलीवरी व उधारी प्रमाण
+                IT Act 2000 Sec 10A • सुरक्षित एन्क्रिप्टेड अप्रूवल
               </p>
             </div>
           </div>
@@ -198,6 +238,7 @@ _(कृपया यह OTP दुकानदार को तभी बता
               <div className="text-right">
                 <span className="text-[10px] font-extrabold uppercase text-slate-400 block">कुल उधारी</span>
                 <span className="text-xl font-black text-rose-600">₹{totalAmt.toLocaleString("en-IN")}</span>
+                <span className="text-[10px] text-slate-500 font-mono block">बिल: {billData.billNumber}</span>
               </div>
             </div>
 
@@ -213,11 +254,30 @@ _(कृपया यह OTP दुकानदार को तभी बता
             </div>
           </div>
 
-          {/* 📋 CREDIT LINE 5-POINT DAILY BREAKDOWN */}
+          {/* HANDOVER PHOTO ATTACHMENT (IF AVAILABLE) */}
+          {photoToDisplay && (
+            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded-2xl flex items-center gap-3">
+              <img
+                src={photoToDisplay}
+                alt="Handover"
+                className="w-14 h-14 rounded-xl object-cover border border-emerald-300 shadow-xs shrink-0"
+              />
+              <div className="text-xs">
+                <div className="font-bold text-emerald-900 flex items-center gap-1">
+                  <Camera size={14} /> काउण्टर फोटो संलग्न (GPS Verified)
+                </div>
+                <p className="text-[11px] text-emerald-700 mt-0.5">
+                  सामान डिलीवरी का लाइव फोटो साक्ष्य रिकॉर्ड में सुरक्षित है।
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* 📋 CREDIT LINE 5-POINT BREAKDOWN (IF AVAILABLE) */}
           {billData.isCreditLineBill && billData.creditLineSnapshot && (
             <div className="p-3 bg-indigo-50/90 border border-indigo-200 rounded-2xl text-xs space-y-1.5 text-slate-800 animate-in fade-in">
               <span className="text-[10px] font-black uppercase text-indigo-900 block tracking-wider">
-                📋 दैनिक क्रेडिट लाइन हिसाब (Credit Line Breakdown)
+                📋 दैनिक क्रेडिट लाइन स्थिति (Credit Line Status)
               </span>
               <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
                 <div>• आज का बिल: <strong>₹{Number(billData.creditLineSnapshot.billAmount || totalAmt).toLocaleString('en-IN')}</strong></div>
@@ -231,8 +291,18 @@ _(कृपया यह OTP दुकानदार को तभी बता
             </div>
           )}
 
-          {/* WHATSAPP ACTION BUTTONS */}
-          <div className="space-y-2">
+          {/* WHATSAPP ACTION - ENCRYPTED MAGIC LINK (SELLER CANNOT FAKE OTP) */}
+          <div className="p-4 bg-emerald-50/70 border border-emerald-200 rounded-2xl space-y-3">
+            <div className="flex items-center gap-2 text-emerald-900">
+              <Lock size={16} className="text-emerald-700" />
+              <span className="text-xs font-black uppercase tracking-wide">
+                सुरक्षित ग्राहक स्वीकृति लिंक (Staff Safe)
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-600 leading-relaxed">
+              ग्राहक के WhatsApp पर सुरक्षित लिंक भेजें। ग्राहक अपने फोन पर लिंक खोलकर बिल और शर्तें देखकर 1-क्लिक में स्वीकार करेगा।
+            </p>
+
             <div className="flex gap-2">
               <button
                 type="button"
@@ -240,60 +310,47 @@ _(कृपया यह OTP दुकानदार को तभी बता
                 className="flex-1 py-3 px-4 bg-[#25D366] hover:bg-green-600 text-white font-black text-xs rounded-xl flex items-center justify-center gap-2 shadow-sm cursor-pointer active:scale-95 transition"
               >
                 <Send size={15} />
-                <span>WhatsApp पर वचनपत्र व OTP भेजें</span>
+                <span>WhatsApp पर सुरक्षित लिंक भेजें</span>
               </button>
               <button
                 type="button"
-                onClick={handleCopyLegalText}
-                className="px-3.5 py-3 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer border border-slate-200"
-                title="संदेश कॉपी करें"
+                onClick={handleCopyLink}
+                className="px-3.5 py-3 bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer border border-slate-300"
+                title="स्वीकृति लिंक कॉपी करें"
               >
                 {copied ? <Check size={16} className="text-emerald-600" /> : <Copy size={16} />}
                 <span>{copied ? "कॉपी हुआ!" : "कॉपी"}</span>
               </button>
             </div>
-            
-            {/* View Full Legal Agreement Text Toggle */}
-            <div className="text-center">
-              <button
-                type="button"
-                onClick={() => setShowLegalText(!showLegalText)}
-                className="text-[11px] font-bold text-indigo-600 hover:underline flex items-center justify-center gap-1 mx-auto cursor-pointer"
-              >
-                <FileText size={12} />
-                <span>{showLegalText ? "कानूनी वचनपत्र ड्राफ्ट छुपाएं" : "📜 पूरा कानूनी वचनपत्र ड्राफ्ट देखें"}</span>
-              </button>
-            </div>
 
-            {showLegalText && (
-              <div className="p-3 bg-slate-100 border border-slate-300 rounded-xl text-[11px] text-slate-700 font-mono whitespace-pre-wrap leading-relaxed animate-in fade-in">
-                {waText}
-              </div>
-            )}
+            {/* Waiting for customer approval pulse */}
+            <div className="flex items-center justify-center gap-2 text-[11px] font-bold text-indigo-700 py-1 bg-indigo-50/60 rounded-xl border border-indigo-100">
+              <RefreshCw size={13} className="animate-spin text-indigo-600" />
+              <span>ग्राहक के मोबाइल से स्वीकृति का इंतज़ार है (लाइव सिंक चालू)...</span>
+            </div>
           </div>
 
-          {/* OTP INPUT & VERIFICATION BOX */}
-          <div className="p-5 bg-amber-50/60 border-2 border-amber-300 rounded-2xl space-y-3 text-center">
+          {/* FALLBACK: ENTER OTP IF REVEALED ON CUSTOMER SCREEN */}
+          <div className="p-4 bg-slate-50 border border-slate-200 rounded-2xl space-y-3 text-center">
             <div>
-              <span className="text-xs font-black text-amber-900 uppercase tracking-wider block">
-                🔐 ग्राहक से OTP पूछकर दर्ज करें:
+              <span className="text-xs font-black text-slate-800 uppercase tracking-wide block">
+                वैकल्पिक: ग्राहक के फोन पर दिखा 4-अंकों का कोड दर्ज करें
               </span>
-              <p className="text-[11px] text-slate-500 mt-0.5">
-                ग्राहक को WhatsApp पर 4-अंकों का OTP भेजा गया है
+              <p className="text-[10px] text-slate-500 mt-0.5">
+                (ग्राहक के लिंक खोलने पर यह कोड उसकी स्क्रीन पर दिखाई देगा)
               </p>
             </div>
 
             <form onSubmit={handleVerifyOtp} className="space-y-3">
-              <div className="max-w-[200px] mx-auto">
+              <div className="max-w-[180px] mx-auto">
                 <input
                   type="text"
                   maxLength={4}
                   inputMode="numeric"
-                  autoFocus
                   placeholder="• • • •"
                   value={otpInput}
                   onChange={(e) => setOtpInput(e.target.value.replace(/\D/g, ""))}
-                  className="w-full py-3 text-center text-2xl font-black tracking-[0.5em] bg-white border-2 border-amber-400 rounded-2xl outline-none focus:border-indigo-600 focus:ring-2 focus:ring-indigo-300 text-slate-900 shadow-sm"
+                  className="w-full py-2.5 text-center text-xl font-black tracking-[0.4em] bg-white border border-slate-300 rounded-xl outline-none focus:border-indigo-600 focus:ring-2 focus:ring-indigo-200 text-slate-900 shadow-xs"
                 />
               </div>
 
@@ -312,10 +369,10 @@ _(कृपया यह OTP दुकानदार को तभी बता
               <button
                 type="submit"
                 disabled={verifying || otpInput.length < 4}
-                className="w-full py-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white font-black text-sm rounded-xl shadow-md cursor-pointer active:scale-95 transition flex items-center justify-center gap-2"
+                className="w-full py-2.5 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 text-white font-black text-xs rounded-xl shadow-xs cursor-pointer active:scale-95 transition flex items-center justify-center gap-2"
               >
-                <CheckCircle2 size={18} />
-                <span>{verifying ? "सत्यापित हो रहा है..." : "✅ OTP सत्यापित करें और माल हैंडओवर करें"}</span>
+                <CheckCircle2 size={16} />
+                <span>{verifying ? "सत्यापित हो रहा है..." : "कोड सत्यापित करें और हैंडओवर पूरा करें"}</span>
               </button>
             </form>
 
@@ -326,8 +383,8 @@ _(कृपया यह OTP दुकानदार को तभी बता
                 disabled={resending}
                 className="text-indigo-600 hover:text-indigo-800 font-bold flex items-center gap-1 cursor-pointer"
               >
-                <RefreshCw size={13} className={resending ? "animate-spin" : ""} />
-                <span>{resending ? "भेज रहा है..." : "नया OTP जनरेट करें"}</span>
+                <RefreshCw size={12} className={resending ? "animate-spin" : ""} />
+                <span>{resending ? "भेज रहा है..." : "नया लिंक बनाएं"}</span>
               </button>
 
               <button
@@ -346,7 +403,7 @@ _(कृपया यह OTP दुकानदार को तभी बता
         {/* MODAL FOOTER */}
         <div className="p-3.5 bg-slate-50 border-t border-slate-100 flex justify-between items-center shrink-0 text-xs">
           <div className="text-[11px] text-slate-400 font-medium">
-            सत्यापित होने पर बिल में 🛡️ लीगल शील्ड दर्ज हो जाएगी
+            सत्यापित होते ही बिल में 🛡️ लीगल शील्ड दर्ज हो जाएगी
           </div>
           <button
             type="button"

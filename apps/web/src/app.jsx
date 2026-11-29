@@ -68,6 +68,7 @@ const LandingPage = safeLazy(() => import("./screens/Landing/LandingPage"));
 const MobileVyaparApp = safeLazy(() => import("./screens/mobile_pwa/MobileVyaparApp"));
 const PublicCustomerReviewPage = safeLazy(() => import("./screens/public/PublicCustomerReviewPage"));
 const PublicStatementPage = safeLazy(() => import("./screens/public/PublicStatementPage"));
+const PublicUdharApprovalPage = safeLazy(() => import("./screens/public/PublicUdharApprovalPage"));
 const GamezoneOperationsPage = safeLazy(() => import("./screens/gamezone/GamezoneOperationsPage"));
 
 // Auth Screens
@@ -317,6 +318,7 @@ const App = () => {
                   <Route path="/review/:companyId" element={<PublicCustomerReviewPage />} />
                   <Route path="/statement/:partyId" element={<PublicStatementPage />} />
                   <Route path="/p/statement/:partyId" element={<PublicStatementPage />} />
+                  <Route path="/approve-udhar/:token" element={<PublicUdharApprovalPage />} />
                   <Route path="/welcome" element={<LandingPage />} />
                   <Route path="/login" element={<LoginScreen />} />
                   <Route path="/register" element={<RegisterScreen />} />

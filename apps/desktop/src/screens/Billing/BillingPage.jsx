@@ -22,13 +22,20 @@ import {
   Gamepad2,
   ChefHat,
   Sparkles,
-  Mic
+  Mic,
+  MapPin,
+  Lock,
+  ShieldCheck,
+  CheckCircle2,
+  UploadCloud,
+  CreditCard
 } from "lucide-react";
 import api from "../../services/api";
 import { useNavigate } from "react-router-dom";
 import BarcodeScanner from "../../components/BarcodeScanner";
 import SchemeApplyModel from "./SchemeApplyModel";
 import WhatsappSender from "../../components/WhatsappSender";
+import UdharOtpVerificationModal from "../../components/modals/UdharOtpVerificationModal";
 import HardwareDimensionModal from "../../components/modals/HardwareDimensionModal";
 import GarmentsMatrixModal from "../../components/modals/GarmentsMatrixModal";
 import PharmaBatchModal from "../../components/modals/PharmaBatchModal";
@@ -94,6 +101,7 @@ export default function BillingPage() {
     priceLevel: "retail", // Support for 3 Rates: retail, wholesale, special
     discount: 0, // Added discount field
     dueDate: "",
+    lateInterestPercent: 2,
     siteName: "", // New field for sitewise reporting
     termsAndConditions: "", // NEW: Terms and conditions
     agentName: "", // NEW: Broker/Plumber/Painter Name
@@ -159,6 +167,71 @@ export default function BillingPage() {
   const [quickInsight, setQuickInsight] = useState(null); // Phase 5: Live Customer Insights
   const [isSavingProduct, setIsSavingProduct] = useState(false);
   const [appliedSchemeIds, setAppliedSchemeIds] = useState(new Set()); // BUG-13: Track applied schemes
+
+  // 🛡️ Handover Photo & GPS Evidence
+  const [handoverPhoto, setHandoverPhoto] = useState("");
+  const [handoverGeoLocation, setHandoverGeoLocation] = useState(null);
+  const [capturingLocation, setCapturingLocation] = useState(false);
+  const cameraInputRef = useRef(null);
+  const galleryInputRef = useRef(null);
+
+  // 🛡️ Udhar Approval & OTP Modal
+  const [showUdharOtpModal, setShowUdharOtpModal] = useState(false);
+  const [udharBillData, setUdharBillData] = useState(null);
+
+  // 💳 Quick Credit Limit Edit Modal
+  const [showCreditLimitModal, setShowCreditLimitModal] = useState(false);
+  const [newCreditLimitInput, setNewCreditLimitInput] = useState("");
+
+  const handlePhotoCapture = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      setHandoverPhoto(reader.result);
+    };
+    reader.readAsDataURL(file);
+
+    // Auto-capture GPS location for court-proof delivery evidence
+    if (navigator.geolocation) {
+      setCapturingLocation(true);
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          setHandoverGeoLocation({
+            latitude: pos.coords.latitude,
+            longitude: pos.coords.longitude,
+            accuracy: pos.coords.accuracy,
+            capturedAt: new Date().toISOString()
+          });
+          setCapturingLocation(false);
+        },
+        (err) => {
+          console.warn("GPS capture warning:", err.message);
+          setCapturingLocation(false);
+        },
+        { enableHighAccuracy: true, timeout: 8000 }
+      );
+    }
+  };
+
+  const handleOpenCreditLimitModal = (party) => {
+    setNewCreditLimitInput(party?.creditLimit || "");
+    setShowCreditLimitModal(true);
+  };
+
+  const handleSaveCreditLimit = async () => {
+    if (!formData.partyId) return;
+    try {
+      const val = parseFloat(newCreditLimitInput) || 0;
+      await api.put(`/api/parties/${formData.partyId}`, { creditLimit: val });
+      setParties(prev => prev.map(p => p._id === formData.partyId ? { ...p, creditLimit: val } : p));
+      setShowCreditLimitModal(false);
+      alert(`✅ पार्टी की क्रेडिट लिमिट सफलतापुर्वक ₹${val.toLocaleString('en-IN')} सेट की गई!`);
+    } catch (err) {
+      alert("क्रेडिट लिमिट सेव करने में विफल: " + (err.response?.data?.message || err.message));
+    }
+  };
 
   // Pagination states
   const [page, setPage] = useState(1);
@@ -409,7 +482,20 @@ export default function BillingPage() {
           expiryDate: it.expiryDate || "",
           total: it.total ?? (it.quantity * (it.rate ?? it.price ?? 0)),
         }));
-        await api.post("/api/billing", payload);
+        payload.handoverPhotoUrl = handoverPhoto;
+        payload.handoverGeoLocation = handoverGeoLocation;
+        if (handoverPhoto) {
+          payload.billImageUrl = handoverPhoto;
+        }
+        const res = await api.post("/api/billing", payload);
+        if (res.data?.bill && (res.data?.udharProtection?.isUdharProtected || formData.status === "issued")) {
+          setUdharBillData({
+            ...res.data.bill,
+            ...res.data.udharProtection,
+            handoverPhotoUrl: handoverPhoto || res.data.bill?.handoverPhotoUrl
+          });
+          setShowUdharOtpModal(true);
+        }
       }
       loadBills(1);
       resetForm();
@@ -498,6 +584,7 @@ export default function BillingPage() {
       salesmanId: "",
       priceLevel: "retail",
       dueDate: "",
+      lateInterestPercent: 2,
       termsAndConditions: "",
       packingForwardingCharges: 0,
       agentName: "",
@@ -507,6 +594,8 @@ export default function BillingPage() {
     setEditingId(null);
     setShowForm(false);
     setSelectedPartyBalance(null);
+    setHandoverPhoto("");
+    setHandoverGeoLocation(null);
   };
 
   // NEW: Hold Bill Logic
@@ -1151,6 +1240,86 @@ export default function BillingPage() {
                     ⚡ Last Purchase: <span className="font-bold">{new Date(quickInsight.lastPurchaseDate).toLocaleDateString()}</span> for <span className="font-bold">₹{quickInsight.lastPurchaseAmount}</span>
                   </div>
                 )}
+
+                {/* 💳 PARTY CREDIT LIMIT & UDHAR BREAKDOWN CARD */}
+                {(() => {
+                  if (!formData.partyId) return null;
+                  const selectedPartyObj = parties.find(p => p._id === formData.partyId);
+                  if (!selectedPartyObj) return null;
+
+                  const partyLimit = Number(selectedPartyObj.creditLimit || 0);
+                  const currentPendingUdhar = Number(selectedPartyBalance || 0);
+                  const currentBillAmt = Number((formData.total + (parseFloat(formData.tax) || 0) - (parseFloat(formData.discount) || 0) + (parseFloat(formData.freightCharges) || 0) + (parseFloat(formData.laborCharges) || 0) + (parseFloat(formData.packingForwardingCharges) || 0)) || 0);
+                  const projectedTotal = currentPendingUdhar + currentBillAmt;
+                  const remainingLimit = Math.max(0, partyLimit - projectedTotal);
+                  const limitUsagePercent = partyLimit > 0 ? Math.min(100, Math.round((projectedTotal / partyLimit) * 100)) : 0;
+
+                  return (
+                    <div className="mt-2.5 p-3.5 bg-gradient-to-br from-indigo-50/90 via-slate-50 to-blue-50/70 border border-indigo-200/90 rounded-2xl space-y-2 shadow-2xs">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <CreditCard size={16} className="text-indigo-600" />
+                          <span className="text-xs font-black text-indigo-950 uppercase tracking-wide">
+                            पार्टी क्रेडिट लिमिट एवं उधारी स्थिति
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleOpenCreditLimitModal(selectedPartyObj)}
+                          className="px-2.5 py-1 bg-white hover:bg-indigo-50 text-indigo-700 font-bold text-[11px] rounded-lg border border-indigo-300 shadow-2xs flex items-center gap-1 cursor-pointer transition active:scale-95"
+                        >
+                          <span>✏️ {partyLimit > 0 ? "लिमिट बदलें" : "+ लिमिट सेट करें"}</span>
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 text-xs">
+                        <div className="bg-white/90 p-2 rounded-xl border border-indigo-100/80">
+                          <span className="text-[10px] text-slate-500 font-bold block">स्वीकृत लिमिट</span>
+                          <span className="font-black text-slate-800">
+                            {partyLimit > 0 ? `₹${partyLimit.toLocaleString('en-IN')}` : "कोई लिमिट नहीं"}
+                          </span>
+                        </div>
+                        <div className="bg-white/90 p-2 rounded-xl border border-indigo-100/80">
+                          <span className="text-[10px] text-slate-500 font-bold block">मौजूदा बकाया</span>
+                          <span className={`font-black ${currentPendingUdhar > 0 ? 'text-rose-600' : 'text-slate-800'}`}>
+                            ₹{currentPendingUdhar.toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                        <div className="bg-white/90 p-2 rounded-xl border border-indigo-100/80">
+                          <span className="text-[10px] text-slate-500 font-bold block">इस बिल के बाद कुल</span>
+                          <span className="font-black text-indigo-900">
+                            ₹{projectedTotal.toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                        <div className="bg-white/90 p-2 rounded-xl border border-indigo-100/80">
+                          <span className="text-[10px] text-slate-500 font-bold block">बची हुई लिमिट</span>
+                          <span className={`font-black ${partyLimit > 0 && projectedTotal > partyLimit ? 'text-rose-600' : 'text-emerald-700'}`}>
+                            {partyLimit > 0 ? `₹${remainingLimit.toLocaleString('en-IN')}` : "असीमित"}
+                          </span>
+                        </div>
+                      </div>
+
+                      {partyLimit > 0 && (
+                        <div className="pt-1">
+                          <div className="flex justify-between items-center text-[10px] text-slate-600 font-bold mb-1">
+                            <span>लिमिट उपयोग: {limitUsagePercent}%</span>
+                            {projectedTotal > partyLimit && (
+                              <span className="text-rose-600 font-black">⚠️ स्वीकृत लिमिट से अधिक (Limit Exceeded)!</span>
+                            )}
+                          </div>
+                          <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+                            <div
+                              className={`h-full transition-all duration-300 rounded-full ${
+                                limitUsagePercent > 90 ? 'bg-rose-500' : limitUsagePercent > 70 ? 'bg-amber-500' : 'bg-emerald-500'
+                              }`}
+                              style={{ width: `${limitUsagePercent}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </div>
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">Invoice Number (बिल नं.)</label>
@@ -1299,6 +1468,38 @@ export default function BillingPage() {
                   <option value="cancelled">Cancelled</option>
                 </select>
               </div>
+
+              {/* Udhar Terms & Conditions Config (Due Date & Interest Rate) */}
+              {formData.status === "issued" && (
+                <div className="md:col-span-2 grid grid-cols-1 sm:grid-cols-2 gap-3 p-3.5 bg-amber-50/70 border border-amber-200 rounded-2xl shadow-2xs">
+                  <div>
+                    <label className="block text-xs font-bold text-amber-900 mb-1 flex items-center gap-1">
+                      <Calendar size={13} className="text-amber-700" /> भुगतान देय तारीख (Due Date)
+                    </label>
+                    <input
+                      type="date"
+                      className="w-full px-3 py-1.5 border border-amber-300 rounded-lg text-xs bg-white focus:outline-none focus:ring-2 focus:ring-amber-500 font-bold text-slate-800"
+                      value={formData.dueDate || ""}
+                      onChange={(e) => setFormData({ ...formData, dueDate: e.target.value })}
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-amber-900 mb-1 flex items-center gap-1">
+                      <Percent size={13} className="text-amber-700" /> विलंब ब्याज दर (% प्रति माह) - 0% यदि कोई ब्याज नहीं
+                    </label>
+                    <input
+                      type="number"
+                      step="0.1"
+                      min="0"
+                      max="10"
+                      placeholder="2"
+                      className="w-full px-3 py-1.5 border border-amber-300 rounded-lg text-xs bg-white focus:outline-none focus:ring-2 focus:ring-amber-500 font-bold text-slate-800"
+                      value={formData.lateInterestPercent ?? 2}
+                      onChange={(e) => setFormData({ ...formData, lateInterestPercent: parseFloat(e.target.value) || 0 })}
+                    />
+                  </div>
+                </div>
+              )}
               
               {/* Agent / Broker Details */}
               <div className="md:col-span-2 flex gap-4 bg-orange-50 p-3 rounded-lg border border-orange-100 mt-2">
@@ -1310,6 +1511,99 @@ export default function BillingPage() {
                   <label className="block text-xs font-bold text-orange-800 uppercase tracking-wide mb-1">Agent Commission (₹)</label>
                   <input type="number" placeholder="0.00" className="w-full px-3 py-2 border border-orange-200 rounded focus:outline-none focus:ring-2 focus:ring-orange-500 text-right" value={formData.agentCommission || ""} onChange={(e) => setFormData({ ...formData, agentCommission: parseFloat(e.target.value) || 0 })} />
                 </div>
+              </div>
+
+              {/* 📸 Handover Photo Evidence (Court-Proof Evidence) */}
+              <div className="md:col-span-2 bg-slate-50 border border-slate-200 p-4 rounded-2xl space-y-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2 text-slate-800">
+                    <Camera size={18} className="text-indigo-600" />
+                    <span className="text-xs font-black uppercase tracking-wide">
+                      काउण्टर / सामान डिलीवरी फोटो (Handover Evidence)
+                    </span>
+                    <span className="text-[10px] bg-indigo-100 text-indigo-800 px-2 py-0.5 rounded-full font-bold">
+                      अकाट्य कानूनी साक्ष्य
+                    </span>
+                  </div>
+
+                  {capturingLocation && (
+                    <span className="text-[11px] text-amber-600 font-bold flex items-center gap-1 animate-pulse">
+                      <MapPin size={13} /> GPS लोकेशन प्राप्त हो रही है...
+                    </span>
+                  )}
+                </div>
+
+                <p className="text-xs text-slate-500">
+                  सामान सुपुर्द करते समय ग्राहक या माल की काउण्टर फोटो खींचें। ऐप इसमें तारीख, समय व GPS लोकेशन जोड़कर कोर्ट के लिए सुरक्षित रखेगा।
+                </p>
+
+                {/* Hidden file inputs */}
+                <input
+                  type="file"
+                  accept="image/*"
+                  capture="environment"
+                  ref={cameraInputRef}
+                  className="hidden"
+                  onChange={handlePhotoCapture}
+                />
+                <input
+                  type="file"
+                  accept="image/*"
+                  ref={galleryInputRef}
+                  className="hidden"
+                  onChange={handlePhotoCapture}
+                />
+
+                {handoverPhoto ? (
+                  <div className="flex items-center gap-4 bg-white p-3 rounded-xl border border-emerald-300 shadow-2xs">
+                    <img
+                      src={handoverPhoto}
+                      alt="Handover Preview"
+                      className="w-16 h-16 rounded-lg object-cover border border-slate-200 shadow-xs"
+                    />
+                    <div className="flex-1 text-xs space-y-0.5">
+                      <div className="font-black text-emerald-700 flex items-center gap-1">
+                        <CheckCircle2 size={14} /> काउण्टर फोटो सफलतापूर्वक संलग्न
+                      </div>
+                      {handoverGeoLocation && (
+                        <div className="text-[11px] text-slate-600 font-mono flex items-center gap-1">
+                          <MapPin size={12} className="text-indigo-600" />
+                          <span>GPS: {handoverGeoLocation.latitude.toFixed(4)}°N, {handoverGeoLocation.longitude.toFixed(4)}°E</span>
+                        </div>
+                      )}
+                      <p className="text-[10px] text-slate-400">यह फोटो बिल व कानूनी रिकॉर्ड में सुरक्षित रहेगी</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHandoverPhoto("");
+                        setHandoverGeoLocation(null);
+                      }}
+                      className="px-3 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold text-xs rounded-lg border border-rose-200 transition cursor-pointer"
+                    >
+                      हटाएं
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => cameraInputRef.current?.click()}
+                      className="flex-1 py-2.5 px-3 bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs rounded-xl flex items-center justify-center gap-2 shadow-xs cursor-pointer active:scale-98 transition"
+                    >
+                      <Camera size={16} />
+                      <span>📸 कैमरा से काउण्टर फोटो खींचें</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => galleryInputRef.current?.click()}
+                      className="py-2.5 px-4 bg-white hover:bg-slate-100 text-slate-700 font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 border border-slate-300 shadow-2xs cursor-pointer transition"
+                    >
+                      <UploadCloud size={15} />
+                      <span>गैलरी / फाइल</span>
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -2194,6 +2488,32 @@ export default function BillingPage() {
                     </td>
                     <td className="px-6 py-4">
                       <StatusBadge status={bill.status} />
+                      {(bill.status === "issued" || bill.isUdharProtected) && (
+                        <div className="mt-1">
+                          {bill.isOtpVerified || bill.handoverStatus === "VERIFIED_HANDED_OVER" ? (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
+                              <CheckCircle2 size={11} /> सत्यापित (Verified)
+                            </span>
+                          ) : bill.handoverStatus === "BYPASSED" ? (
+                            <span className="inline-flex items-center gap-1 text-[10px] font-bold text-slate-600 bg-slate-100 px-2 py-0.5 rounded-full border border-slate-200">
+                              बायपास
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setUdharBillData(bill);
+                                setShowUdharOtpModal(true);
+                              }}
+                              className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 bg-amber-50 hover:bg-amber-100 px-2 py-0.5 rounded-full border border-amber-300 cursor-pointer shadow-2xs transition"
+                              title="स्वीकृति लंबित है - क्लिक कर WhatsApp पर लिंक भेजें या OTP सत्यापित करें"
+                            >
+                              <Clock size={11} className="text-amber-600" />
+                              <span>स्वीकृति लंबित ↗</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </td>
                     <td className="px-6 py-4">
                       <div className="flex justify-center gap-2">
@@ -2609,6 +2929,73 @@ export default function BillingPage() {
                   बंद करें (Close)
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 🛡️ UDHAR OTP & ENCRYPTED DIGITAL APPROVAL MODAL */}
+      <UdharOtpVerificationModal
+        isOpen={showUdharOtpModal}
+        onClose={() => setShowUdharOtpModal(false)}
+        billData={udharBillData}
+        onVerified={() => {
+          loadBills(1);
+        }}
+      />
+
+      {/* 💳 QUICK CREDIT LIMIT EDIT MODAL */}
+      {showCreditLimitModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-in fade-in">
+          <div className="bg-white rounded-3xl max-w-sm w-full p-5 shadow-2xl border border-slate-200 space-y-4">
+            <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+              <div className="flex items-center gap-2">
+                <div className="p-2 bg-indigo-50 text-indigo-600 rounded-xl">
+                  <CreditCard size={18} />
+                </div>
+                <div>
+                  <h4 className="font-black text-sm text-slate-800">पार्टी क्रेडिट लिमिट सेट करें</h4>
+                  <p className="text-[11px] text-slate-500">{formData.customerName || "ग्राहक"}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowCreditLimitModal(false)}
+                className="p-1 rounded-lg hover:bg-slate-100 text-slate-400 hover:text-slate-600 cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-xs font-bold text-slate-700 block">स्वीकृत उधारी लिमिट (₹):</label>
+              <input
+                type="number"
+                placeholder="उदा. 25000"
+                value={newCreditLimitInput}
+                onChange={(e) => setNewCreditLimitInput(e.target.value)}
+                className="w-full px-3.5 py-2.5 text-base font-black text-slate-900 border border-slate-300 rounded-xl focus:border-indigo-600 focus:ring-2 focus:ring-indigo-200 outline-none"
+              />
+              <p className="text-[10px] text-slate-400">
+                0 दर्ज करने पर कोई लिमिट नहीं रहेगी (अनलिमिटेड उधारी)।
+              </p>
+            </div>
+
+            <div className="flex gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowCreditLimitModal(false)}
+                className="flex-1 py-2 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl cursor-pointer"
+              >
+                रद्द करें
+              </button>
+              <button
+                type="button"
+                onClick={handleSaveCreditLimit}
+                className="flex-1 py-2 px-3 bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs rounded-xl shadow-xs cursor-pointer active:scale-95 transition"
+              >
+                लिमिट सेव करें
+              </button>
             </div>
           </div>
         </div>

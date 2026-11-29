@@ -1,12 +1,13 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import * as XLSX from 'xlsx';
 import api from '../../services/api';
-import { Plus, Search, User, Phone, Edit, Trash2, Calendar, DollarSign, X, CreditCard, FileText, Printer, Share2, Image as ImageIcon, Eye, UploadCloud, CheckCircle2, Download, FileSpreadsheet, Upload, AlertCircle, MapPin, RotateCcw, Filter, ArrowLeft, Copy, Check, MessageSquare, RefreshCw, ChevronLeft, ChevronRight, DownloadCloud, Layers, Camera, QrCode, Send } from 'lucide-react';
+import { Plus, Search, User, Phone, Edit, Trash2, Calendar, DollarSign, X, CreditCard, FileText, Printer, Share2, Image as ImageIcon, Eye, UploadCloud, CheckCircle2, Download, FileSpreadsheet, Upload, AlertCircle, MapPin, RotateCcw, Filter, ArrowLeft, Copy, Check, MessageSquare, RefreshCw, ChevronLeft, ChevronRight, DownloadCloud, Layers, Camera, QrCode, Send, Clock } from 'lucide-react';
 import { syncQueue } from "@repo/shared";
 import CreditLimitHubModal from '../../components/modals/CreditLimitHubModal';
 import { getWebSafeImageUrl, compressImageFile, isPdfUrl } from '../../utils/photoStorage';
 import { storageManager, normalizePartyKey } from '../../services/storageManager';
 import { useCompany } from '../../contexts/CompanyContext';
+import { downloadOrPrintA4Statement } from '../../utils/statementPdfGenerator';
 
 export const openWhatsAppDirectly = (phoneNumber, text) => {
   const cleanPhone = (phoneNumber || '').replace(/[^0-9]/g, '');
@@ -151,7 +152,7 @@ export const generatePartyDetailedWhatsAppText = (party, statementData, options 
   }
 
   if (includeOnlineLink) {
-    text += `🌐 *पूरा लेजर देखने, बिल पर्ची व PDF डाउनलोड करने के लिए यहाँ क्लिक करें:*\n` +
+    text += `🌐 *पूरा लेजर देखने, बिल पर्ची व A4 PDF डाउनलोड करने के लिए यहाँ क्लिक करें:*\n` +
       `${publicStatementUrl}\n\n`;
   }
 
@@ -623,6 +624,9 @@ export default function PartiesPage() {
     alternatePhone: '',
     address: '',
     partyType: 'customer',
+    contactCategory: 'customer',
+    profession: '',
+    dailyWageRate: '',
     priceLevel: 'retail',
     openingBalance: '',
     openingBalanceDate: '',
@@ -639,6 +643,9 @@ export default function PartiesPage() {
     alternatePhone: '',
     address: '',
     partyType: 'customer',
+    contactCategory: 'customer',
+    profession: '',
+    dailyWageRate: '',
     priceLevel: 'retail',
     creditLimit: '',
     openingBalance: '',
@@ -681,6 +688,9 @@ export default function PartiesPage() {
   const [paymentMode, setPaymentMode] = useState('CASH'); // CASH, UPI, BANK
   const [paymentNotes, setPaymentNotes] = useState('');
   const [savingPayment, setSavingPayment] = useState(false);
+  const [paymentFollowUpDate, setPaymentFollowUpDate] = useState('');
+  const [paymentPromisedAmount, setPaymentPromisedAmount] = useState('');
+  const [tradeCategoryFilter, setTradeCategoryFilter] = useState('all');
 
   // Bulk Import Excel Modal State
   const [showBulkImportModal, setShowBulkImportModal] = useState(false);
@@ -1011,6 +1021,10 @@ export default function PartiesPage() {
         mobileNumber: formData.mobileNumber.trim(),
         alternatePhone: formData.alternatePhone ? formData.alternatePhone.trim() : '',
         address: trimmedAddr,
+        partyType: formData.partyType,
+        contactCategory: formData.contactCategory || 'customer',
+        profession: (formData.profession || '').trim(),
+        dailyWageRate: parseFloat(formData.dailyWageRate) || 0,
         openingBalance: Math.abs(rawBal),
         openingBalanceDate: formData.openingBalanceDate || undefined,
         date: formData.openingBalanceDate || undefined,
@@ -1041,7 +1055,7 @@ export default function PartiesPage() {
       }
 
       setShowModal(false);
-      setFormData({ name: '', mobileNumber: '', alternatePhone: '', address: '', partyType: 'customer', priceLevel: 'retail', openingBalance: '', openingBalanceDate: '', creditLimit: '' });
+      setFormData({ name: '', mobileNumber: '', alternatePhone: '', address: '', partyType: 'customer', contactCategory: 'customer', profession: '', dailyWageRate: '', priceLevel: 'retail', openingBalance: '', openingBalanceDate: '', creditLimit: '' });
       // Keep user's active filter tab so view is never disrupted, and ensure newly added party is visible:
       if (signedBal > 0) {
         if (filterType !== 'to_collect' && filterType !== 'customer' && filterType !== 'all') {
@@ -1084,6 +1098,9 @@ export default function PartiesPage() {
       alternatePhone: party.alternatePhone || party.alternate_phone || '',
       address: party.address || '',
       partyType: party.partyType || party.type || 'customer',
+      contactCategory: party.contactCategory || 'customer',
+      profession: party.profession || '',
+      dailyWageRate: party.dailyWageRate ? String(party.dailyWageRate) : '',
       priceLevel: party.priceLevel || 'retail',
       creditLimit: party.creditLimit || '',
       openingBalance: rawOpening > 0 ? String(rawOpening) : '',
@@ -1138,6 +1155,9 @@ export default function PartiesPage() {
         alternatePhone: editFormData.alternatePhone ? editFormData.alternatePhone.trim() : '',
         address: trimmedAddr,
         partyType: editFormData.partyType,
+        contactCategory: editFormData.contactCategory || 'customer',
+        profession: (editFormData.profession || '').trim(),
+        dailyWageRate: parseFloat(editFormData.dailyWageRate) || 0,
         priceLevel: editFormData.priceLevel,
         creditLimit: parseFloat(editFormData.creditLimit) || 0,
         openingBalance: Math.abs(rawBal),
@@ -1198,6 +1218,8 @@ export default function PartiesPage() {
     setPaymentDate(new Date().toISOString().split('T')[0]);
     setPaymentMode('CASH');
     setPaymentNotes('');
+    setPaymentFollowUpDate(party.nextFollowUpDate ? String(party.nextFollowUpDate).slice(0, 10) : '');
+    setPaymentPromisedAmount(party.promisedAmount ? String(party.promisedAmount) : '');
     setShowPaymentModal(true);
   };
 
@@ -1225,7 +1247,9 @@ export default function PartiesPage() {
           type: paymentType,
           date: txDate.toISOString(),
           paymentMethod: paymentMode,
-          notes
+          notes,
+          nextFollowUpDate: paymentType === 'received' && paymentFollowUpDate ? paymentFollowUpDate : undefined,
+          promisedAmount: paymentType === 'received' && paymentPromisedAmount ? Number(paymentPromisedAmount) : undefined
         });
         serverTx = res?.data?.transaction || res?.data;
       } catch (postErr) {
@@ -1241,7 +1265,15 @@ export default function PartiesPage() {
           const id = p._id || p.id;
           if (id === partyId) {
             const currentBal = Number(p.currentBalance ?? p.balance ?? 0);
-            return { ...p, currentBalance: currentBal + diff, balance: currentBal + diff };
+            const newBal = currentBal + diff;
+            return { 
+              ...p, 
+              currentBalance: newBal, 
+              balance: newBal,
+              nextFollowUpDate: paymentType === 'received' && paymentFollowUpDate ? new Date(paymentFollowUpDate) : (newBal <= 0 ? null : p.nextFollowUpDate),
+              promisedAmount: paymentType === 'received' && paymentPromisedAmount ? Number(paymentPromisedAmount) : (newBal <= 0 ? 0 : p.promisedAmount),
+              callStatus: newBal <= 0 ? 'paid' : (paymentFollowUpDate ? 'promised' : p.callStatus)
+            };
           }
           return p;
         });
@@ -1886,6 +1918,24 @@ export default function PartiesPage() {
     const pId = String(statementData?.party?._id || p?._id || p?.id || "").trim();
     const publicStatementUrl = `https://monorapo-accountingapp-1-web.vercel.app/statement/${pId}`;
 
+    if (format === 'pdf_attach') {
+      let pdfText = `नमस्ते *${p.name}* जी,\n\n`;
+      if (shopName) pdfText += `🏢 *${shopName}*\n`;
+      if (includeAddress && shopAddress) pdfText += `📍 पता: ${shopAddress}\n`;
+      if (shopPhone) pdfText += `💬 WhatsApp: *${shopPhone}*\n`;
+      pdfText += `━━━━━━━━━━━━━━━━━━━━━\n` +
+        `📜 *खाता विवरण (Statement of Account)*\n` +
+        `👤 *पार्टी:* ${p.name} (${isSupplier ? 'सप्लायर' : 'ग्राहक'})\n` +
+        `⚖️ *शुद्ध बकाया:* *${balText}*\n` +
+        `━━━━━━━━━━━━━━━━━━━━━\n\n` +
+        `📎 *आपके खाते का आधिकारिक A4 स्टेटमेंट (PDF File) इस संदेश के साथ संलग्न है।* कृपया हिसाब का मिलान कर लें।\n\n`;
+      if (includeOnlineLink) {
+        pdfText += `🌐 *ऑनलाइन लेजर देखने व दोबारा PDF डाउनलोड करने का लिंक:*\n${publicStatementUrl}\n\n`;
+      }
+      pdfText += `धन्यवाद! 🙏\n*- ${shopName || 'दुकानदार'}*`;
+      return pdfText;
+    }
+
     let text = `नमस्ते *${p.name}* जी,\n\n`;
     if (shopName) text += `🏢 *${shopName}*\n`;
     if (includeAddress && shopAddress) text += `📍 पता: ${shopAddress}\n`;
@@ -2162,6 +2212,14 @@ export default function PartiesPage() {
     return Math.abs(bal) <= 0.01;
   }).length;
 
+  const directoryParties = deduplicatedParties.filter(p => {
+    const cat = (p?.contactCategory || '').toLowerCase();
+    const prof = (p?.profession || '').toLowerCase();
+    return ['painter', 'plumber', 'contractor', 'transporter', 'electrician', 'carpenter', 'mason', 'architect', 'b2b', 'other', 'lead'].includes(cat) ||
+           Boolean(prof);
+  });
+  const directoryCount = directoryParties.length;
+
   // Filtered Parties calculation
   const filteredParties = deduplicatedParties.filter(p => {
     const q = searchTerm.toLowerCase().trim();
@@ -2169,7 +2227,9 @@ export default function PartiesPage() {
       String(p?.name || '').toLowerCase().includes(q) || 
       String(p?.mobileNumber || p?.phone || '').includes(q) ||
       String(p?.alternatePhone || p?.alternate_phone || '').includes(q) ||
-      String(p?.address || '').toLowerCase().includes(q);
+      String(p?.address || '').toLowerCase().includes(q) ||
+      String(p?.profession || '').toLowerCase().includes(q) ||
+      String(p?.contactCategory || '').toLowerCase().includes(q);
     const pType = (p?.partyType || p?.type || 'customer').toLowerCase();
     const bal = Number(p?.currentBalance ?? p?.balance ?? 0);
 
@@ -2186,6 +2246,17 @@ export default function PartiesPage() {
       matchesType = pType === 'supplier' || pType === 'both';
     } else if (filterType === 'personal') {
       matchesType = pType === 'personal';
+    } else if (filterType === 'directory') {
+      const cCat = (p?.contactCategory || '').toLowerCase();
+      const prof = (p?.profession || '').toLowerCase();
+      const isTrade = ['painter', 'plumber', 'contractor', 'transporter', 'electrician', 'carpenter', 'mason', 'architect', 'b2b', 'other', 'lead'].includes(cCat) || Boolean(prof);
+      if (!isTrade) {
+        matchesType = false;
+      } else if (tradeCategoryFilter !== 'all') {
+        matchesType = cCat === tradeCategoryFilter || prof.includes(tradeCategoryFilter);
+      } else {
+        matchesType = true;
+      }
     }
 
     // Always search across all parties when searching so zero-balance parties are never hidden!
@@ -2272,11 +2343,11 @@ export default function PartiesPage() {
               <Share2 size={14} /> <span>📤 खाता शेयर करें</span>
             </button>
             <button
-              onClick={() => window.print()}
-              className="px-3 py-2 bg-slate-700 hover:bg-slate-800 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow cursor-pointer transition"
-              title="स्टेटमेंट प्रिंट करें या PDF सुरक्षित करें"
+              onClick={() => downloadOrPrintA4Statement(statementParty, statementData, filteredStatementTransactions, selectedCompany)}
+              className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black rounded-xl flex items-center gap-1.5 shadow-md cursor-pointer transition active:scale-95"
+              title="A4 साइज में आधिकारिक खाता विवरण PDF डाउनलोड या प्रिंट करें"
             >
-              <Printer size={14} /> <span>प्रिंट / PDF</span>
+              <Download size={14} /> <span>📄 A4 PDF डाउनलोड</span>
             </button>
             <button
               onClick={() => handleOpenEdit(statementParty)}
@@ -3244,6 +3315,72 @@ export default function PartiesPage() {
                   />
                 </div>
 
+                {/* 📞 Next Promise / Follow-up Date (AI Calling Sync) */}
+                {paymentType === 'received' && (
+                  <div className="p-3 bg-amber-50/70 border border-amber-200/80 rounded-2xl space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-bold text-amber-950 flex items-center gap-1.5">
+                        <Clock size={14} className="text-amber-700" />
+                        <span>बाकी के लिए वादा की गई तारीख (Promise Date)</span>
+                      </label>
+                      <span className="text-[10px] bg-amber-200/70 text-amber-900 font-extrabold px-1.5 py-0.5 rounded">
+                        AI Calling Pause
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1.5 text-[11px] font-bold">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const d = new Date();
+                          d.setDate(d.getDate() + 7);
+                          setPaymentFollowUpDate(d.toISOString().split('T')[0]);
+                        }}
+                        className="py-1 bg-white border border-amber-300 rounded-lg text-amber-900 hover:bg-amber-100 transition cursor-pointer"
+                      >
+                        +7 दिन
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const d = new Date();
+                          d.setDate(d.getDate() + 15);
+                          setPaymentFollowUpDate(d.toISOString().split('T')[0]);
+                        }}
+                        className="py-1 bg-white border border-amber-300 rounded-lg text-amber-900 hover:bg-amber-100 transition cursor-pointer"
+                      >
+                        +15 दिन
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const d = new Date();
+                          d.setDate(d.getDate() + 30);
+                          setPaymentFollowUpDate(d.toISOString().split('T')[0]);
+                        }}
+                        className="py-1 bg-white border border-amber-300 rounded-lg text-amber-900 hover:bg-amber-100 transition cursor-pointer"
+                      >
+                        +30 दिन
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPaymentFollowUpDate('')}
+                        className="py-1 bg-white border border-slate-300 rounded-lg text-slate-600 hover:bg-slate-100 transition cursor-pointer"
+                      >
+                        हटाएं ✕
+                      </button>
+                    </div>
+                    <input 
+                      type="date" 
+                      className="w-full border border-amber-300 bg-white rounded-xl px-3 py-1.5 text-xs font-bold text-amber-950 focus:ring-2 focus:ring-amber-500 outline-none" 
+                      value={paymentFollowUpDate} 
+                      onChange={e => setPaymentFollowUpDate(e.target.value)} 
+                    />
+                    <p className="text-[10px] text-amber-800">
+                      💡 ग्राहक द्वारा मांगी गई तारीख दर्ज करें। इस तारीख तक AI एजेंट ग्राहक को कॉल नहीं करेगा।
+                    </p>
+                  </div>
+                )}
+
                 <div className="flex justify-end gap-2 mt-6 pt-2 border-t">
                   <button type="button" onClick={() => setShowPaymentModal(false)} className="px-4 py-2 border rounded-xl text-gray-600 hover:bg-gray-50 text-xs font-bold cursor-pointer">
                     रद्द करें
@@ -3331,6 +3468,7 @@ export default function PartiesPage() {
               { id: 'zero_balance', label: `⚪ ₹0 बैलेंस / चुकता (${zeroBalanceCount})` },
               { id: 'customer', label: '🛒 ग्राहक' },
               { id: 'supplier', label: '🏢 सप्लायर' },
+              { id: 'directory', label: `📇 संपर्क डायरी (${directoryCount})` },
               { id: 'personal', label: '👤 पर्सनल खाता' }
             ].map(tab => (
               <button
@@ -3341,6 +3479,7 @@ export default function PartiesPage() {
                     ? tab.id === 'to_collect' ? 'bg-emerald-600 text-white shadow-sm'
                     : tab.id === 'to_pay' ? 'bg-rose-600 text-white shadow-sm'
                     : tab.id === 'zero_balance' ? 'bg-slate-700 text-white shadow-sm'
+                    : tab.id === 'directory' ? 'bg-indigo-700 text-white shadow-sm'
                     : tab.id === 'personal' ? 'bg-amber-600 text-white shadow-sm'
                     : 'bg-[#4338CA] text-white shadow-sm'
                     : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
@@ -3351,6 +3490,36 @@ export default function PartiesPage() {
             ))}
           </div>
         </div>
+
+        {/* 📇 Trade Category Sub-Filters when in Directory View */}
+        {filterType === 'directory' && (
+          <div className="bg-indigo-50/60 p-2.5 rounded-2xl border border-indigo-100 flex items-center gap-1.5 overflow-x-auto">
+            <span className="text-xs font-extrabold text-indigo-950 px-2 shrink-0">🗂️ श्रेणी:</span>
+            {[
+              { id: 'all', label: `सभी व्यवसाय (${directoryCount})` },
+              { id: 'painter', label: '🎨 पेंटर (Painter)' },
+              { id: 'plumber', label: '🔧 प्लंबर (Plumber)' },
+              { id: 'contractor', label: '🏗️ ठेकेदार / बिल्डर' },
+              { id: 'transporter', label: '🚚 ट्रांसपोर्टर' },
+              { id: 'electrician', label: '⚡ इलेक्ट्रीशियन' },
+              { id: 'carpenter', label: '🪵 बढ़ई (Carpenter)' },
+              { id: 'b2b', label: '🏢 B2B फर्म' }
+            ].map(t => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => setTradeCategoryFilter(t.id)}
+                className={`px-2.5 py-1 rounded-lg text-xs font-bold transition whitespace-nowrap cursor-pointer ${
+                  tradeCategoryFilter === t.id
+                    ? 'bg-indigo-600 text-white shadow-xs'
+                    : 'bg-white text-indigo-900 border border-indigo-200 hover:bg-indigo-100/50'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
+        )}
 
         {/* Table of Parties */}
         <div className="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden">
@@ -3382,11 +3551,27 @@ export default function PartiesPage() {
                     return (
                       <tr key={pId} className="border-b hover:bg-gray-50/80 transition">
                         <td className="px-5 py-3.5 font-bold text-gray-900">
-                          <div className="flex items-center gap-2">
+                          <div className="flex items-center gap-2 flex-wrap">
                             <User size={16} className={isPersonal ? 'text-amber-500' : 'text-indigo-600'}/> 
                             <span>{p.name}</span>
                             {isPersonal && (
                               <span className="text-[10px] bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded-full font-bold border border-amber-300">पर्सनल</span>
+                            )}
+                            {p.contactCategory && p.contactCategory !== 'customer' && (
+                              <span className="text-[10px] bg-indigo-100 text-indigo-800 px-2 py-0.5 rounded-md font-extrabold border border-indigo-200">
+                                {p.contactCategory === 'painter' ? '🎨 पेंटर' :
+                                 p.contactCategory === 'plumber' ? '🔧 प्लंबर' :
+                                 p.contactCategory === 'contractor' ? '🏗️ ठेकेदार' :
+                                 p.contactCategory === 'transporter' ? '🚚 ट्रांसपोर्टर' :
+                                 p.contactCategory === 'electrician' ? '⚡ इलेक्ट्रीशियन' :
+                                 p.contactCategory === 'carpenter' ? '🪵 बढ़ई' :
+                                 p.contactCategory === 'b2b' ? '🏢 B2B' : p.contactCategory}
+                              </span>
+                            )}
+                            {p.profession && (
+                              <span className="text-[10px] bg-slate-100 text-slate-700 px-1.5 py-0.5 rounded font-medium">
+                                {p.profession}
+                              </span>
                             )}
                           </div>
                         </td>
@@ -3414,8 +3599,25 @@ export default function PartiesPage() {
                           <div className="flex items-center gap-1.5 font-medium">
                             <Phone size={13} className="text-gray-400" />
                             <span>{p.mobileNumber || p.phone || '-'}</span>
-                            {(p.alternatePhone || p.alternate_phone) && (
-                              <span className="text-[11px] text-slate-400 font-normal">, {p.alternatePhone || p.alternate_phone}</span>
+                            {(p.mobileNumber || p.phone) && (
+                              <div className="flex items-center gap-1 ml-1.5">
+                                <a 
+                                  href={`tel:${p.mobileNumber || p.phone}`} 
+                                  className="px-1.5 py-0.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded text-[11px] font-bold border border-emerald-200 transition" 
+                                  title="कॉल करें"
+                                >
+                                  📞 कॉल
+                                </a>
+                                <a 
+                                  href={`https://wa.me/91${String(p.mobileNumber || p.phone).replace(/\D/g, '').slice(-10)}`} 
+                                  target="_blank" 
+                                  rel="noopener noreferrer" 
+                                  className="px-1.5 py-0.5 bg-green-50 hover:bg-green-100 text-green-700 rounded text-[11px] font-bold border border-green-200 transition" 
+                                  title="व्हाट्सएप खोलें"
+                                >
+                                  💬 WA
+                                </a>
+                              </div>
                             )}
                           </div>
                           {p.address && <div className="text-[11px] text-gray-400 mt-0.5">📍 {p.address}</div>}
@@ -3427,6 +3629,17 @@ export default function PartiesPage() {
                           <span className={`text-[10px] font-bold block ${bal > 0 ? 'text-emerald-700' : bal < 0 ? (isSupplier ? 'text-rose-700' : 'text-teal-700') : 'text-gray-400'}`}>
                             {bal > 0 ? (isSupplier ? '🟢 एडवांस दिया' : '🟢 लेने हैं') : bal < 0 ? (isSupplier ? '🔴 देने हैं' : '🔵 एडवांस जमा (ग्राहक)') : '⚪ हिसाब चुकता'}
                           </span>
+                          {/* 📞 AI Calling & Promise Badge */}
+                          {bal > 0 && !isSupplier && p.nextFollowUpDate && new Date(p.nextFollowUpDate) > new Date() && (
+                            <span className="inline-flex items-center gap-1 text-[10px] bg-amber-100 text-amber-900 font-extrabold px-1.5 py-0.5 rounded-md mt-0.5 border border-amber-300">
+                              ⏰ वादा: {new Date(p.nextFollowUpDate).toLocaleDateString('hi-IN', { day: 'numeric', month: 'short' })}
+                            </span>
+                          )}
+                          {bal > 0 && !isSupplier && (!p.nextFollowUpDate || new Date(p.nextFollowUpDate) <= new Date()) && (
+                            <span className="inline-flex items-center gap-1 text-[10px] bg-emerald-100 text-emerald-800 font-bold px-1.5 py-0.5 rounded-md mt-0.5 border border-emerald-300">
+                              📞 AI कॉल एक्टिव
+                            </span>
+                          )}
                           {bal !== 0 && (p.updatedAt || p.openingBalanceDate || p.createdAt) && (() => {
                             const actDate = p.openingBalanceDate || p.updatedAt || p.createdAt;
                             const daysOld = actDate ? Math.max(0, Math.floor((new Date() - new Date(actDate)) / (1000 * 60 * 60 * 24))) : 0;
@@ -3545,6 +3758,51 @@ export default function PartiesPage() {
                 </div>
 
                 <div>
+                  <label className="block text-xs font-bold text-gray-700 mb-1">व्यापार श्रेणी / पेशा (Profession / Trade)</label>
+                  <select 
+                    className="w-full border rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-500 font-medium" 
+                    value={formData.contactCategory || 'customer'} 
+                    onChange={e => setFormData({...formData, contactCategory: e.target.value})}
+                  >
+                    <option value="customer">🛒 सामान्य ग्राहक (Retail Customer)</option>
+                    <option value="painter">🎨 पेंटर (Painter)</option>
+                    <option value="plumber">🔧 प्लंबर (Plumber)</option>
+                    <option value="contractor">🏗️ ठेकेदार / बिल्डर (Contractor)</option>
+                    <option value="transporter">🚚 ट्रांसपोर्टर / गाड़ी वाला (Transporter)</option>
+                    <option value="electrician">⚡ इलेक्ट्रीशियन (Electrician)</option>
+                    <option value="carpenter">🪵 बढ़ई / कारपेंटर (Carpenter)</option>
+                    <option value="supplier">🏢 सप्लायर / थोक व्यापारी (Supplier)</option>
+                    <option value="b2b">🏢 B2B फर्म / व्यापारी</option>
+                    <option value="other">👤 अन्य संपर्क (Other Tradesman)</option>
+                  </select>
+                </div>
+
+                {formData.contactCategory && formData.contactCategory !== 'customer' && (
+                  <div className="grid grid-cols-2 gap-3 bg-indigo-50/50 p-2.5 rounded-xl border border-indigo-100">
+                    <div>
+                      <label className="block text-xs font-bold text-indigo-950 mb-1">विशेषज्ञता / काम</label>
+                      <input 
+                        type="text" 
+                        placeholder="उदा. पुट्टी पेंटर, पाइप" 
+                        className="w-full border bg-white rounded-xl px-3 py-2 text-xs focus:ring-2 focus:ring-indigo-500" 
+                        value={formData.profession || ''} 
+                        onChange={e => setFormData({...formData, profession: e.target.value})} 
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-indigo-950 mb-1">दैनिक मजदूरी ₹</label>
+                      <input 
+                        type="number" 
+                        placeholder="उदा. 700" 
+                        className="w-full border bg-white rounded-xl px-3 py-2 text-xs focus:ring-2 focus:ring-indigo-500" 
+                        value={formData.dailyWageRate || ''} 
+                        onChange={e => setFormData({...formData, dailyWageRate: e.target.value})} 
+                      />
+                    </div>
+                  </div>
+                )}
+
+                <div>
                   <label className="block text-xs font-bold text-gray-700 mb-1">पता / शहर (Address - वैकल्पिक)</label>
                   <input type="text" placeholder="पता या शहर (वैकल्पिक, डिफ़ॉल्ट: Local)" className="w-full border rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-500" value={formData.address} onChange={e => setFormData({...formData, address: e.target.value})} />
                 </div>
@@ -3619,6 +3877,51 @@ export default function PartiesPage() {
                     <option value="personal">👤 Personal (पर्सनल)</option>
                   </select>
                 </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-gray-700 mb-1">व्यापार श्रेणी / पेशा (Profession / Trade)</label>
+                  <select 
+                    className="w-full border rounded-xl px-3 py-2 text-sm font-medium" 
+                    value={editFormData.contactCategory || 'customer'} 
+                    onChange={e => setEditFormData({...editFormData, contactCategory: e.target.value})}
+                  >
+                    <option value="customer">🛒 सामान्य ग्राहक (Retail Customer)</option>
+                    <option value="painter">🎨 पेंटर (Painter)</option>
+                    <option value="plumber">🔧 प्लंबर (Plumber)</option>
+                    <option value="contractor">🏗️ ठेकेदार / बिल्डर (Contractor)</option>
+                    <option value="transporter">🚚 ट्रांसपोर्टर / गाड़ी वाला (Transporter)</option>
+                    <option value="electrician">⚡ इलेक्ट्रीशियन (Electrician)</option>
+                    <option value="carpenter">🪵 बढ़ई / कारपेंटर (Carpenter)</option>
+                    <option value="supplier">🏢 सप्लायर / थोक व्यापारी (Supplier)</option>
+                    <option value="b2b">🏢 B2B फर्म / व्यापारी</option>
+                    <option value="other">👤 अन्य संपर्क (Other Tradesman)</option>
+                  </select>
+                </div>
+
+                {editFormData.contactCategory && editFormData.contactCategory !== 'customer' && (
+                  <div className="grid grid-cols-2 gap-3 bg-indigo-50/50 p-2.5 rounded-xl border border-indigo-100">
+                    <div>
+                      <label className="block text-xs font-bold text-indigo-950 mb-1">विशेषज्ञता / काम</label>
+                      <input 
+                        type="text" 
+                        placeholder="उदा. पुट्टी पेंटर, पाइप" 
+                        className="w-full border bg-white rounded-xl px-3 py-2 text-xs" 
+                        value={editFormData.profession || ''} 
+                        onChange={e => setEditFormData({...editFormData, profession: e.target.value})} 
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-indigo-950 mb-1">दैनिक मजदूरी ₹</label>
+                      <input 
+                        type="number" 
+                        placeholder="उदा. 700" 
+                        className="w-full border bg-white rounded-xl px-3 py-2 text-xs" 
+                        value={editFormData.dailyWageRate || ''} 
+                        onChange={e => setEditFormData({...editFormData, dailyWageRate: e.target.value})} 
+                      />
+                    </div>
+                  </div>
+                )}
                 <div>
                   <label className="block text-xs font-bold text-gray-700 mb-1">पता / शहर (Address)</label>
                   <input type="text" className="w-full border rounded-xl px-3 py-2 text-sm" value={editFormData.address} onChange={e => setEditFormData({...editFormData, address: e.target.value})} />
@@ -3800,6 +4103,72 @@ export default function PartiesPage() {
                     onChange={e => setPaymentNotes(e.target.value)} 
                   />
                 </div>
+
+                {/* 📞 Next Promise / Follow-up Date (AI Calling Sync) */}
+                {paymentType === 'received' && (
+                  <div className="p-3 bg-amber-50/70 border border-amber-200/80 rounded-2xl space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-bold text-amber-950 flex items-center gap-1.5">
+                        <Clock size={14} className="text-amber-700" />
+                        <span>बाकी के लिए वादा की गई तारीख (Promise Date)</span>
+                      </label>
+                      <span className="text-[10px] bg-amber-200/70 text-amber-900 font-extrabold px-1.5 py-0.5 rounded">
+                        AI Calling Pause
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1.5 text-[11px] font-bold">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const d = new Date();
+                          d.setDate(d.getDate() + 7);
+                          setPaymentFollowUpDate(d.toISOString().split('T')[0]);
+                        }}
+                        className="py-1 bg-white border border-amber-300 rounded-lg text-amber-900 hover:bg-amber-100 transition cursor-pointer"
+                      >
+                        +7 दिन
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const d = new Date();
+                          d.setDate(d.getDate() + 15);
+                          setPaymentFollowUpDate(d.toISOString().split('T')[0]);
+                        }}
+                        className="py-1 bg-white border border-amber-300 rounded-lg text-amber-900 hover:bg-amber-100 transition cursor-pointer"
+                      >
+                        +15 दिन
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const d = new Date();
+                          d.setDate(d.getDate() + 30);
+                          setPaymentFollowUpDate(d.toISOString().split('T')[0]);
+                        }}
+                        className="py-1 bg-white border border-amber-300 rounded-lg text-amber-900 hover:bg-amber-100 transition cursor-pointer"
+                      >
+                        +30 दिन
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPaymentFollowUpDate('')}
+                        className="py-1 bg-white border border-slate-300 rounded-lg text-slate-600 hover:bg-slate-100 transition cursor-pointer"
+                      >
+                        हटाएं ✕
+                      </button>
+                    </div>
+                    <input 
+                      type="date" 
+                      className="w-full border border-amber-300 bg-white rounded-xl px-3 py-1.5 text-xs font-bold text-amber-950 focus:ring-2 focus:ring-amber-500 outline-none" 
+                      value={paymentFollowUpDate} 
+                      onChange={e => setPaymentFollowUpDate(e.target.value)} 
+                    />
+                    <p className="text-[10px] text-amber-800">
+                      💡 ग्राहक द्वारा मांगी गई तारीख दर्ज करें। इस तारीख तक AI एजेंट ग्राहक को कॉल नहीं करेगा।
+                    </p>
+                  </div>
+                )}
 
                 <div className="flex justify-end gap-2 mt-6 pt-2 border-t">
                   <button type="button" onClick={() => setShowPaymentModal(false)} className="px-4 py-2 border rounded-xl text-gray-600 hover:bg-gray-50 text-xs font-bold cursor-pointer">
@@ -4242,20 +4611,20 @@ export default function PartiesPage() {
                   <label className="text-xs font-black text-slate-700 uppercase tracking-wider block">
                     विवरण प्रकार (Statement Format)
                   </label>
-                  <div className="grid grid-cols-2 gap-2 bg-slate-100 p-1 rounded-2xl">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 bg-slate-100 p-1.5 rounded-2xl">
                     <button
                       type="button"
                       onClick={() => {
                         setShareFormat('detailed');
                         setShareCustomText(generateStatementShareText('detailed', statementParty, filteredStatementTransactions, statementShareOptions));
                       }}
-                      className={`py-2 text-xs font-extrabold rounded-xl transition cursor-pointer ${
+                      className={`py-2 px-2 text-xs font-extrabold rounded-xl transition cursor-pointer text-center ${
                         shareFormat === 'detailed'
                           ? 'bg-white text-indigo-800 shadow-xs border border-indigo-200'
                           : 'text-slate-600 hover:text-slate-900'
                       }`}
                     >
-                      📋 विस्तृत (हालिया बिल सूची सहित)
+                      📋 विस्तृत (बिल + लिंक)
                     </button>
                     <button
                       type="button"
@@ -4263,7 +4632,7 @@ export default function PartiesPage() {
                         setShareFormat('summary');
                         setShareCustomText(generateStatementShareText('summary', statementParty, filteredStatementTransactions, statementShareOptions));
                       }}
-                      className={`py-2 text-xs font-extrabold rounded-xl transition cursor-pointer ${
+                      className={`py-2 px-2 text-xs font-extrabold rounded-xl transition cursor-pointer text-center ${
                         shareFormat === 'summary'
                           ? 'bg-white text-indigo-800 shadow-xs border border-indigo-200'
                           : 'text-slate-600 hover:text-slate-900'
@@ -4271,7 +4640,38 @@ export default function PartiesPage() {
                     >
                       📊 केवल सारांश (कुल बकाया)
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShareFormat('pdf_attach');
+                        setShareCustomText(generateStatementShareText('pdf_attach', statementParty, filteredStatementTransactions, statementShareOptions));
+                      }}
+                      className={`py-2 px-2 text-xs font-extrabold rounded-xl transition cursor-pointer text-center ${
+                        shareFormat === 'pdf_attach'
+                          ? 'bg-white text-indigo-800 shadow-xs border border-indigo-200'
+                          : 'text-slate-600 hover:text-slate-900'
+                      }`}
+                    >
+                      📎 सीधे PDF अटैच संदेश
+                    </button>
                   </div>
+                </div>
+
+                {/* Direct A4 PDF Download Action Card inside Share Modal */}
+                <div className="p-3 bg-indigo-50/90 border border-indigo-200 rounded-2xl flex items-center justify-between gap-3 shadow-xs">
+                  <div className="text-xs">
+                    <span className="font-black text-indigo-950 flex items-center gap-1">📄 A4 PDF फाइल भी भेजना चाहते हैं?</span>
+                    <span className="text-[10px] text-indigo-700 font-bold block">1-क्लिक में A4 PDF डाउनलोड करें, फिर WhatsApp में अटैच कर दें।</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => downloadOrPrintA4Statement(statementParty, statementData, filteredStatementTransactions, selectedCompany)}
+                    className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs rounded-xl shadow-md flex items-center gap-1.5 shrink-0 transition active:scale-95 cursor-pointer"
+                    title="A4 साइज में आधिकारिक खाता विवरण डाउनलोड करें"
+                  >
+                    <Download size={14} />
+                    <span>📥 A4 PDF डाउनलोड</span>
+                  </button>
                 </div>
 
                 {/* Tick / Untick Options for Statement Share */}
@@ -4329,7 +4729,7 @@ export default function PartiesPage() {
                           : 'bg-white text-slate-400 border-slate-200 line-through'
                       }`}
                     >
-                      <span>{statementShareOptions.includeOnlineLink ? '☑️' : '⬜'} 🌐 लेजर लिंक</span>
+                      <span>{statementShareOptions.includeOnlineLink ? '☑️' : '⬜'} 🌐 लेजर व A4 PDF लिंक</span>
                     </button>
 
                     <button

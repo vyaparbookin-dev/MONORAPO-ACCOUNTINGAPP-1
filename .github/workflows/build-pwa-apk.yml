@@ -45,13 +45,23 @@ jobs:
           echo -e "\n24333f8a63b6825ea9c5514f83c2829b004d1fee\nd56f5187479451eabf01fb78af6dfcb131a6481e\n24333f8a63b6825ea9c5514f83c2829b004d1fee" > "$ANDROID_HOME/licenses/android-sdk-license"
           echo -e "\n84831b9409646a918e30573bab4c9c91346d8abd" > "$ANDROID_HOME/licenses/android-sdk-preview-license"
 
-      - name: 🏗️ Build Native APK
+      - name: 🔐 Setup Release Keystore
+        run: |
+          if [ ! -f apps/pwa-android/app/vyaparbook-release.keystore ]; then
+            echo "Generating production release keystore..."
+            keytool -genkeypair -v -keystore apps/pwa-android/app/vyaparbook-release.keystore \
+              -alias vyaparbook -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass vyaparbook2026 -keypass vyaparbook2026 \
+              -dname "CN=VyaparBook, OU=Engineering, O=VyaparBook, L=Raipur, ST=Chhattisgarh, C=IN"
+          fi
+
+      - name: 🏗️ Build Native APK & AAB
         working-directory: apps/pwa-android
         run: |
           echo "sdk.dir=$ANDROID_HOME" > local.properties
-          ./gradlew assembleRelease --no-daemon --stacktrace
+          ./gradlew assembleRelease bundleRelease --no-daemon --stacktrace
 
-      - name: 📁 Verify and Prepare APK File
+      - name: 📁 Verify and Prepare APK & AAB Files
         run: |
           ls -la apps/pwa-android/app/build/outputs/apk/release/
           APK_FILE=$(find apps/pwa-android/app/build/outputs/apk/release/ -name "*.apk" | head -n 1)
@@ -61,25 +71,36 @@ jobs:
           cp "$APK_FILE" VyaparBook.apk
           echo "✅ Successfully created VyaparBook.apk from $APK_FILE"
 
-      - name: 📤 Upload APK Artifact
+          ls -la apps/pwa-android/app/build/outputs/bundle/release/
+          AAB_FILE=$(find apps/pwa-android/app/build/outputs/bundle/release/ -name "*.aab" | head -n 1)
+          if [ -z "$AAB_FILE" ]; then
+            echo "❌ No AAB found!" && exit 1
+          fi
+          cp "$AAB_FILE" VyaparBook.aab
+          echo "✅ Successfully created VyaparBook.aab from $AAB_FILE"
+
+      - name: 📤 Upload Build Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: VyaparBook-Android-APK
-          path: VyaparBook.apk
+          name: VyaparBook-Release-Packages
+          path: |
+            VyaparBook.apk
+            VyaparBook.aab
           if-no-files-found: error
 
       - name: 🚀 Publish to GitHub Releases (latest-apk)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-apk
-          name: "VyaparBook Mobile APK (Latest Release)"
+          name: "VyaparBook Mobile Release v1.3.0 (APK & AAB for Indus Appstore)"
           body: |
-            ### 📱 VyaparBook Android App (Official Release)
-            - **App Version:** 1.0.0
+            ### 📱 VyaparBook Android App (Official Release v1.3.0)
+            - **App Version:** 1.3.0 (Version Code: 103)
             - **Package:** `in.vyaparbook.app`
-            - **Size:** Lightweight (~2.5 MB)
+            - **Indus Appstore Ready:** Signed with production certificate, includes both universal `.apk` and modern `.aab` bundle.
             - **Features:** High-speed WebView, Camera & Gallery Bill Scanner, Swipe-to-refresh, Offline Cache, Instant Live Sync with Desktop & Web.
           files: |
             VyaparBook.apk
+            VyaparBook.aab
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

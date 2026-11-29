@@ -3,26 +3,40 @@
 import Product from '../model/product.js';
 import Party from '../model/party.js';
 import Bill from '../model/bill.js';
-// Quotation मॉडल को भी इम्पोर्ट करना होगा जब वह बन जाएगा
+import mongoose from 'mongoose';
 
-// क्षमता 1: प्रोडक्ट की जानकारी देना
+// Helper to normalize Indian phone numbers to 10 digits
+export const normalizePhone = (raw) => {
+  if (!raw) return "";
+  let digits = String(raw).replace(/\D/g, "");
+  if (digits.length === 12 && digits.startsWith("91")) {
+    digits = digits.slice(2);
+  } else if (digits.length === 11 && digits.startsWith("0")) {
+    digits = digits.slice(1);
+  }
+  return digits;
+};
+
+// ==========================================
+// 1. PRODUCT & STOCK APIS
+// ==========================================
+
 export const searchProductByName = async (req, res) => {
   try {
     const { name } = req.query;
     if (!name) {
       return res.status(400).json({ success: false, message: 'Product name is required.' });
     }
-    // प्रोडक्ट को नाम से खोजें (case-insensitive)
     const product = await Product.findOne({ name: { $regex: new RegExp(name, 'i') } });
 
     if (!product) {
       return res.status(404).json({ success: false, message: 'Product not found.' });
     }
 
-    // केवल ज़रूरी जानकारी ही AI को भेजें
     res.status(200).json({
       success: true,
       data: {
+        id: product._id,
         name: product.name,
         price: product.sellingPrice,
         stock: product.currentStock,
@@ -34,47 +48,391 @@ export const searchProductByName = async (req, res) => {
   }
 };
 
-// क्षमता 2: ग्राहक का इतिहास बताना
-export const getCustomerHistoryByPhone = async (req, res) => {
-    try {
-        const { phone } = req.query;
-        if (!phone) {
-            return res.status(400).json({ success: false, message: 'Phone number is required.' });
-        }
-
-        // ग्राहक को फ़ोन नंबर से खोजें
-        const party = await Party.findOne({ phone: phone });
-        if (!party) {
-            return res.status(404).json({ success: false, message: 'Customer not found.' });
-        }
-
-        // ग्राहक का आखिरी बिल खोजें
-        const lastBill = await Bill.findOne({ partyId: party._id }).sort({ date: -1 });
-
-        res.status(200).json({
-            success: true,
-            data: {
-                customerName: party.name,
-                lastPurchaseDate: lastBill ? lastBill.date : 'No purchase history',
-                lastPurchaseAmount: lastBill ? lastBill.finalAmount : 0,
-            },
-        });
-
-    } catch (error) {
-        res.status(500).json({ success: false, error: error.message });
-    }
-};
-
-// क्षमता 4: स्टॉक की उपलब्धता बताना (यह searchProductByName में पहले से ही शामिल है)
 export const getProductStock = async (req, res) => {
-    // यह लॉजिक searchProductByName के जैसा ही है, इसलिए हम उसी का उपयोग कर सकते हैं।
-    // डुप्लीकेट कोड लिखने की ज़रूरत नहीं है।
-    return searchProductByName(req, res);
+  return searchProductByName(req, res);
 };
 
-// क्षमता 3: कोटेशन बनाना (यह तब बनेगा जब कोटेशन का API तैयार हो जाएगा)
+// ==========================================
+// 2. PRE-CALL LIVE BALANCE & ELIGIBILITY CHECK
+// ==========================================
+// AI dialer calls this 1 second before dialing a number to check whether to proceed or drop call
+export const checkCallEligibility = async (req, res) => {
+  try {
+    const rawPhone = req.query.phone || req.query.mobileNumber || req.query.mobile;
+    const partyId = req.query.partyId || req.query.id;
+
+    if (!rawPhone && !partyId) {
+      return res.status(400).json({ 
+        success: false, 
+        eligibleToCall: false, 
+        message: 'Phone number or partyId is required.' 
+      });
+    }
+
+    let party = null;
+    if (partyId && mongoose.Types.ObjectId.isValid(partyId)) {
+      party = await Party.findById(partyId);
+    }
+
+    if (!party && rawPhone) {
+      const clean = normalizePhone(rawPhone);
+      party = await Party.findOne({
+        isActive: true,
+        $or: [
+          { mobileNumber: clean },
+          { mobileNumber: { $regex: new RegExp(clean + "$") } },
+          { alternatePhone: clean },
+          { phone: clean }
+        ]
+      });
+    }
+
+    if (!party) {
+      return res.status(200).json({
+        success: false,
+        eligibleToCall: false,
+        reason: "NOT_FOUND",
+        message: "यह ग्राहक सिस्टम में पंजीकृत नहीं है।"
+      });
+    }
+
+    const curBal = Number(party.currentBalance ?? party.balance ?? 0);
+    const now = new Date();
+
+    // 1. Balance is ₹0 or customer is in advance / credit (Paid in full)
+    if (curBal <= 0) {
+      return res.status(200).json({
+        success: true,
+        eligibleToCall: false,
+        reason: "PAID_IN_FULL",
+        currentBalance: curBal,
+        partyId: party._id,
+        name: party.name,
+        phone: party.mobileNumber,
+        message: `ग्राहक '${party.name}' का हिसाब चुकता है (बैलेंस: ₹${curBal})। कॉल न करें!`
+      });
+    }
+
+    // 2. Customer asked for time (Promise-to-pay date is in future)
+    if (party.nextFollowUpDate && new Date(party.nextFollowUpDate) > now) {
+      const promisedDateStr = new Date(party.nextFollowUpDate).toLocaleDateString('hi-IN', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric'
+      });
+      return res.status(200).json({
+        success: true,
+        eligibleToCall: false,
+        reason: "PROMISE_DATE_FUTURE",
+        currentBalance: curBal,
+        nextFollowUpDate: party.nextFollowUpDate,
+        promisedAmount: party.promisedAmount || curBal,
+        partyId: party._id,
+        name: party.name,
+        phone: party.mobileNumber,
+        message: `ग्राहक '${party.name}' ने ${promisedDateStr} तक का समय मांगा हुआ है। इस तारीख से पहले AI कॉल न करे!`
+      });
+    }
+
+    // 3. Marked Do Not Call
+    if (party.callStatus === "do_not_call") {
+      return res.status(200).json({
+        success: true,
+        eligibleToCall: false,
+        reason: "DO_NOT_CALL",
+        currentBalance: curBal,
+        partyId: party._id,
+        name: party.name,
+        message: `ग्राहक '${party.name}' को DND / Do Not Call पर रखा गया है।`
+      });
+    }
+
+    // 4. Eligible to call
+    return res.status(200).json({
+      success: true,
+      eligibleToCall: true,
+      reason: "OVERDUE",
+      partyId: party._id,
+      name: party.name,
+      phone: party.mobileNumber,
+      currentBalance: curBal,
+      promisedAmount: party.promisedAmount || 0,
+      nextFollowUpDate: party.nextFollowUpDate || null,
+      lastCalledAt: party.lastCalledAt || null,
+      message: `कॉल की जा सकती है। ग्राहक पर ₹${curBal.toLocaleString('en-IN')} बकाया है।`
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+};
+
+// ==========================================
+// 3. AI CALLING DEBTOR QUEUE
+// ==========================================
+// Returns list of all customers who owe money and do not have a pending future promised date
+export const getDebtorCallingQueue = async (req, res) => {
+  try {
+    const minBalance = Number(req.query.minBalance || 1);
+    const limit = Math.min(Number(req.query.limit || 50), 200);
+    const companyId = req.query.companyId;
+
+    const query = {
+      isActive: true,
+      partyType: { $ne: "supplier" },
+      currentBalance: { $gte: minBalance },
+      callStatus: { $ne: "do_not_call" },
+      $or: [
+        { nextFollowUpDate: { $exists: false } },
+        { nextFollowUpDate: null },
+        { nextFollowUpDate: { $lte: new Date() } }
+      ]
+    };
+
+    if (companyId && mongoose.Types.ObjectId.isValid(companyId)) {
+      query.companyId = companyId;
+    }
+
+    const debtors = await Party.find(query)
+      .sort({ currentBalance: -1, lastCalledAt: 1 })
+      .limit(limit)
+      .select('name mobileNumber alternatePhone address currentBalance nextFollowUpDate promisedAmount followUpNotes lastCalledAt callStatus companyId')
+      .lean();
+
+    const formattedQueue = debtors.map(d => ({
+      partyId: d._id,
+      name: d.name,
+      phone: d.mobileNumber || d.alternatePhone,
+      currentBalance: d.currentBalance,
+      nextFollowUpDate: d.nextFollowUpDate,
+      promisedAmount: d.promisedAmount,
+      followUpNotes: d.followUpNotes,
+      lastCalledAt: d.lastCalledAt,
+      callStatus: d.callStatus
+    }));
+
+    res.status(200).json({
+      success: true,
+      count: formattedQueue.length,
+      queue: formattedQueue
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+};
+
+// ==========================================
+// 4. POST-CALL LOG & PROMISE-TO-PAY UPDATE
+// ==========================================
+// AI agent calls this after attempting/completing a call
+export const logAICallResult = async (req, res) => {
+  try {
+    const { 
+      partyId, 
+      phone, 
+      callOutcome, // "promised", "paid", "wrong_number", "did_not_pick", "busy", "do_not_call"
+      followUpDays, 
+      nextFollowUpDate, 
+      promisedAmount, 
+      notes 
+    } = req.body;
+
+    let party = null;
+    if (partyId && mongoose.Types.ObjectId.isValid(partyId)) {
+      party = await Party.findById(partyId);
+    }
+    if (!party && phone) {
+      const clean = normalizePhone(phone);
+      party = await Party.findOne({
+        isActive: true,
+        $or: [
+          { mobileNumber: clean },
+          { mobileNumber: { $regex: new RegExp(clean + "$") } }
+        ]
+      });
+    }
+
+    if (!party) {
+      return res.status(404).json({ success: false, message: 'Party not found.' });
+    }
+
+    party.lastCalledAt = new Date();
+
+    if (callOutcome) {
+      party.callStatus = callOutcome;
+    }
+
+    // Set promised date: either explicit date or relative days
+    if (nextFollowUpDate) {
+      party.nextFollowUpDate = new Date(nextFollowUpDate);
+    } else if (followUpDays && Number(followUpDays) > 0) {
+      const target = new Date();
+      target.setDate(target.getDate() + Number(followUpDays));
+      party.nextFollowUpDate = target;
+    }
+
+    if (promisedAmount !== undefined) {
+      party.promisedAmount = Number(promisedAmount);
+    }
+
+    if (notes) {
+      party.followUpNotes = (party.followUpNotes ? `${party.followUpNotes} | ` : '') + notes;
+    }
+
+    await party.save();
+
+    res.status(200).json({
+      success: true,
+      message: `✅ AI कॉल परिणाम दर्ज हुआ: ${party.name} (स्थिति: ${party.callStatus}, अगली फॉलो-अप तारीख: ${party.nextFollowUpDate ? party.nextFollowUpDate.toISOString().split('T')[0] : 'None'})`,
+      party: {
+        id: party._id,
+        name: party.name,
+        currentBalance: party.currentBalance,
+        callStatus: party.callStatus,
+        nextFollowUpDate: party.nextFollowUpDate,
+        promisedAmount: party.promisedAmount
+      }
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+};
+
+// ==========================================
+// 5. UNIFIED TRADESMEN & BUSINESS CONTACTS DIRECTORY
+// ==========================================
+export const getContactsDirectory = async (req, res) => {
+  try {
+    const { category, search, companyId } = req.query;
+
+    const query = { isActive: true };
+    if (companyId && mongoose.Types.ObjectId.isValid(companyId)) {
+      query.companyId = companyId;
+    }
+
+    if (category && category !== 'all') {
+      query.contactCategory = category;
+    }
+
+    if (search && search.trim()) {
+      const regex = new RegExp(search.trim(), 'i');
+      query.$or = [
+        { name: regex },
+        { mobileNumber: regex },
+        { profession: regex },
+        { address: regex }
+      ];
+    }
+
+    const contacts = await Party.find(query)
+      .sort({ name: 1 })
+      .select('name mobileNumber alternatePhone address contactCategory profession skills dailyWageRate currentBalance notes partyType')
+      .lean();
+
+    res.status(200).json({
+      success: true,
+      count: contacts.length,
+      contacts
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+};
+
+export const createTradeContact = async (req, res) => {
+  try {
+    const { name, mobileNumber, address, contactCategory, profession, skills, dailyWageRate, companyId, notes } = req.body;
+    if (!name || !name.trim()) {
+      return res.status(400).json({ success: false, error: 'नाम अनिवार्य है (Name is required)' });
+    }
+
+    const cleanMobile = normalizePhone(mobileNumber);
+    const coId = companyId || req.companyId;
+
+    if (!coId) {
+      return res.status(400).json({ success: false, error: 'कंपनी आईडी अनिवार्य है (Company ID is required)' });
+    }
+
+    // Check duplicate
+    if (cleanMobile) {
+      const existing = await Party.findOne({ companyId: coId, mobileNumber: cleanMobile, isActive: true });
+      if (existing) {
+        existing.contactCategory = contactCategory || existing.contactCategory || "customer";
+        existing.profession = profession || existing.profession;
+        if (dailyWageRate !== undefined) existing.dailyWageRate = Number(dailyWageRate);
+        if (notes) existing.notes = notes;
+        await existing.save();
+        return res.status(200).json({ success: true, message: 'संपर्क सफलतापूर्वक अपडेट हुआ!', contact: existing });
+      }
+    }
+
+    const newContact = new Party({
+      name: name.trim(),
+      mobileNumber: cleanMobile,
+      address: address || "Local",
+      contactCategory: contactCategory || "other",
+      profession: profession || "",
+      skills: Array.isArray(skills) ? skills : [],
+      dailyWageRate: Number(dailyWageRate || 0),
+      companyId: coId,
+      partyType: "customer",
+      notes: notes || "",
+      isActive: true
+    });
+
+    await newContact.save();
+
+    res.status(201).json({
+      success: true,
+      message: `✅ नया व्यापार संपर्क '${newContact.name}' दर्ज हुआ!`,
+      contact: newContact
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+};
+
+// ==========================================
+// 6. CUSTOMER HISTORY & QUOTATION
+// ==========================================
+export const getCustomerHistoryByPhone = async (req, res) => {
+  try {
+    const rawPhone = req.query.phone || req.query.mobileNumber;
+    if (!rawPhone) {
+      return res.status(400).json({ success: false, message: 'Phone number is required.' });
+    }
+
+    const clean = normalizePhone(rawPhone);
+    const party = await Party.findOne({
+      isActive: true,
+      $or: [
+        { mobileNumber: clean },
+        { mobileNumber: { $regex: new RegExp(clean + "$") } },
+        { alternatePhone: clean }
+      ]
+    });
+
+    if (!party) {
+      return res.status(404).json({ success: false, message: 'Customer not found.' });
+    }
+
+    const lastBill = await Bill.findOne({ partyId: party._id, isDeleted: false }).sort({ date: -1 });
+
+    res.status(200).json({
+      success: true,
+      data: {
+        partyId: party._id,
+        customerName: party.name,
+        phone: party.mobileNumber,
+        currentBalance: party.currentBalance,
+        lastPurchaseDate: lastBill ? lastBill.date : 'No purchase history',
+        lastPurchaseAmount: lastBill ? (lastBill.finalAmount || lastBill.total) : 0,
+      },
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+};
+
 export const createQuotationForAI = async (req, res) => {
-    // TODO: जब /api/quotations बन जाएगा, तो यह फंक्शन उस API को कॉल करेगा
-    // और एक नया कोटेशन बनाएगा।
-    res.status(501).json({ success: false, message: 'Not Implemented Yet' });
+  res.status(501).json({ success: false, message: 'Quotation creation via AI API will be connected in next step.' });
 };

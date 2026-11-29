@@ -34,6 +34,25 @@ const partySchema = new mongoose.Schema({
   openingBalance: { type: Number, default: 0 },
   openingBalanceDate: { type: Date },
   currentBalance: { type: Number, default: 0 },
+  // 📞 AI CALLING & PROMISE-TO-PAY (FOLLOW-UP DATE) SYSTEM
+  nextFollowUpDate: { type: Date },
+  promisedAmount: { type: Number, default: 0 },
+  followUpNotes: { type: String, default: "" },
+  lastCalledAt: { type: Date },
+  callStatus: { 
+    type: String, 
+    enum: ["pending", "called", "promised", "paid", "wrong_number", "did_not_pick", "busy", "do_not_call"], 
+    default: "pending" 
+  },
+  // 📇 UNIFIED TRADESMEN & BUSINESS DIRECTORY
+  contactCategory: { 
+    type: String, 
+    enum: ["customer", "supplier", "painter", "plumber", "contractor", "transporter", "electrician", "carpenter", "mason", "architect", "b2b", "lead", "other"], 
+    default: "customer" 
+  },
+  profession: { type: String, default: "" },
+  skills: { type: [String], default: [] },
+  dailyWageRate: { type: Number, default: 0 },
   website: String,
   bankDetails: {
     bankName: String,

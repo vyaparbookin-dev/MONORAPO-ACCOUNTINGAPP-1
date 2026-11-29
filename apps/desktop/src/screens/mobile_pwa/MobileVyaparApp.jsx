@@ -73,6 +73,7 @@ import MobileDayBookModal from "../../components/mobile/MobileDayBookModal";
 import MobileProfitLossModal from "../../components/mobile/MobileProfitLossModal";
 import MobileGraphicalAnalyticsModal from "../../components/mobile/MobileGraphicalAnalyticsModal";
 import MobileBalanceSheetModal from "../../components/mobile/MobileBalanceSheetModal";
+import { downloadOrPrintA4Statement } from "../../utils/statementPdfGenerator";
 import MobileTrialBalanceModal from "../../components/mobile/MobileTrialBalanceModal";
 import MobileReportViewerModal from "../../components/mobile/MobileReportViewerModal";
 import MobileFamilyExpenseModal from "../../components/mobile/MobileFamilyExpenseModal";
@@ -6868,7 +6869,7 @@ function MobileVyaparAppContent() {
     }
 
     if (publicStatementUrl) {
-      text += `🌐 *पूरा लेजर देखने, बिल पर्ची व PDF डाउनलोड करने के लिए यहाँ क्लिक करें:*\n` +
+      text += `🌐 *पूरा लेजर देखने व A4 PDF डाउनलोड करने के लिए यहाँ क्लिक करें:*\n` +
         `${publicStatementUrl}\n\n`;
     }
 
@@ -6992,7 +6993,7 @@ function MobileVyaparAppContent() {
 
     const pId = party._id || party.id;
     if (pId) {
-      text += `\n🌐 *पूरा ऑनलाइन खाता, बिल पर्ची व PDF डाउनलोड लिंक:*\nhttps://monorapo-accountingapp-1-web.vercel.app/statement/${pId}\n`;
+      text += `\n🌐 *पूरा ऑनलाइन खाता, बिल पर्ची व A4 PDF डाउनलोड लिंक:*\nhttps://monorapo-accountingapp-1-web.vercel.app/statement/${pId}\n`;
     }
 
     text += `━━━━━━━━━━━━━━━━━━━━━\n`;
@@ -13234,6 +13235,17 @@ function MobileVyaparAppContent() {
                 </button>
                 <button
                   type="button"
+                  onClick={() => {
+                    const matchedTxs = (allPartyTransactions || []).filter(t => t.partyId === (selectedPartyDetail._id || selectedPartyDetail.id));
+                    downloadOrPrintA4Statement(selectedPartyDetail, null, matchedTxs, selectedCompany);
+                  }}
+                  className="py-2 px-3 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-extrabold text-xs rounded-xl flex items-center justify-center gap-1 cursor-pointer active:scale-95 transition shadow-xs"
+                  title="A4 साइज में आधिकारिक खाता विवरण PDF डाउनलोड करें"
+                >
+                  <Download size={13} /> 📄 A4 PDF
+                </button>
+                <button
+                  type="button"
                   onClick={() => handleSharePartyStatementWhatsApp(selectedPartyDetail)}
                   className="flex-1 py-2 bg-[#25D366] hover:bg-green-600 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 shadow-xs cursor-pointer active:scale-95 transition min-w-[100px]"
                 >
@@ -15183,6 +15195,33 @@ function MobileVyaparAppContent() {
               </div>
             )}
 
+            {/* Direct A4 PDF Download Helper inside WhatsApp Share Modal */}
+            {waShareConfig.partyId && (
+              <div className="p-3 bg-indigo-50/80 border border-indigo-200 rounded-2xl flex items-center justify-between gap-2 shadow-xs">
+                <div>
+                  <span className="text-xs font-black text-indigo-950 flex items-center gap-1">
+                    📄 क्या सीधे PDF फाइल भेजना चाहते हैं?
+                  </span>
+                  <span className="text-[10px] text-indigo-700 font-bold block">
+                    बटन दबाकर PDF डाउनलोड करें, फिर WhatsApp में अटैच करें।
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const matchedP = parties.find(p => (p._id === waShareConfig.partyId || p.id === waShareConfig.partyId)) || selectedPartyDetail;
+                    const matchedTxs = (allPartyTransactions || []).filter(t => t.partyId === waShareConfig.partyId);
+                    downloadOrPrintA4Statement(matchedP, null, matchedTxs, selectedCompany);
+                  }}
+                  className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-[11px] rounded-xl shadow-xs shrink-0 flex items-center gap-1 active:scale-95 transition cursor-pointer"
+                  title="A4 साइज में आधिकारिक खाता विवरण डाउनलोड करें"
+                >
+                  <Download size={13} />
+                  <span>📥 PDF डाउनलोड</span>
+                </button>
+              </div>
+            )}
+
             {/* Action Buttons */}
             <div className="space-y-2 pt-1">
               {/* If connected, Button 1 is Background Auto Send from Personal WhatsApp */}
@@ -15982,10 +16021,11 @@ function MobileVyaparAppContent() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => window.print()}
-                      className="py-2.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-800 font-black text-xs rounded-xl shadow-xs transition flex items-center justify-center gap-1.5 cursor-pointer"
+                      onClick={() => downloadOrPrintA4Statement(selectedPartyDetail, null, filteredRows.length > 0 ? filteredRows : statementRows, selectedCompany)}
+                      className="py-2.5 px-3 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 font-black text-xs rounded-xl shadow-xs transition flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
+                      title="A4 साइज में आधिकारिक खाता विवरण PDF डाउनलोड या प्रिंट करें"
                     >
-                      <Printer size={15} /> 🖨️ प्रिंट
+                      <Download size={15} /> 📄 A4 PDF
                     </button>
                     <button
                       type="button"
