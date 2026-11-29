@@ -7,8 +7,13 @@ import mongoose from "mongoose";
 import fs from "fs";
 import path from "path";
 import os from "os";
-import sharp from "sharp";
-// Tesseract removed — sharp handles all image format conversion safely
+let sharp = null;
+try {
+  const sharpMod = await import("sharp");
+  sharp = sharpMod.default || sharpMod;
+} catch (e) {
+  // sharp is optional native addon; graceful fallback if not present
+}
 import { generateInvoicePdf } from "../utils/invoicePdfGenerator.js";
 import Product from "../model/product.js";
 import Party from "../model/party.js";
@@ -960,20 +965,22 @@ export const validateExtractedBill = (billData = {}) => {
     const qty = (it.quantity !== null && it.quantity !== undefined && !isNaN(it.quantity)) ? Number(it.quantity) : null;
     const price = (it.price !== null && it.price !== undefined && !isNaN(it.price)) ? Number(it.price) : null;
     const lineTotal = (it.total !== null && it.total !== undefined && !isNaN(it.total)) ? Number(it.total) : null;
+    const discPct = Number(it.discountPercent || it.discount || 0);
 
     let isMathValid = true;
     let mathDiff = 0;
     let expectedTotal = null;
 
     if (qty !== null && price !== null && lineTotal !== null) {
-      expectedTotal = +(qty * price).toFixed(2);
+      const gross = +(qty * price).toFixed(2);
+      expectedTotal = discPct > 0 ? +(gross * (1 - discPct / 100)).toFixed(2) : gross;
       mathDiff = Math.abs(expectedTotal - lineTotal);
       if (mathDiff > 1.05) {
         isMathValid = false;
         flags.isMathValid = false;
         flags.needsReview = true;
         flags.reviewReasons.push(
-          `आइटम #${idx + 1} (${itName || "सामान"}): मात्रा (${qty}) × दर (₹${price}) = ₹${expectedTotal}, लेकिन बिल में ₹${lineTotal} लिखा है`
+          `आइटम #${idx + 1} (${itName || "सामान"}): मात्रा (${qty}) × दर (₹${price})${discPct > 0 ? ` - ${discPct}% छूट` : ""} = ₹${expectedTotal}, लेकिन बिल में ₹${lineTotal} लिखा है`
         );
       }
     }
@@ -995,6 +1002,7 @@ export const validateExtractedBill = (billData = {}) => {
       source: itName ? "extracted" : "missing",
       quantity: qty,
       price: price,
+      discountPercent: discPct,
       total: lineTotal,
       expectedTotal,
       isMathValid,
@@ -1008,13 +1016,20 @@ export const validateExtractedBill = (billData = {}) => {
   const chargesTotal = charges.reduce((s, c) => s + (Number(c.amount) || 0), 0);
   const roundOff = Number(billData.roundOff || 0);
   const statedTotal = Number(billData.totalAmount || 0);
+  const totalTax = Number(billData.totalTax || (Number(billData.cgst || 0) + Number(billData.sgst || 0) + Number(billData.igst || 0)) || 0);
 
   const subTotalBeforeTax = +(calculatedItemsSum + chargesTotal + roundOff).toFixed(2);
+  const totalWithTax = +(subTotalBeforeTax + totalTax).toFixed(2);
+
   if (statedTotal > 0 && calculatedItemsSum > 0) {
-    const totalDiff = Math.abs(subTotalBeforeTax - statedTotal);
+    const totalDiff = Math.min(
+      Math.abs(subTotalBeforeTax - statedTotal),
+      Math.abs(totalWithTax - statedTotal)
+    );
     if (totalDiff > 2.05) {
       flags.totalsMismatch = true;
       flags.calculatedSubTotal = subTotalBeforeTax;
+      flags.calculatedTotalWithTax = totalWithTax;
       flags.statedTotal = statedTotal;
       flags.grandTotalDifference = +totalDiff.toFixed(2);
     }
@@ -1280,7 +1295,7 @@ CRITICAL ZERO-HALLUCINATION RULES:
           }
         }
 
-        if (!converted) {
+        if (!converted && sharp) {
           try {
             const jpegBuffer = await sharp(rawBuffer)
               .rotate() // Auto-orient from EXIF (fixes rotated mobile photos)
@@ -1859,30 +1874,72 @@ Extract all visible fields according to the schema.`;
         quantity: it.qty,
         unit: it.unit || "Pcs",
         price: it.rate,
+        discountPercent: it.discountPercent || 0,
         total: it.amount,
         source: "extracted"
       }));
 
+      // Determine partyName and billType based on company identity
+      let chosenParty = (metaFromOcr.partyName || metaFromOcr.sellerName || "").trim();
+      let chosenBillType = "purchase";
+      let chosenPartyType = "supplier";
+
+      if (req.companyId) {
+        try {
+          const comp = await Company.findById(req.companyId).select("name businessName gstin").lean();
+          if (comp) {
+            const myName = (comp.businessName || comp.name || "").toLowerCase().trim();
+            const myGst = (comp.gstin || "").toUpperCase().trim();
+            const isSellerMe = (myGst && metaFromOcr.sellerGst === myGst) || (myName && metaFromOcr.sellerName?.toLowerCase().includes(myName));
+            const isBuyerMe = (myGst && metaFromOcr.buyerGst === myGst) || (myName && metaFromOcr.buyerName?.toLowerCase().includes(myName));
+
+            if (isSellerMe && !isBuyerMe) {
+              chosenBillType = "sale";
+              chosenPartyType = "customer";
+              chosenParty = (metaFromOcr.buyerName || metaFromOcr.partyName || "").trim();
+            } else if (isBuyerMe) {
+              chosenBillType = "purchase";
+              chosenPartyType = "supplier";
+              chosenParty = (metaFromOcr.sellerName || metaFromOcr.partyName || "").trim();
+            }
+          }
+        } catch (cErr) {}
+      } else if (metaFromOcr.sellerName && metaFromOcr.buyerName) {
+        // Default wholesale/purchase bill: seller is supplier
+        chosenParty = metaFromOcr.sellerName;
+        chosenBillType = "purchase";
+        chosenPartyType = "supplier";
+      }
+
+      const calculatedItemsTotal = fallbackItems.reduce((s, it) => s + (Number(it.total) || 0), 0);
+      const totalAmt = metaFromOcr.totalAmount > 0 ? metaFromOcr.totalAmount : calculatedItemsTotal;
+
       const finalObj = {
         success: true,
         source: "tesseract-ocr-grounded",
-        partyName: (metaFromOcr.partyName || "").trim(),
-        partyType: "customer",
-        billType: "sale",
+        partyName: chosenParty,
+        partyType: chosenPartyType,
+        billType: chosenBillType,
+        sellerName: metaFromOcr.sellerName || "",
+        buyerName: metaFromOcr.buyerName || "",
         date: metaFromOcr.billDate || "",
         billDate: metaFromOcr.billDate || "",
         invoiceNumber: metaFromOcr.invoiceNumber || "",
-        gstin: metaFromOcr.gstin || "",
+        gstin: metaFromOcr.gstin || metaFromOcr.sellerGst || "",
         sellerGst: metaFromOcr.sellerGst || "",
         buyerGst: metaFromOcr.buyerGst || "",
         challanNo: metaFromOcr.challanNo || "",
         biltyNo: metaFromOcr.biltyNo || "",
         vehicleNo: metaFromOcr.vehicleNo || "",
         roundOff: metaFromOcr.roundOff || 0,
+        cgst: metaFromOcr.cgst || 0,
+        sgst: metaFromOcr.sgst || 0,
+        igst: metaFromOcr.igst || 0,
+        totalTax: metaFromOcr.totalTax || 0,
         bankDetails: metaFromOcr.bankDetails || {},
         additionalCharges: metaFromOcr.additionalCharges || [],
         parsedItems: fallbackItems, // STRICT: Empty array if unreadable! NO fake items!
-        totalAmount: fallbackItems.reduce((s, it) => s + it.total, 0),
+        totalAmount: totalAmt,
         rawText: rawOcrText
       };
 

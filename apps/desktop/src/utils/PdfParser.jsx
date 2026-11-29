@@ -260,6 +260,13 @@ const isValidPartyName = (str) => {
     lower.includes("terms & conditions") ||
     lower.includes("e-way bill") ||
     lower.includes("buyer's order") ||
+    lower.includes("ack no") ||
+    lower.includes("ack date") ||
+    lower.includes("irn :") ||
+    lower.includes("this is a computer") ||
+    lower.includes("phone no") ||
+    lower.includes("mobile no") ||
+    lower.includes("pin code") ||
     /^\d+$/.test(str)
   ) {
     return false;
@@ -271,11 +278,20 @@ const isValidPartyName = (str) => {
  * Smart detection of Invoice / Bill Number
  */
 const detectBillNumber = (lines, rawText, pageNum) => {
+  // Check multiline Tally pattern: "[INV_NO] Dated"
+  for (let idx = 0; idx < Math.min(lines.length, 15); idx++) {
+    const l = lines[idx].lineText || "";
+    const m = l.match(/([A-Z0-9\/\-]{3,25})\s+Dated/i);
+    if (m && !/^(no|num|number|date|dated|this|e-invoice)$/i.test(m[1])) {
+      return m[1].trim();
+    }
+  }
+
   const billNoRegex = /(?:invoice\s*no\.?|inv\s*no\.?|bill\s*no\.?|invoice\s*\#|bill\s*\#|voucher\s*no\.?|receipt\s*no\.?|ref\s*no\.?)[\s\:\#\-]*([A-Za-z0-9\/\-_]{2,25})/i;
   const match = rawText.match(billNoRegex);
   if (match && match[1]) {
     const cleanNo = match[1].trim();
-    if (cleanNo.length >= 2 && !/^(date|dated|to|from)$/i.test(cleanNo)) {
+    if (cleanNo.length >= 2 && !/^(date|dated|to|from|this|e-invoice)$/i.test(cleanNo)) {
       return cleanNo;
     }
   }
@@ -283,7 +299,7 @@ const detectBillNumber = (lines, rawText, pageNum) => {
   // Also check lines that contain "invoice" or "bill"
   for (const { lineText } of lines.slice(0, 12)) {
     const lMatch = lineText.match(billNoRegex);
-    if (lMatch && lMatch[1]) {
+    if (lMatch && lMatch[1] && !/^(date|dated|to|from|this|e-invoice)$/i.test(lMatch[1])) {
       return lMatch[1].trim();
     }
   }
@@ -295,6 +311,15 @@ const detectBillNumber = (lines, rawText, pageNum) => {
  * Smart detection of Invoice Date
  */
 const detectBillDate = (lines, rawText) => {
+  // Check multiline Tally pattern: date appears on line after "... Dated"
+  for (let idx = 0; idx < Math.min(lines.length, 15); idx++) {
+    const l = lines[idx].lineText || "";
+    if (/\bDated\b/i.test(l) && lines[idx + 1]) {
+      const parsed = formatToISODate(lines[idx + 1].lineText);
+      if (parsed) return parsed;
+    }
+  }
+
   const labeledDateRegex = /(?:invoice\s*date|bill\s*date|dated?|date)[\s\:\.\-]*(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{2,4})/i;
   const labeledMatch = rawText.match(labeledDateRegex);
   if (labeledMatch && labeledMatch[1]) {
@@ -311,19 +336,30 @@ const detectBillDate = (lines, rawText) => {
     }
   }
 
-  // Fallback to standalone date pattern
-  const dateMatch =
-    rawText.match(/\b(\d{1,2}[\/\-\.]\d{1,2}[\/\-\.]\d{2,4})\b/) ||
-    rawText.match(/\b(\d{4}[\/\-\.]\d{1,2}[\/\-\.]\d{1,2})\b/);
-  if (dateMatch && dateMatch[1]) {
-    const parsed = formatToISODate(dateMatch[1]);
-    if (parsed) return parsed;
-  }
+  // Standalone date with named month or numeric
+  const namedDate = formatToISODate(rawText);
+  if (namedDate) return namedDate;
 
   return new Date().toISOString().split("T")[0];
 };
 
 const formatToISODate = (dateStr) => {
+  if (!dateStr || typeof dateStr !== "string") return null;
+
+  const months = {
+    jan: "01", feb: "02", mar: "03", apr: "04", may: "05", jun: "06",
+    jul: "07", aug: "08", sep: "09", oct: "10", nov: "11", dec: "12"
+  };
+
+  const namedMatch = dateStr.match(/\b([0-3]?\d)[\s\-\/\.](jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s\-\/\.](20\d{2}|\d{2})\b/i);
+  if (namedMatch) {
+    const day = namedMatch[1].padStart(2, "0");
+    const m = months[namedMatch[2].toLowerCase().slice(0, 3)];
+    let yr = namedMatch[3];
+    if (yr.length === 2) yr = "20" + yr;
+    return `${yr}-${m}-${day}`;
+  }
+
   try {
     const parts = dateStr.split(/[\/\-\.]/);
     if (parts.length === 3) {
@@ -379,6 +415,124 @@ const detectLineItems = (lines, totalAmount, pageNum, rawText = "") => {
   } catch (e) {}
 
   // 2. Identify Table Header index & Column Ordering (Where actual item rows begin)
+  // --- B2B MULTI-LINE TABLE DETECTOR (Tally, BizAnalyst, Marg, Busy) ---
+  const isB2BTable = lines.some(l => /Description\s*of\s*Goods/i.test(l.lineText) || /^Sr\s*No\.?/i.test(l.lineText));
+  if (isB2BTable) {
+    let inTable = false;
+    let currentItem = null;
+    const b2bItems = [];
+
+    for (let idx = 0; idx < lines.length; idx++) {
+      const l = (lines[idx].lineText || "").trim();
+      if (!l) continue;
+
+      if (/^Sr\s*No\.?\s*Description\s*of\s*Goods/i.test(l) || /Description\s*of\s*Goods/i.test(l)) {
+        inTable = true;
+        continue;
+      }
+
+      if (inTable) {
+        if (/^Cartage/i.test(l) || /^CGST\b/i.test(l) || /^SGST\b/i.test(l) || /^IGST\b/i.test(l) ||
+            /^Rounded\s*Off/i.test(l) || /^Total\b/i.test(l) || /^Amount\s*Chargeable/i.test(l) ||
+            /^HSN\/SAC\s+Taxable/i.test(l) || /^Declaration/i.test(l)) {
+          if (currentItem) {
+            b2bItems.push(currentItem);
+            currentItem = null;
+          }
+          if (/^Cartage/i.test(l) || /^CGST\b/i.test(l) || /^Total\b/i.test(l) || /^HSN\/SAC/i.test(l)) {
+            inTable = false;
+          }
+          continue;
+        }
+
+        if (/^--\s*\d+\s*of\s*\d+\s*--$/i.test(l) || /^Created\s*by/i.test(l) || /^This\s*is\s*a\s*Computer/i.test(l)) {
+          continue;
+        }
+
+        const srMatch = l.match(/^(\d{1,3})\s+([A-Za-z0-9"'\.\-\(\)\s\/\+&]+)$/);
+        const expectedSr = b2bItems.length + (currentItem ? 1 : 0) + 1;
+
+        if (srMatch && parseInt(srMatch[1], 10) === expectedSr) {
+          if (currentItem) {
+            b2bItems.push(currentItem);
+          }
+          currentItem = {
+            rawName: srMatch[2].trim(),
+            hsn: "",
+            qty: 1,
+            unit: "Pcs",
+            rate: 0,
+            discountPercent: 0,
+            amount: 0
+          };
+          continue;
+        }
+
+        if (currentItem) {
+          const hsnQtyMatch = l.match(/(?:Batch\s*:\s*Primary\s*Batch\s*)?(\d{6,8})\s+([\d\.]+)\s+([A-Za-z]{2,6})/i);
+          if (hsnQtyMatch) {
+            currentItem.hsn = hsnQtyMatch[1];
+            currentItem.qty = parseFloat(hsnQtyMatch[2]);
+            currentItem.unit = hsnQtyMatch[3].toUpperCase();
+            continue;
+          }
+
+          const rateDiscMatch = l.match(/^[\d\.]*\s*([\d\.]+)\s+([A-Za-z]{2,6})(?:\s+([\d\.]+)%)?\s+([\d,]+(?:\.\d+)?)$/);
+          if (rateDiscMatch) {
+            currentItem.rate = parseFloat(rateDiscMatch[1]);
+            currentItem.unit = rateDiscMatch[2].toUpperCase();
+            if (rateDiscMatch[3]) {
+              currentItem.discountPercent = parseFloat(rateDiscMatch[3]);
+            }
+            currentItem.amount = parseFloat(rateDiscMatch[4].replace(/,/g, ""));
+            continue;
+          }
+
+          if (/^Batch\s*:\s*Primary\s*Batch/i.test(l)) {
+            continue;
+          }
+
+          if (/^[\d,]+(?:\.\d+)?$/.test(l)) {
+            if (!currentItem.amount) {
+              currentItem.amount = parseFloat(l.replace(/,/g, ""));
+            }
+            continue;
+          }
+
+          if (!/^\d+$/.test(l) && !/^(total|cgst|sgst|amount)/i.test(l)) {
+            currentItem.rawName += " " + l.trim();
+          }
+        }
+      }
+    }
+
+    if (currentItem) {
+      b2bItems.push(currentItem);
+    }
+
+    if (b2bItems.length > 0) {
+      return b2bItems.map((it, idx) => ({
+        id: `item_p${pageNum}_${idx + 1}`,
+        name: it.rawName,
+        rawVendorName: it.rawName,
+        isAutoMapped: false,
+        qty: it.qty,
+        unit: it.unit || "pcs",
+        barcode: "",
+        hsnCode: it.hsn || "",
+        preGstRate: it.rate,
+        withGstRate: it.rate,
+        rate: it.rate,
+        gstRate: pageDefaultGst || 0,
+        less: it.discountPercent || 0,
+        lessType: it.discountPercent ? "%" : "flat",
+        taxableAmount: it.amount,
+        gstAmount: 0,
+        amount: it.amount
+      }));
+    }
+  }
+
   const isTableHeaderRegex = /(?:(?:description|particulars|item|product|goods|details).*(?:qty|quantity|rate|price|mrp|amount|value|taxable|hsn|sac)|^(?:sl|sr|s\.no|sno|#|item\s*no)\b)/i;
   let tableHeaderIndex = -1;
   let detectedColumnOrder = "qty_first"; // default: Qty column comes before Rate column

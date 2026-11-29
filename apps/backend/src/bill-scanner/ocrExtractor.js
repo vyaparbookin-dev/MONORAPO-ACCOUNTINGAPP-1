@@ -3,6 +3,34 @@ import path from "path";
 import { createWorker } from "tesseract.js";
 
 /**
+ * Helper to parse Indian date formats (e.g. "16 Oct 26", "15-Oct-2026", "14/10/2026", "2026-10-14")
+ */
+export function parseIndianDate(str) {
+  if (!str) return "";
+  const months = {
+    jan: "01", feb: "02", mar: "03", apr: "04", may: "05", jun: "06",
+    jul: "07", aug: "08", sep: "09", oct: "10", nov: "11", dec: "12"
+  };
+  const namedMatch = str.match(/\b([0-3]?\d)[\s\-\/\.](jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s\-\/\.](20\d{2}|\d{2})\b/i);
+  if (namedMatch) {
+    const day = namedMatch[1].padStart(2, "0");
+    const m = months[namedMatch[2].toLowerCase().slice(0, 3)];
+    let yr = namedMatch[3];
+    if (yr.length === 2) yr = "20" + yr;
+    return `${yr}-${m}-${day}`;
+  }
+  const numMatch = str.match(/\b([0-3]?\d)[\/\-\.]([0-1]?\d)[\/\-\.](20\d{2}|\d{2})\b/);
+  if (numMatch) {
+    const day = numMatch[1].padStart(2, "0");
+    const m = numMatch[2].padStart(2, "0");
+    let yr = numMatch[3];
+    if (yr.length === 2) yr = "20" + yr;
+    return `${yr}-${m}-${day}`;
+  }
+  return "";
+}
+
+/**
  * 1. TEXT EXTRACTION — For COMPUTER-GENERATED (printed) bills & PDF invoices
  * Handles image files (.png, .jpg, .jpeg) and PDF documents.
  */
@@ -13,11 +41,13 @@ export async function extractText(filePathOrBuffer, mimeType = "image/png") {
 
     if (ext === ".pdf") {
       try {
-        const { default: pdfParse } = await import("pdf-parse");
+        const { PDFParse } = await import("pdf-parse");
         const buffer = fs.readFileSync(filePathOrBuffer);
-        const data = await pdfParse(buffer);
-        if (data.text && data.text.trim().length > 15) {
-          return { text: data.text, method: "pdf-text" };
+        const parser = new PDFParse(new Uint8Array(buffer));
+        await parser.load();
+        const textObj = await parser.getText();
+        if (textObj?.text && textObj.text.trim().length > 15) {
+          return { text: textObj.text, method: "pdf-text" };
         }
       } catch (pdfErr) {
         console.warn("[OCR] Direct PDF extraction note:", pdfErr.message);
@@ -35,10 +65,12 @@ export async function extractText(filePathOrBuffer, mimeType = "image/png") {
   if (Buffer.isBuffer(filePathOrBuffer)) {
     if (mimeType === "application/pdf") {
       try {
-        const { default: pdfParse } = await import("pdf-parse");
-        const data = await pdfParse(filePathOrBuffer);
-        if (data.text && data.text.trim().length > 15) {
-          return { text: data.text, method: "pdf-text" };
+        const { PDFParse } = await import("pdf-parse");
+        const parser = new PDFParse(new Uint8Array(filePathOrBuffer));
+        await parser.load();
+        const textObj = await parser.getText();
+        if (textObj?.text && textObj.text.trim().length > 15) {
+          return { text: textObj.text, method: "pdf-text" };
         }
       } catch (pdfErr) {
         console.warn("[OCR] Direct Buffer PDF extraction note:", pdfErr.message);
@@ -55,7 +87,7 @@ export async function extractText(filePathOrBuffer, mimeType = "image/png") {
 }
 
 /**
- * 2. PARSE BILL METADATA (GSTINs, Invoice No, Date, Bank, Freight)
+ * 2. PARSE BILL METADATA (GSTINs, Invoice No, Date, Bank, Freight, Taxes, Party Names)
  */
 export function parseBillMetadata(rawText) {
   if (!rawText || typeof rawText !== "string") return {};
@@ -63,6 +95,8 @@ export function parseBillMetadata(rawText) {
   const lines = rawText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const meta = {
     partyName: "",
+    sellerName: "",
+    buyerName: "",
     sellerGst: "",
     buyerGst: "",
     gstin: "",
@@ -72,12 +106,18 @@ export function parseBillMetadata(rawText) {
     biltyNo: "",
     vehicleNo: "",
     roundOff: 0,
+    cgst: 0,
+    sgst: 0,
+    igst: 0,
+    totalTax: 0,
+    totalAmount: 0,
     bankDetails: {
       accountNo: "",
       ifsc: "",
-      upiId: ""
+      upiId: "",
+      bankName: ""
     },
-    additionalCharges: [], // e.g. [{ name: 'लोकल भाड़ा (Freight)', amount: 250 }]
+    additionalCharges: [], // e.g. [{ name: 'लोकल भाड़ा / Cartage (Freight)', amount: 60 }]
   };
 
   // 1. Both GSTINs (Seller GSTIN vs Buyer GSTIN)
@@ -92,26 +132,50 @@ export function parseBillMetadata(rawText) {
     }
   }
 
-  // 2. Invoice / Bill Number Regex
-  const invMatch = rawText.match(/\b(?:inv(?:oice)?|bill|memo|voucher)[\s\.\#\:\-]*([A-Za-z0-9\/\-]+)\b/i);
-  if (invMatch && invMatch[1] && invMatch[1].length >= 2 && !/^(no|num|number|date)$/i.test(invMatch[1])) {
-    meta.invoiceNumber = invMatch[1].trim();
+  // 2. Invoice / Bill Number (Multiline Tally / BizAnalyst aware + standard)
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (/invoice\s*no\.?/i.test(l)) {
+      for (let j = i; j <= Math.min(i + 3, lines.length - 1); j++) {
+        const invLine = lines[j];
+        const m = invLine.match(/([A-Z0-9\/\-]{3,25})\s+Dated/i);
+        if (m) {
+          meta.invoiceNumber = m[1].trim();
+          if (lines[j + 1]) {
+            const d = parseIndianDate(lines[j + 1]);
+            if (d) meta.billDate = d;
+          }
+          break;
+        }
+      }
+    }
   }
 
-  // 3. Bill Date Regex (DD/MM/YYYY, DD-MM-YYYY, YYYY-MM-DD, etc.)
-  const dateMatch = rawText.match(/\b(?:date|dt|दिनांक|dated)[\s\.\:\-]*([0-3]?\d[\/\-\.][0-1]?\d[\/\-\.](?:20)?\d{2,4})\b/i);
-  if (dateMatch && dateMatch[1]) {
-    meta.billDate = dateMatch[1].trim();
+  if (!meta.invoiceNumber) {
+    const invMatch = rawText.match(/\b(?:inv(?:oice)?|bill|memo|voucher)[\s\.\#\:\-]*([A-Za-z0-9\/\-]+)\b/i);
+    if (invMatch && invMatch[1] && invMatch[1].length >= 2 && !/^(no|num|number|date|dated|this|e-invoice)$/i.test(invMatch[1])) {
+      meta.invoiceNumber = invMatch[1].trim();
+    }
+  }
+
+  // 3. Bill Date
+  if (!meta.billDate) {
+    const dateMatch = rawText.match(/\b(?:date|dt|दिनांक|dated)[\s\.\:\-]*([0-3]?\d[\/\-\.][0-1]?\d[\/\-\.](?:20)?\d{2,4})\b/i);
+    if (dateMatch && dateMatch[1]) {
+      meta.billDate = parseIndianDate(dateMatch[1]);
+    } else {
+      meta.billDate = parseIndianDate(rawText);
+    }
   }
 
   // 4. Challan No / Bilty No (LR/GR) / Transport / Vehicle No
   const challanMatch = rawText.match(/\b(?:challan|dc|delivery\s*note|dispatch)[\s\.\#\:\-]*([A-Za-z0-9\/\-]+)\b/i);
-  if (challanMatch && challanMatch[1] && !/^(no|date)$/i.test(challanMatch[1])) {
+  if (challanMatch && challanMatch[1] && !/^(no|date|mode|terms|mode\/terms)$/i.test(challanMatch[1])) {
     meta.challanNo = challanMatch[1].trim();
   }
 
   const biltyMatch = rawText.match(/\b(?:bilty|builty|lr|gr|consignment|rr|e-way|eway)[\s\.\#\:\-]*([A-Za-z0-9\/\-]+)\b/i);
-  if (biltyMatch && biltyMatch[1] && !/^(no|date)$/i.test(biltyMatch[1])) {
+  if (biltyMatch && biltyMatch[1] && !/^(no|date|iper)$/i.test(biltyMatch[1])) {
     meta.biltyNo = biltyMatch[1].trim();
   }
 
@@ -121,20 +185,44 @@ export function parseBillMetadata(rawText) {
   }
 
   // 5. Round Off Amount
-  const roundMatch = rawText.match(/\b(?:round\s*off|r\/o)[\s\:\-]+([+-]?\d+(?:\.\d+)?)\b/i);
+  const roundMatch = rawText.match(/\b(?:round\s*off|rounded\s*off|r\/o)[\s\w\/\(\)\:\-]+?([+-]?\d+(?:\.\d+)?)\b/i);
   if (roundMatch && roundMatch[1]) {
     meta.roundOff = parseFloat(roundMatch[1]);
   }
 
-  // 6. Bank Details (Wholesale / Supplier Invoices)
-  const acMatch = rawText.match(/\b(?:a\/c\s*(?:no)?|account\s*(?:no)?|(?:ubi|sbi|pnb|hdfc|icici|bob|axis|bank)\s*(?:no|a\/c)?|no\.)[\s\.\:\-]*([0-9]{9,18})\b/i);
-  if (acMatch && acMatch[1]) {
-    meta.bankDetails.accountNo = acMatch[1].trim();
+  // 6. CGST, SGST, IGST & Grand Total
+  const cgstMatch = rawText.match(/\bCGST\s+([\d,]+(?:\.\d+)?)/i);
+  if (cgstMatch) meta.cgst = parseFloat(cgstMatch[1].replace(/,/g, ""));
+
+  const sgstMatch = rawText.match(/\bSGST\s+([\d,]+(?:\.\d+)?)/i);
+  if (sgstMatch) meta.sgst = parseFloat(sgstMatch[1].replace(/,/g, ""));
+
+  const igstMatch = rawText.match(/\bIGST\s+([\d,]+(?:\.\d+)?)/i);
+  if (igstMatch) meta.igst = parseFloat(igstMatch[1].replace(/,/g, ""));
+
+  meta.totalTax = +(meta.cgst + meta.sgst + meta.igst).toFixed(2);
+
+  const totalMatch = rawText.match(/\bTotal\s+(?:[\d\.]+\s+)?([\d,]+(?:\.\d{2})?)\r?\nAmount\s*Chargeable/i) ||
+                     rawText.match(/\b(?:grand\s*total|total\s*amount|total\s*payable)[\s\:\.\-₹Rs]*([\d,]+(?:\.\d{2})?)\b/i);
+  if (totalMatch) {
+    meta.totalAmount = parseFloat(totalMatch[1].replace(/,/g, ""));
   }
 
-  const ifscMatch = rawText.match(/\b[A-Z]{4}0[A-Z0-9]{6}\b/i);
+  // 7. Bank Details (Wholesale / Supplier Invoices - excluding e-invoice ack numbers)
+  const bankMatch = rawText.match(/\b(UBI|SBI|HDFC|ICICI|PNB|BOB|AXIS|CANARA|UNION)\s*(?:No\.?|A\/c)?\s*:\s*([0-9]{9,18})\b/i);
+  if (bankMatch) {
+    meta.bankDetails.bankName = bankMatch[1].toUpperCase();
+    meta.bankDetails.accountNo = bankMatch[2].trim();
+  } else {
+    const acMatch = rawText.match(/\b(?:a\/c\s*(?:no)?|account\s*(?:no)?)[\s\.\:\-]*([0-9]{9,18})\b/i);
+    if (acMatch && acMatch[1] && !/^(1826\d{11})$/.test(acMatch[1])) {
+      meta.bankDetails.accountNo = acMatch[1].trim();
+    }
+  }
+
+  const ifscMatch = rawText.match(/\b(?:IFSC[\s\:]*)?([A-Z]{4}0[A-Z0-9]{6})\b/i);
   if (ifscMatch) {
-    meta.bankDetails.ifsc = ifscMatch[0].toUpperCase();
+    meta.bankDetails.ifsc = ifscMatch[1].toUpperCase();
   }
 
   const upiMatch = rawText.match(/\b([a-zA-Z0-9.\-_]{2,30}@[a-zA-Z]{2,15})\b/i);
@@ -142,45 +230,46 @@ export function parseBillMetadata(rawText) {
     meta.bankDetails.upiId = upiMatch[1].trim();
   }
 
-  // 7. Buyer / Customer Name and Seller / Vendor Name Extraction
-  // Look for explicit Buyer / Billed to / Consignee fields in GST invoices
-  const buyerMatch = rawText.match(/\b(?:buyer\s*(?:\(bill\s*to\))?|billed\s*to|consignee|customer)[\s\.\:\-]+([A-Za-z0-9\s,\.\-&]+?)(?:\r?\n|gstin|state|pan|mob|phone|address|$)/i);
-  if (buyerMatch && buyerMatch[1] && buyerMatch[1].trim().length >= 3) {
-    meta.buyerName = buyerMatch[1].replace(/^(m\/s\.?|shree|sri)\s*/i, "").trim();
-  }
-
-  // Header party (usually Seller in purchase bills, or Customer in retail bills)
-  for (let i = 0; i < Math.min(lines.length, 6); i++) {
+  // 8. Seller Name (Top of invoice before GSTIN, skipping e-Invoice / IRN metadata)
+  for (let i = 0; i < Math.min(lines.length, 15); i++) {
     const l = lines[i];
-    if (/tax\s*invoice|cash\s*memo|retail\s*invoice|bill\s*of\s*supply|estimate|quotation|original/i.test(l)) {
-      continue;
-    }
-    if (meta.gstin && l.includes(meta.gstin)) continue;
-    if (meta.invoiceNumber && l.includes(meta.invoiceNumber)) continue;
-    if (/^(gstin|ph|phone|mob|tel|date|pan|fssai|email)/i.test(l)) continue;
+    if (/^(tax\s*invoice|e-invoice|irn\s*:|ack\s*no|ack\s*date|this\s*is|original|duplicate|retail\s*invoice|bill\s*of\s*supply)/i.test(l)) continue;
+    if (l.includes("GSTIN") || l.includes("E-Mail") || l.includes("Phone") || l.includes("Mobile") || l.includes("Pin code") || l.includes("UBI")) continue;
     if (l.length >= 3 && l.length <= 60 && !/^\d+$/.test(l)) {
-      meta.sellerName = l.replace(/^(m\/s\.?|shree|sri)\s*/i, "").trim();
-      if (!meta.partyName) {
-        meta.partyName = meta.sellerName;
-      }
+      meta.sellerName = l.replace(/^['"]|['"]$/g, "").replace(/^(m\/s\.?|shree|sri)\s*/i, "").trim();
       break;
     }
   }
 
-  // 8. Additional Charges (Freight / Carriage / Transport / भाड़ा / Packaging / Hamali)
-  const chargeRegex = /\b(carriage|freight|transport|cartage|packaging|packing|bhada|भाड़ा|हमाली|loading|delivery|courier)[\s\w\.\:\-\(\)\%]*?(\d+(?:\.\d+)?)\b/i;
-  for (const line of lines) {
-    const chMatch = line.match(chargeRegex);
-    if (chMatch) {
-      const isCarriageOrFreight = /carriage|freight|bhada|भाड़ा|cartage/i.test(chMatch[1]);
-      const label = isCarriageOrFreight
-        ? "लोकल भाड़ा / Carriage (Freight)"
-        : chMatch[1].toLowerCase().includes("pack")
-        ? "पैकेजिंग खर्च (Packaging)"
-        : `${chMatch[1]} खर्च`;
-      const amount = parseFloat(chMatch[2]);
-      if (amount > 0 && amount < 100000 && !meta.additionalCharges.some(c => c.name === label)) {
-        meta.additionalCharges.push({ name: label, amount });
+  // 9. Buyer / Customer Name (Under Buyer or Consignee headers)
+  for (let i = 0; i < lines.length; i++) {
+    if (/^buyer$/i.test(lines[i]) || /^consignee$/i.test(lines[i])) {
+      if (lines[i + 1] && !/^(sadar|state|gstin|pin|chhattisgarh|address|road)/i.test(lines[i + 1])) {
+        meta.buyerName = lines[i + 1].replace(/^(m\/s\.?|shree|sri)\s*/i, "").trim();
+        break;
+      }
+    }
+  }
+
+  if (!meta.buyerName) {
+    const buyerMatch = rawText.match(/\b(?:buyer\s*(?:\(bill\s*to\))?|billed\s*to|consignee|customer)[\s\.\:\-]+([A-Za-z0-9\s,\.\-&]+?)(?:\r?\n|gstin|state|pan|mob|phone|address|$)/i);
+    if (buyerMatch && buyerMatch[1] && buyerMatch[1].trim().length >= 3) {
+      meta.buyerName = buyerMatch[1].replace(/^(m\/s\.?|shree|sri)\s*/i, "").trim();
+    }
+  }
+
+  meta.partyName = meta.sellerName || meta.buyerName || "";
+
+  // 10. Additional Charges (Freight / Cartage / Hamali / Packaging)
+  for (let i = 0; i < lines.length; i++) {
+    if (/cartage|freight|carriage|hamali|हमाली|भाड़ा|packaging|transport/i.test(lines[i])) {
+      const combined = lines[i] + " " + (lines[i + 1] || "");
+      const amtMatch = combined.match(/\b(\d{2,5})\b(?!\s*\%)/g);
+      if (amtMatch) {
+        const possibleAmt = amtMatch.map(Number).find(n => n !== 996791 && n > 0 && n < 100000);
+        if (possibleAmt && !meta.additionalCharges.some(c => c.amount === possibleAmt)) {
+          meta.additionalCharges.push({ name: "लोकल भाड़ा / Cartage (Freight)", amount: possibleAmt });
+        }
       }
     }
   }
@@ -189,27 +278,130 @@ export function parseBillMetadata(rawText) {
 }
 
 /**
- * Printed POS bills are tabular:
- * Examples:
- * - "TATA TEA GOLD 500G   2   280.00   560.00"
- * - "SURF EXCEL MATIC     3402   5   120.00   600.00" (with HSN)
- * - "PARLE G BISCUIT      10  10       100"
- * - "Rin Soap Bar 250g    5   35.50    177.50"
+ * 3. PARSE LINE ITEMS — Dual-Engine (B2B Multi-Line Table + Single-Line POS Tabular)
  */
 export function parseLineItems(rawText) {
   if (!rawText || typeof rawText !== "string") return [];
 
   const lines = rawText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  
-  // Regex 6: Matches 6-part line: [Name] [HSN] [Qty] [Unit] [Rate] [Total]
+
+  // -------------------------------------------------------------
+  // STRATEGY 1: MULTI-LINE B2B TABLE PARSER (Tally / BizAnalyst / Marg / Busy)
+  // -------------------------------------------------------------
+  const isB2BTable = lines.some(l => /Description\s*of\s*Goods/i.test(l) || /^Sr\s*No\.?/i.test(l));
+
+  if (isB2BTable) {
+    let inItemTable = false;
+    let currentItem = null;
+    const b2bItems = [];
+
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i];
+
+      if (/^Sr\s*No\.?\s*Description\s*of\s*Goods/i.test(l) || /Description\s*of\s*Goods/i.test(l)) {
+        inItemTable = true;
+        continue;
+      }
+
+      if (inItemTable) {
+        // Table End markers
+        if (/^Cartage/i.test(l) || /^CGST\b/i.test(l) || /^SGST\b/i.test(l) || /^IGST\b/i.test(l) ||
+            /^Rounded\s*Off/i.test(l) || /^Total\b/i.test(l) || /^Amount\s*Chargeable/i.test(l) ||
+            /^HSN\/SAC\s+Taxable/i.test(l) || /^Declaration/i.test(l)) {
+          if (currentItem) {
+            b2bItems.push(currentItem);
+            currentItem = null;
+          }
+          if (/^Cartage/i.test(l) || /^CGST\b/i.test(l) || /^Total\b/i.test(l) || /^HSN\/SAC/i.test(l)) {
+            inItemTable = false;
+          }
+          continue;
+        }
+
+        // Skip headers & page marks across pages
+        if (/^--\s*\d+\s*of\s*\d+\s*--$/i.test(l) || /^Created\s*by/i.test(l) || /^This\s*is\s*a\s*Computer/i.test(l)) {
+          continue;
+        }
+
+        // New item starts with serial number
+        const srMatch = l.match(/^(\d{1,3})\s+([A-Za-z0-9"'\.\-\(\)\s\/\+&]+)$/);
+        const expectedSr = b2bItems.length + (currentItem ? 1 : 0) + 1;
+
+        if (srMatch && parseInt(srMatch[1], 10) === expectedSr) {
+          if (currentItem) {
+            b2bItems.push(currentItem);
+          }
+          currentItem = {
+            rawName: srMatch[2].trim(),
+            hsn: "",
+            qty: 1,
+            unit: "Pcs",
+            rate: 0,
+            discountPercent: 0,
+            amount: 0
+          };
+          continue;
+        }
+
+        if (currentItem) {
+          // Line with HSN & Quantity (e.g. "Batch : Primary Batch 73079990 30 NOS" or "73079990 100 NOS")
+          const hsnQtyMatch = l.match(/(?:Batch\s*:\s*Primary\s*Batch\s*)?(\d{6,8})\s+([\d\.]+)\s+([A-Za-z]{2,6})/i);
+          if (hsnQtyMatch) {
+            currentItem.hsn = hsnQtyMatch[1];
+            currentItem.qty = parseFloat(hsnQtyMatch[2]);
+            currentItem.unit = hsnQtyMatch[3].toUpperCase();
+            continue;
+          }
+
+          // Line with Rate, Disc %, Amount (e.g. "30 19.49 NOS 584.7" or "10 266 NOS 52.5% 1,263.5")
+          const rateDiscMatch = l.match(/^[\d\.]*\s*([\d\.]+)\s+([A-Za-z]{2,6})(?:\s+([\d\.]+)%)?\s+([\d,]+(?:\.\d+)?)$/);
+          if (rateDiscMatch) {
+            currentItem.rate = parseFloat(rateDiscMatch[1]);
+            currentItem.unit = rateDiscMatch[2].toUpperCase();
+            if (rateDiscMatch[3]) {
+              currentItem.discountPercent = parseFloat(rateDiscMatch[3]);
+            }
+            currentItem.amount = parseFloat(rateDiscMatch[4].replace(/,/g, ""));
+            continue;
+          }
+
+          // Skip standalone batch line
+          if (/^Batch\s*:\s*Primary\s*Batch/i.test(l)) {
+            continue;
+          }
+
+          // Subtotal row or isolated amount row
+          if (/^[\d,]+(?:\.\d+)?$/.test(l)) {
+            if (!currentItem.amount) {
+              currentItem.amount = parseFloat(l.replace(/,/g, ""));
+            }
+            continue;
+          }
+
+          // Multi-line description continuation
+          if (!/^\d+$/.test(l) && !/^(total|cgst|sgst|amount)/i.test(l)) {
+            currentItem.rawName += " " + l.trim();
+          }
+        }
+      }
+    }
+
+    if (currentItem) {
+      b2bItems.push(currentItem);
+    }
+
+    if (b2bItems.length > 0) {
+      return b2bItems;
+    }
+  }
+
+  // -------------------------------------------------------------
+  // STRATEGY 2: SINGLE-LINE TABULAR POS / CASH MEMO PARSER
+  // -------------------------------------------------------------
   const itemLineRegex6 = /^(.+?)\s+(\d{4,8})\s+(\d+(?:\.\d+)?)\s+([A-Za-z]{2,6})\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)$/;
-  // Regex 5 with Unit: Matches 5-part line: [Name] [Qty] [Unit] [Rate] [Total]
   const itemLineRegex5Unit = /^(.+?)\s+(\d+(?:\.\d+)?)\s+([A-Za-z]{2,6})\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)$/;
-  // Regex 5: Matches 5-part tabular line with HSN: [Name] [HSN] [Qty] [Rate] [Total]
   const itemLineRegex5 = /^(.+?)\s+(\d{4,8})\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)$/;
-  // Regex 4: Matches standard 4-part tabular line: [Name] [Qty] [Rate] [Total]
   const itemLineRegex4 = /^(.+?)\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)$/;
-  // Regex 3: Matches 3-part tabular line: [Name] [Qty] [Total] (where rate = total / qty)
   const itemLineRegex3 = /^(.+?)\s+(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)$/;
 
   const items = [];
@@ -217,7 +409,6 @@ export function parseLineItems(rawText) {
 
   for (const origLine of lines) {
     if (skipWords.test(origLine)) continue;
-    // Clean noisy delimiters like pipes, commas in numbers, currency symbols
     const line = origLine.replace(/[|│]/g, " ").replace(/₹|Rs\.?/gi, "").replace(/(\d),(\d)/g, "$1$2").replace(/\s+/g, " ").trim();
     if (!line || line.length < 3) continue;
 
@@ -306,7 +497,7 @@ export function parseLineItems(rawText) {
       }
     }
 
-    // Flexible Trailing Number Heuristic (for bills where spacing/columns vary)
+    // Flexible Trailing Number Heuristic
     const tokens = line.split(" ");
     if (tokens.length >= 3) {
       const lastToken = tokens[tokens.length - 1];
@@ -317,7 +508,6 @@ export function parseLineItems(rawText) {
       const numSecond = parseFloat(secondLast);
       const numThird = parseFloat(thirdLast);
 
-      // Check if ends with [Qty, Rate, Total]
       if (!isNaN(numLast) && !isNaN(numSecond) && !isNaN(numThird) && numLast > 0 && numSecond > 0 && numThird > 0) {
         const namePart = tokens.slice(0, tokens.length - 3).join(" ").trim();
         if (namePart.length >= 2 && !/^\d+$/.test(namePart)) {
@@ -332,7 +522,6 @@ export function parseLineItems(rawText) {
         }
       }
 
-      // Check if ends with [Qty, Total]
       if (!isNaN(numLast) && !isNaN(numSecond) && numLast > 0 && numSecond > 0) {
         const namePart = tokens.slice(0, tokens.length - 2).join(" ").trim();
         if (namePart.length >= 2 && !/^\d+$/.test(namePart)) {
@@ -356,25 +545,26 @@ export function parseLineItems(rawText) {
 }
 
 /**
- * 3. PARSE STATEMENT / PASSBOOK ROWS
+ * 4. PARSE STATEMENT / PASSBOOK ROWS
  * Detects rows like:
  * "12/04/2024 By Cash Payment 5000.00 0.00 12500.00"
  * "15/04/2024 To Purchase Bill #634 0.00 4150.00 16650.00"
- * "20-04-2024 Cheque Deposit 2000.00"
+ * "16 Oct 26 Cheque Deposit 2000.00"
  */
 export function parseStatementRows(rawText) {
   if (!rawText || typeof rawText !== "string") return [];
   const lines = rawText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   const rows = [];
-  const dateRegex = /\b([0-3]?\d[\/\-\.][0-1]?\d[\/\-\.](?:20)?\d{2,4})\b/;
+  const dateRegex = /\b(?:([0-3]?\d[\/\-\.][0-1]?\d[\/\-\.](?:20)?\d{2,4})|([0-3]?\d[\s\-\/\.](?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s\-\/\.](?:20\d{2}|\d{2})))\b/i;
 
   for (const line of lines) {
     const cleaned = line.replace(/[|│]/g, " ").trim();
     const dMatch = cleaned.match(dateRegex);
     if (!dMatch) continue;
 
-    const dateStr = dMatch[1];
-    const afterDate = cleaned.replace(dateStr, " ").trim();
+    const rawDateStr = dMatch[0];
+    const standardDate = parseIndianDate(rawDateStr) || rawDateStr;
+    const afterDate = cleaned.replace(rawDateStr, " ").trim();
     const numMatches = [...afterDate.matchAll(/(?:₹|Rs\.?)?\s*([+-]?\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)/g)]
       .map(m => parseFloat(m[1].replace(/,/g, "")))
       .filter(n => !isNaN(n) && n > 0);
@@ -414,7 +604,7 @@ export function parseStatementRows(rawText) {
     }
 
     rows.push({
-      date: dateStr,
+      date: standardDate,
       details: narration,
       debit,
       credit,
