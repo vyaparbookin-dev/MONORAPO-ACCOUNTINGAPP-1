@@ -55,13 +55,14 @@ export default function ParseBillFromImage() {
       } else if (res?.data?.success && res.data.parsedItems) {
         results = [res.data];
       } else {
+        // STRICT ZERO-GUESSING: Never fabricate fake items or dummy party names
         results = base64List.map((_, i) => ({
           partyName: "",
           billType: "sale",
           parsedItems: [],
           totalAmount: 0,
           needsReview: true,
-          reviewReasons: ["बिल से सामान नहीं पढ़ा जा सका।"]
+          reviewReasons: ["बिल से सामान नहीं पढ़ा जा सका। कृपया स्पष्ट फोटो दोबारा अपलोड करें।"]
         }));
       }
 

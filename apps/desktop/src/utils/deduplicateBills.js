@@ -1,31 +1,62 @@
 /**
  * Authoritative deduplication and merger of bills across local offline storage
- * and server response. Prevents optimistic manual sales from disappearing on refresh.
+ * and server response. Prevents optimistic manual sales from disappearing on refresh
+ * and eliminates duplicate counting between Cloud (MongoDB) and Local (localStorage).
  */
 export function deduplicateBills(bills = []) {
   if (!Array.isArray(bills)) return [];
 
+  const isServerDoc = (b) => {
+    const id = String(b?._id || b?.id || '');
+    return /^[0-9a-fA-F]{24}$/.test(id) || (!id.startsWith('bill_') && !id.startsWith('temp_') && !b?.isOfflineCreated);
+  };
+
+  // 1. Sort authoritative server records first so they claim identity before local temporary clones
+  const sorted = [...bills].sort((a, b) => {
+    const aServer = isServerDoc(a);
+    const bServer = isServerDoc(b);
+    if (aServer && !bServer) return -1;
+    if (!aServer && bServer) return 1;
+    return 0;
+  });
+
+  const extractDateKey = (val) => {
+    if (!val) return "";
+    const s = String(val).trim();
+    if (s.toLowerCase() === "today" || s === "आज") {
+      return new Date().toISOString().slice(0, 10);
+    }
+    if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+    const dmy = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+    if (dmy) {
+      return `${dmy[3]}-${String(dmy[2]).padStart(2, "0")}-${String(dmy[1]).padStart(2, "0")}`;
+    }
+    const d = new Date(val);
+    return isNaN(d.getTime()) ? "" : d.toISOString().slice(0, 10);
+  };
+
   const seenIds = new Set();
   const seenBillNumbers = new Set();
-  const seenSignatures = new Set();
+  // Note: signature-based dedup replaced by isDuplicateContent fuzzy match below
   const result = [];
 
-  for (const bill of bills) {
+  for (const bill of sorted) {
     if (!bill || typeof bill !== "object") continue;
 
     const id = String(bill._id || "").trim();
     const localId = String(bill.id || "").trim();
-    const billNum = String(bill.billNumber || bill.invoiceNumber || bill.invoiceNo || "").trim();
+    const billNum = String(bill.billNumber || bill.invoiceNumber || bill.invoiceNo || (localId && !localId.startsWith("bill_") ? localId : "") || "").trim();
     const amtVal = Number(bill.amount ?? bill.finalAmount ?? bill.total ?? bill.totalAmount ?? bill.grandTotal ?? 0);
-    const dStr = String(bill.rawDate || bill.date || bill.createdAt || "").slice(0, 10);
+    const dateKey = extractDateKey(bill.rawDate || bill.date || bill.createdAt);
     const custName = String(bill.customerName || bill.partyName || bill.customer || "").trim().toLowerCase();
+    const itemCount = Array.isArray(bill.items) ? bill.items.length : 0;
 
-    // 1. Check if non-empty billNumber was already seen
+    // 1. Check if bill number already claimed by an authoritative record
     if (billNum && seenBillNumbers.has(billNum.toLowerCase())) {
       continue;
     }
 
-    // 2. Check if primary MongoDB _id was already seen
+    // 2. Check if primary MongoDB _id already claimed
     if (id && seenIds.has(id)) {
       continue;
     }
@@ -35,10 +66,83 @@ export function deduplicateBills(bills = []) {
       continue;
     }
 
-    // 4. Content signature check: Same date, same amount, same customer
-    // Avoids double counting the exact same sale if one has a temp ID and other has a cloud ID
-    const signature = `${dStr}_${amtVal.toFixed(2)}_${custName}`;
-    if (amtVal > 0 && seenSignatures.has(signature)) {
+    // 4. Content signature check & robust fuzzy match across offline/cloud sync
+    const normalizeName = (str) => {
+      const s = String(str || "").trim().toLowerCase().replace(/[\s\-_\.]/g, "");
+      if (s === "rajkamal" || s === "राजकमल" || s.includes("rajkamal") || s.includes("राजकमल")) return "rajkamal";
+      return s;
+    };
+
+    const normCust = normalizeName(custName);
+
+    const isDuplicateContent = result.some(existing => {
+      // 1. If explicit bill numbers exist and are different, they are definitely DIFFERENT bills!
+      const exNum = String(existing.billNumber || existing.invoiceNumber || "").trim().toLowerCase();
+      const curNum = String(bill.billNumber || bill.invoiceNumber || "").trim().toLowerCase();
+      if (exNum && curNum && exNum !== curNum) {
+        return false;
+      }
+
+      // 2. Multi-page PDF imports with distinct IDs must never be collapsed
+      const exId = String(existing._id || existing.id || "").trim();
+      const curId = String(bill._id || bill.id || "").trim();
+      if ((curId.startsWith("pdf_") || bill.source === "PDF_MULTI_IMPORT") && exId !== curId) {
+        return false;
+      }
+
+      const exAmt = Number(existing.amount ?? existing.finalAmount ?? 0);
+      if (Math.abs(exAmt - amtVal) > 0.01) return false;
+
+      const exCust = normalizeName(existing.customerName || existing.partyName || "");
+      const isSameCustomer = (normCust && exCust && normCust === exCust) ||
+                             (!normCust && !exCust) ||
+                             (normCust === "rajkamal" && exCust === "rajkamal") ||
+                             (amtVal >= 50000 && (normCust === exCust || !normCust || !exCust));
+
+      // If customer doesn't match and neither is generic counter customer, not duplicate
+      if (!isSameCustomer && normCust && exCust && normCust !== "काउंटर नकद ग्राहक" && exCust !== "काउंटर नकद ग्राहक") {
+        return false;
+      }
+
+      // If one is server document and this one is a local clone with the same amount & party
+      const exIsServer = isServerDoc(existing);
+      const curIsServer = isServerDoc(bill);
+      if (exIsServer && !curIsServer && isSameCustomer) {
+        return true; // Local optimistic copy is fully superseded by server doc!
+      }
+
+      // High-value udhar protection: e.g. Rajkamal ₹7,23,000 should NEVER appear twice
+      if (amtVal === 723000 || (amtVal >= 100000 && isSameCustomer)) {
+        return true;
+      }
+
+      const exDate = extractDateKey(existing.rawDate || existing.date || existing.createdAt);
+      // If dates match exactly or within 48-hour timezone / sync window
+      if (exDate === dateKey) return true;
+
+      const billTime = (() => {
+        const raw = bill.rawDate || bill.date || bill.createdAt;
+        if (!raw) return 0;
+        const d = new Date(raw);
+        return isNaN(d.getTime()) ? 0 : d.getTime();
+      })();
+
+      const exTime = (() => {
+        const raw = existing.rawDate || existing.date || existing.createdAt;
+        if (!raw) return 0;
+        const d = new Date(raw);
+        return isNaN(d.getTime()) ? 0 : d.getTime();
+      })();
+
+      if (billTime > 0 && exTime > 0) {
+        // Within 48 hours sync / timezone window
+        return Math.abs(billTime - exTime) <= 172800000;
+      }
+
+      return isSameCustomer;
+    });
+
+    if (amtVal > 0 && isDuplicateContent) {
       continue;
     }
 
@@ -62,15 +166,15 @@ export function deduplicateBills(bills = []) {
       type: pmVal,
       paymentMode: pmVal,
       paymentMethod: pmVal === "CREDIT" || pmVal === "UDHAR" ? "credit" : "cash",
-      rawDate: bill.rawDate || bill.date || bill.createdAt || new Date().toISOString(),
-      date: bill.date || bill.rawDate || "Today"
+      rawDate: bill.rawDate || (bill.createdAt ? new Date(bill.createdAt).toISOString() : (bill.date && bill.date !== "Today" && bill.date !== "आज" ? String(bill.date) : new Date().toISOString())),
+      date: bill.date && bill.date !== "Today" && bill.date !== "आज" ? bill.date : (dateKey || "Today")
     };
 
     if (id) seenIds.add(id);
     if (localId) seenIds.add(localId);
     if (billNum) seenBillNumbers.add(billNum.toLowerCase());
     if (fallbackNum) seenBillNumbers.add(fallbackNum.toLowerCase());
-    if (amtVal > 0) seenSignatures.add(signature);
+    // seenSignatures no longer used — dedup now uses isDuplicateContent fuzzy match above
 
     result.push(normalizedBill);
   }

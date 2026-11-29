@@ -29,161 +29,49 @@ import {
   Printer,
   ShieldCheck,
   Eye,
-  Receipt
+  Receipt,
+  Mic,
+  PauseCircle,
+  PlayCircle,
+  CreditCard
 } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 import RestaurantKotModal from "../../components/modals/RestaurantKotModal";
+import UdharOtpVerificationModal from "../../components/modals/UdharOtpVerificationModal";
+import CreditLimitHubModal from "../../components/modals/CreditLimitHubModal";
 import { getBusinessMode } from "../../utils/businessMode";
 import { useCompany } from "../../contexts/CompanyContext";
 
-const DEFAULT_RESTAURANT_DISHES = [
-  {
-    _id: "dish_1",
-    name: "Shahi Paneer Butter Masala",
-    sellingPrice: 240,
-    price: 240,
-    category: "Main Course",
-    currentStock: 80,
-    unit: "Plate",
-    barcode: "1001",
-    isVeg: true,
-    image: "https://images.unsplash.com/photo-1631452180519-c014fe946bc7?w=300"
-  },
-  {
-    _id: "dish_2",
-    name: "Butter Garlic Tandoori Naan",
-    sellingPrice: 45,
-    price: 45,
-    category: "Breads",
-    currentStock: 200,
-    unit: "pc",
-    barcode: "1002",
-    isVeg: true,
-    image: "https://images.unsplash.com/photo-1601050690597-df0568f70950?w=300"
-  },
-  {
-    _id: "dish_3",
-    name: "Veg Dum Biryani with Raita",
-    sellingPrice: 190,
-    price: 190,
-    category: "Rice & Biryani",
-    currentStock: 50,
-    unit: "Plate",
-    barcode: "1003",
-    isVeg: true,
-    image: "https://images.unsplash.com/photo-1563379091339-03b21ab4a4f8?w=300"
-  },
-  {
-    _id: "dish_4",
-    name: "Cold Coffee with Ice Cream",
-    sellingPrice: 95,
-    price: 95,
-    category: "Beverages",
-    currentStock: 100,
-    unit: "Glass",
-    barcode: "1004",
-    isVeg: true,
-    image: "https://images.unsplash.com/photo-1517701550927-30cf4ba1dba5?w=300"
-  },
-  {
-    _id: "dish_5",
-    name: "Crispy Cheese Veg Burger",
-    sellingPrice: 110,
-    price: 110,
-    category: "Fast Food",
-    currentStock: 60,
-    unit: "pc",
-    barcode: "1005",
-    isVeg: true,
-    image: "https://images.unsplash.com/photo-1568901346375-23c9450c58cd?w=300"
-  },
-  {
-    _id: "dish_6",
-    name: "Farmhouse Loaded Pizza (8 inch)",
-    sellingPrice: 220,
-    price: 220,
-    category: "Fast Food",
-    currentStock: 40,
-    unit: "pc",
-    barcode: "1006",
-    isVeg: true,
-    image: "https://images.unsplash.com/photo-1513104890138-7c749659a591?w=300"
-  },
-  {
-    _id: "dish_7",
-    name: "Dal Makhani Special",
-    sellingPrice: 180,
-    price: 180,
-    category: "Main Course",
-    currentStock: 70,
-    unit: "Plate",
-    barcode: "1007",
-    isVeg: true,
-    image: "https://images.unsplash.com/photo-1546833999-b9f581a1996d?w=300"
-  },
-  {
-    _id: "dish_8",
-    name: "Paneer Tikka Dry",
-    sellingPrice: 210,
-    price: 210,
-    category: "Starters",
-    currentStock: 45,
-    unit: "Plate",
-    barcode: "1008",
-    isVeg: true,
-    image: "https://images.unsplash.com/photo-1599488615731-7e5c2823ff28?w=300"
-  },
-  {
-    _id: "dish_9",
-    name: "Fresh Lime Soda / Mojito",
-    sellingPrice: 70,
-    price: 70,
-    category: "Beverages",
-    currentStock: 120,
-    unit: "Glass",
-    barcode: "1009",
-    isVeg: true,
-    image: "https://images.unsplash.com/photo-1513558161293-cdaf765ed2fd?w=300"
-  },
-  {
-    _id: "dish_10",
-    name: "Gulab Jamun with Rabdi (2 pcs)",
-    sellingPrice: 80,
-    price: 80,
-    category: "Desserts",
-    currentStock: 90,
-    unit: "Portion",
-    barcode: "1010",
-    isVeg: true,
-    image: "https://images.unsplash.com/photo-1546069901-ba9599a7e63c?w=300"
-  }
-];
-
 export default function FastPOSPage() {
+  const navigate = useNavigate();
+  const { selectedCompany } = useCompany() || {};
+  const business = getBusinessMode(selectedCompany);
+
   // --- 🏢 MULTI-COUNTER BILLING TABS ---
   const [activeCounterTab, setActiveCounterTab] = useState("counter_1");
-  const [counterTabs, setCounterTabs] = useState([
+  const [counterTabs, setCounterTabs] = useState(() => [
     {
       id: "counter_1",
       counterName: "Counter 1 (Main Cashier)",
-      orderType: "dine_in",
+      orderType: business.isRestaurant ? "dine_in" : "retail",
       tableNotes: "",
       cart: [],
-      customerName: "Rahul Verma",
-      customerMobile: "7828289433",
-      customerAddress: "Table 3 (AC Hall)",
-      selectedTable: "Table 3 (AC Hall - 6 Seater)",
+      customerName: "काउंटर नकद ग्राहक",
+      customerMobile: "",
+      customerAddress: "",
+      selectedTable: business.isRestaurant ? "Table 1 (Dine-in)" : "Counter Sale",
       appliedCoupon: null
     },
     {
       id: "counter_2",
-      counterName: "Counter 2 (Takeaway / Bar)",
-      orderType: "takeaway",
+      counterName: "Counter 2 (Express)",
+      orderType: business.isRestaurant ? "takeaway" : "retail",
       tableNotes: "",
       cart: [],
       customerName: "Walk-in Guest",
       customerMobile: "",
-      customerAddress: "Takeaway Counter",
-      selectedTable: "🛍️ Parcel / Takeaway",
+      customerAddress: "",
+      selectedTable: business.isRestaurant ? "🛍️ Parcel / Takeaway" : "Express Counter",
       appliedCoupon: null
     }
   ]);
@@ -227,7 +115,7 @@ export default function FastPOSPage() {
   };
 
   const [barcode, setBarcode] = useState("");
-  const [products, setProducts] = useState(DEFAULT_RESTAURANT_DISHES);
+  const [products, setProducts] = useState([]);
   const [bills, setBills] = useState([]);
   const [loading, setLoading] = useState(false);
 
@@ -243,6 +131,37 @@ export default function FastPOSPage() {
   const [showKitchenKdsModal, setShowKitchenKdsModal] = useState(false);
   const [showRecentBillsModal, setShowRecentBillsModal] = useState(false);
   const [showReviewsModal, setShowReviewsModal] = useState(false);
+
+  // --- ⏸️ HELD / PARKED BILLS SYSTEM (मल्टीपल होल्ड बिल) ---
+  const [heldBills, setHeldBills] = useState(() => {
+    try {
+      const saved = localStorage.getItem("vb_fastpos_held_bills");
+      return saved ? JSON.parse(saved) : [];
+    } catch (e) {
+      return [];
+    }
+  });
+  const [showHeldBillsModal, setShowHeldBillsModal] = useState(false);
+  const [showCreditLimitHubModal, setShowCreditLimitHubModal] = useState(false);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("vb_fastpos_held_bills", JSON.stringify(heldBills));
+    } catch (e) {}
+  }, [heldBills]);
+
+  // 🛡️ Legal Udhar Protection States
+  const [posPaymentMode, setPosPaymentMode] = useState("CASH"); // CASH, UPI, UDHAR
+  const [posDueDate, setPosDueDate] = useState(() => {
+    const d = new Date();
+    d.setDate(d.getDate() + 15);
+    return d.toISOString().split("T")[0];
+  });
+  const [posLateInterest, setPosLateInterest] = useState(2);
+  const [showUdharModal, setShowUdharModal] = useState(false);
+  const [udharModalBill, setUdharModalBill] = useState(null);
+  const [posUdharThreshold, setPosUdharThreshold] = useState(500);
+  const [posUdharProtected, setPosUdharProtected] = useState(false);
 
   // Restaurant Deep Analytics (Petpooja Benchmark: Order types, Notes & Staff Reviews)
   const [restaurantAnalytics, setRestaurantAnalytics] = useState(null);
@@ -268,6 +187,25 @@ export default function FastPOSPage() {
   // --- ⏰ OWNER CONTROLLED HAPPY HOURS STATE ---
   const [couponCodeInput, setCouponCodeInput] = useState("");
   const [couponError, setCouponError] = useState("");
+  const [customerStampStatus, setCustomerStampStatus] = useState(null);
+  const [stampLoading, setStampLoading] = useState(false);
+
+  useEffect(() => {
+    const cleanPhone = String(customerMobile || "").replace(/\D/g, "").slice(-10);
+    if (cleanPhone.length === 10) {
+      setStampLoading(true);
+      const bModule = business?.isRestaurant ? "restaurant" : "all";
+      api.get(`/api/stamps/customer-status?phone=${cleanPhone}&businessModule=${bModule}`)
+        .then((res) => {
+          setCustomerStampStatus(res.data || null);
+        })
+        .catch(() => setCustomerStampStatus(null))
+        .finally(() => setStampLoading(false));
+    } else {
+      setCustomerStampStatus(null);
+    }
+  }, [customerMobile, business?.isRestaurant]);
+
   const [happyHourConfig, setHappyHourConfig] = useState(() => {
     const saved = localStorage.getItem("vb_happy_hours");
     return saved ? JSON.parse(saved) : {
@@ -305,12 +243,12 @@ export default function FastPOSPage() {
 
   // Emergency Handover Form State
   const [handoverForm, setHandoverForm] = useState({
-    outgoingCashier: "Deepa Cashier",
-    incomingCashier: "Rohan Captain",
-    emergencyReason: "Personal Emergency / Shift Swap",
-    openingCash: 2000,
-    countedCash: 16800,
-    expectedCash: 16800,
+    outgoingCashier: "",
+    incomingCashier: "",
+    emergencyReason: "Shift Swap",
+    openingCash: 0,
+    countedCash: 0,
+    expectedCash: 0,
     handoverTime: new Date().toLocaleTimeString("hi-IN")
   });
 
@@ -348,13 +286,15 @@ export default function FastPOSPage() {
 
   const searchInputRef = useRef(null);
   const customerNameInputRef = useRef(null);
+  const handleHoldRef = useRef(null);
+  const triggerCheckoutRef = useRef(null);
 
   useEffect(() => {
     fetchProducts();
     fetchBills();
   }, []);
 
-  // Keyboard Shortcuts
+  // Keyboard Shortcuts (F2: Search, F4: Customer, F7/Alt+H: Hold Bill, F9: Checkout)
   useEffect(() => {
     const handleKeyDown = (e) => {
       if (e.key === "F2") {
@@ -363,9 +303,12 @@ export default function FastPOSPage() {
       } else if (e.key === "F4") {
         e.preventDefault();
         customerNameInputRef.current?.focus();
+      } else if (e.key === "F7" || (e.altKey && (e.key === "h" || e.key === "H"))) {
+        e.preventDefault();
+        handleHoldRef.current?.();
       } else if (e.key === "F9") {
         e.preventDefault();
-        triggerCheckout();
+        triggerCheckoutRef.current?.();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
@@ -377,14 +320,10 @@ export default function FastPOSPage() {
       setLoading(true);
       const res = await api.get("/api/inventory").catch(() => ({ data: [] }));
       const productList = res.data?.products || res.data || [];
-      if (productList.length > 0) {
-        setProducts(productList.filter(Boolean));
-      } else {
-        setProducts(DEFAULT_RESTAURANT_DISHES);
-      }
+      setProducts(productList.length > 0 ? productList.filter(Boolean) : []);
     } catch (err) {
       console.error(err);
-      setProducts(DEFAULT_RESTAURANT_DISHES);
+      setProducts([]);
     } finally {
       setLoading(false);
     }
@@ -490,7 +429,20 @@ export default function FastPOSPage() {
     if (appliedCoupon.type === "PERCENT") return Math.round((getSubTotal() * appliedCoupon.discountPercent) / 100);
     return appliedCoupon.discount || 0;
   };
-  const getGrandTotal = () => Math.max(0, getSubTotal() - getCouponDiscount());
+  // BUG-15: Calculate GST/tax from cart items
+  const getTaxAmount = () => {
+    return cart.reduce((sum, item) => {
+      const gstRate = Number(item.gstRate || item.taxRate || 0);
+      return sum + ((item.total || 0) * gstRate / 100);
+    }, 0);
+  };
+  const getGrandTotal = () => Math.max(0, getSubTotal() - getCouponDiscount() + getTaxAmount());
+
+  // Auto-sync Udhar protection toggle based on small-bill threshold
+  useEffect(() => {
+    const total = getGrandTotal();
+    setPosUdharProtected(total > posUdharThreshold);
+  }, [cart, appliedCoupon, posUdharThreshold]);
 
   // 1-Click Generate Bill from Cart
   const triggerCheckout = async () => {
@@ -518,29 +470,199 @@ export default function FastPOSPage() {
         finalAmount: getGrandTotal(),
         totalAmount: getGrandTotal(),
         total: getGrandTotal(),
-        paymentMethod: "UPI / Cash",
-        paymentMode: "Paid",
-        status: "paid",
+        paymentMethod: posPaymentMode === "UDHAR" ? "credit" : posPaymentMode === "UPI" ? "online" : "cash",
+        paymentMode: posPaymentMode === "UDHAR" ? "UDHAR" : "Paid",
+        status: posPaymentMode === "UDHAR" ? "issued" : "paid",
+        dueDate: posPaymentMode === "UDHAR" ? posDueDate : undefined,
+        lateInterestPercent: posPaymentMode === "UDHAR" ? (Number(posLateInterest) || 2) : 0,
+        isUdharProtected: posPaymentMode === "UDHAR" ? posUdharProtected : false,
+        udharOtpThreshold: posUdharThreshold,
         createdAt: new Date().toISOString(),
         date: new Date().toISOString()
       };
 
-      await api.post("/api/billing", newBill).catch(() => {});
+      const res = await api.post("/api/billing", newBill).catch(() => null);
       
+      const createdBillObj = res?.data?.bill ? { ...newBill, ...res.data.bill } : newBill;
+
       // Update local bills immediately
-      setBills(prev => [newBill, ...prev]);
-      
-      alert(`🎉 [${currentActiveTab.counterName}] बिल #${newBill.billNumber} सफलतापूर्वक तैयार हो गया!\n\nटेबल: ${newBill.selectedTable}\nग्राहक: ${newBill.customerName}\nकुल रकम: ₹${getGrandTotal()}`);
+      setBills(prev => [createdBillObj, ...prev]);
+
+      const stampAward = res?.data?.stampResult;
+      let stampNotice = "";
+      if (stampAward?.awarded) {
+        stampNotice = `\n\n⭐ ग्राहक का स्टैंप जुड़ा: ${stampAward.visualStamps}`;
+        if (stampAward.rewardUnlocked) {
+          stampNotice += `\n🎁 बधाई! रिवॉर्ड कोड अनलॉक हुआ: ${stampAward.rewardData?.code} (${stampAward.rewardDescription})`;
+        }
+      }
       
       // Clear Cart
       setCart([]);
       setAppliedCoupon(null);
+      setCustomerStampStatus(null);
+
+      // If legal udhar protection is active, trigger OTP modal
+      if (res?.data?.udharProtection) {
+        setUdharModalBill({
+          ...createdBillObj,
+          ...res.data.udharProtection,
+          _id: res?.data?.bill?._id || createdBillObj._id
+        });
+        setShowUdharModal(true);
+      } else {
+        alert(`🎉 [${currentActiveTab.counterName}] बिल #${createdBillObj.billNumber} सफलतापूर्वक तैयार हो गया!\n\nटेबल: ${createdBillObj.selectedTable}\nग्राहक: ${createdBillObj.customerName}\nकुल रकम: ₹${getGrandTotal()}${stampNotice}`);
+      }
     } catch (err) {
       alert("Error creating bill: " + err.message);
     } finally {
       setLoading(false);
     }
   };
+
+  // --- ⏸️ HELD / PARKED BILL ACTIONS (होल्ड बिल प्रणाली) ---
+  const handleHoldCurrentBill = () => {
+    if (!cart || cart.length === 0) {
+      alert("⚠️ वर्तमान कार्ट खाली है! होल्ड करने के लिए पहले प्रोडक्ट जोड़ें।");
+      return;
+    }
+    const holdId = "hold_" + Date.now();
+    const displayName = (customerName && customerName !== "काउंटर नकद ग्राहक" && customerName !== "Walk-in Guest")
+      ? customerName
+      : `${currentActiveTab.counterName || "बिल"} (${selectedTable || "Counter"})`;
+    
+    const tot = getGrandTotal();
+
+    const newHeldBill = {
+      holdId,
+      holdName: displayName,
+      holdTime: new Date().toISOString(),
+      customerName: customerName || "काउंटर नकद ग्राहक",
+      customerMobile: customerMobile || "",
+      customerAddress: customerAddress || "",
+      selectedTable: selectedTable || "Counter Sale",
+      orderType: orderType || "retail",
+      tableNotes: tableNotes || "",
+      appliedCoupon: appliedCoupon || null,
+      cart: [...cart],
+      totalAmount: tot,
+      itemCount: cart.reduce((s, i) => s + (Number(i.quantity) || 1), 0),
+      posPaymentMode,
+      counterSource: currentActiveTab?.counterName || "Counter 1"
+    };
+
+    setHeldBills(prev => [newHeldBill, ...prev]);
+
+    // Reset active cart for the next customer
+    setCart([]);
+    setCustomerName("काउंटर नकद ग्राहक");
+    setCustomerMobile("");
+    setCustomerAddress("");
+    setTableNotes("");
+    setAppliedCoupon(null);
+
+    alert(`⏸️ बिल "${displayName}" (₹${tot}, ${newHeldBill.itemCount} आइटम्स) सुरक्षित होल्ड कर दिया गया है!\n\nअब आप अगले ग्राहक का बिल तुरंत बना सकते हैं।`);
+  };
+
+  const handleRestoreHeldBill = (hb) => {
+    if (cart.length > 0) {
+      const confirmSwap = window.confirm(
+        `वर्तमान बिल में ${cart.length} आइटम्स मौजूद हैं!\n\nक्या आप वर्तमान बिल को स्वतः होल्ड करके "${hb.holdName}" को लोड करना चाहते हैं?`
+      );
+      if (!confirmSwap) return;
+
+      const currentTot = getGrandTotal();
+      const autoHeld = {
+        holdId: "hold_" + Date.now(),
+        holdName: (customerName && customerName !== "काउंटर नकद ग्राहक" && customerName !== "Walk-in Guest")
+          ? customerName
+          : `${currentActiveTab.counterName || "बिल"} (ऑटो-होल्ड)`,
+        holdTime: new Date().toISOString(),
+        customerName: customerName || "काउंटर नकद ग्राहक",
+        customerMobile: customerMobile || "",
+        customerAddress: customerAddress || "",
+        selectedTable: selectedTable || "Counter Sale",
+        orderType: orderType || "retail",
+        tableNotes: tableNotes || "",
+        appliedCoupon: appliedCoupon || null,
+        cart: [...cart],
+        totalAmount: currentTot,
+        itemCount: cart.reduce((s, i) => s + (Number(i.quantity) || 1), 0),
+        posPaymentMode,
+        counterSource: currentActiveTab?.counterName || "Counter 1"
+      };
+
+      setHeldBills(prev => [autoHeld, ...prev.filter(b => b.holdId !== hb.holdId)]);
+    } else {
+      setHeldBills(prev => prev.filter(b => b.holdId !== hb.holdId));
+    }
+
+    // Restore the held bill into current tab
+    setCart(hb.cart || []);
+    setCustomerName(hb.customerName || "काउंटर नकद ग्राहक");
+    setCustomerMobile(hb.customerMobile || "");
+    setCustomerAddress(hb.customerAddress || "");
+    setSelectedTable(hb.selectedTable || "Counter Sale");
+    if (hb.orderType) setOrderType(hb.orderType);
+    if (hb.tableNotes) setTableNotes(hb.tableNotes);
+    if (hb.appliedCoupon) setAppliedCoupon(hb.appliedCoupon);
+    if (hb.posPaymentMode) setPosPaymentMode(hb.posPaymentMode);
+
+    setShowHeldBillsModal(false);
+  };
+
+  const handleDiscardHeldBill = (holdId) => {
+    if (window.confirm("क्या आप इस होल्ड किए गए बिल को हमेशा के लिए हटाना चाहते हैं?")) {
+      setHeldBills(prev => prev.filter(b => b.holdId !== holdId));
+    }
+  };
+
+  // Multi-Bill Counter Tabs Management
+  const handleAddNewCounterTab = () => {
+    if (counterTabs.length >= 6) {
+      alert("अधिकतम 6 बिल टैब एक साथ खोले जा सकते हैं। कृपया किसी बिल को पूरा करें या होल्ड करें।");
+      return;
+    }
+    const nextNum = counterTabs.length + 1;
+    const newTabId = `counter_${Date.now()}`;
+    const newTab = {
+      id: newTabId,
+      counterName: `बिल #${nextNum}`,
+      orderType: business.isRestaurant ? "dine_in" : "retail",
+      tableNotes: "",
+      cart: [],
+      customerName: "काउंटर नकद ग्राहक",
+      customerMobile: "",
+      customerAddress: "",
+      selectedTable: business.isRestaurant ? `Table ${nextNum}` : `Counter ${nextNum}`,
+      appliedCoupon: null
+    };
+    setCounterTabs(prev => [...prev, newTab]);
+    setActiveCounterTab(newTabId);
+  };
+
+  const handleCloseCounterTab = (tabId, e) => {
+    e?.stopPropagation();
+    if (counterTabs.length <= 1) {
+      alert("कम से कम 1 बिल टैब खुला रहना चाहिए।");
+      return;
+    }
+    const tabToClose = counterTabs.find(t => t.id === tabId);
+    if (tabToClose?.cart?.length > 0) {
+      if (!window.confirm(`"${tabToClose.counterName}" में ${tabToClose.cart.length} आइटम्स हैं। क्या आप इस टैब को हटाना चाहते हैं?\n(अगर आप आइटम्स को सुरक्षित रखना चाहते हैं, तो पहले 'होल्ड करें' दबाएं)`)) {
+        return;
+      }
+    }
+    const remaining = counterTabs.filter(t => t.id !== tabId);
+    setCounterTabs(remaining);
+    if (activeCounterTab === tabId) {
+      setActiveCounterTab(remaining[0]?.id || "counter_1");
+    }
+  };
+
+  // Sync refs for keyboard shortcuts
+  handleHoldRef.current = handleHoldCurrentBill;
+  triggerCheckoutRef.current = triggerCheckout;
 
   const handleApplyKot = (kotData) => {
     setCart((prev) => [
@@ -560,7 +682,7 @@ export default function FastPOSPage() {
       id: kotData.kotId || `KOT-${Date.now().toString().slice(-4)}`,
       table: kotData.table,
       capacity: kotData.capacity || 4,
-      waiter: kotData.waiter || "Rohan Captain",
+      waiter: kotData.waiter || "Staff",
       placedAt: new Date(),
       prepTimeMinutes: 1,
       status: "COOKING",
@@ -627,17 +749,28 @@ export default function FastPOSPage() {
 
         {/* Action Controls */}
         <div className="flex items-center gap-1.5 flex-wrap">
-          {/* Customer Reviews & Staff Leaderboard Button */}
+          {/* 🎙️ Voice Billing Assistant Button */}
           <button
-            onClick={() => {
-              fetchRestaurantAnalytics();
-              setShowReviewsModal(true);
-            }}
-            className="px-2.5 py-1.5 bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-600 hover:to-yellow-600 text-slate-950 text-xs font-black rounded-xl shadow-sm transition flex items-center gap-1"
-            title="कस्टमर रिव्यु व स्टाफ रेटिंग्स (Customer Reviews & Staff Ratings)"
+            onClick={() => navigate("/voice-assistant")}
+            className="px-2.5 py-1.5 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white text-xs font-black rounded-xl shadow-sm transition flex items-center gap-1 cursor-pointer active:scale-95"
+            title="बोलकर 1-क्लिक में बिल बनाएं"
           >
-            <Sparkles size={13} /> ⭐ रिव्यु व स्टाफ ({bills.filter(b => b.review).length || 85})
+            <Mic size={13} className="animate-pulse text-amber-300" />
+            <span>🎙️ बोलकर बिल (Voice)</span>
           </button>
+          {/* Customer Reviews & Staff Leaderboard Button (Restaurant only) */}
+          {business.isRestaurant && (
+            <button
+              onClick={() => {
+                fetchRestaurantAnalytics();
+                setShowReviewsModal(true);
+              }}
+              className="px-2.5 py-1.5 bg-gradient-to-r from-amber-500 to-yellow-500 hover:from-amber-600 hover:to-yellow-600 text-slate-950 text-xs font-black rounded-xl shadow-sm transition flex items-center gap-1"
+              title="कस्टमर रिव्यु व स्टाफ रेटिंग्स (Customer Reviews & Staff Ratings)"
+            >
+              <Sparkles size={13} /> ⭐ रिव्यु व स्टाफ ({bills.filter(b => b.review).length || 85})
+            </button>
+          )}
 
           {/* Recent Bills Button */}
           <button
@@ -648,22 +781,26 @@ export default function FastPOSPage() {
             <Receipt size={13} /> 🧾 बने बिल ({bills.length})
           </button>
 
-          {/* Kitchen KDS Live Tracker Button */}
-          <button
-            onClick={() => setShowKitchenKdsModal(true)}
-            className="px-2.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-black rounded-xl shadow-sm transition flex items-center gap-1"
-            title="लाइव किचन डिस्प्ले सिस्टम (KDS)"
-          >
-            <ChefHat size={13} /> 🍳 किचन ऑर्डर्स ({cookingCount})
-          </button>
+          {/* Kitchen KDS Live Tracker Button (Restaurant only) */}
+          {business.isRestaurant && (
+            <button
+              onClick={() => setShowKitchenKdsModal(true)}
+              className="px-2.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-black rounded-xl shadow-sm transition flex items-center gap-1"
+              title="लाइव किचन डिस्प्ले सिस्टम (KDS)"
+            >
+              <ChefHat size={13} /> 🍳 किचन ऑर्डर्स ({cookingCount})
+            </button>
+          )}
 
-          {/* Table KOT Button */}
-          <button
-            onClick={() => setShowKotModal(true)}
-            className="px-2.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-black rounded-xl shadow-sm transition flex items-center gap-1"
-          >
-            <Utensils size={13} /> 🍽️ Table KOT
-          </button>
+          {/* Table KOT Button (Restaurant only) */}
+          {business.isRestaurant && (
+            <button
+              onClick={() => setShowKotModal(true)}
+              className="px-2.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-black rounded-xl shadow-sm transition flex items-center gap-1"
+            >
+              <Utensils size={13} /> 🍽️ Table KOT
+            </button>
+          )}
 
           {/* Tiles vs List Switcher */}
           <div className="flex bg-slate-100 p-0.5 rounded-xl border border-slate-200">
@@ -705,56 +842,111 @@ export default function FastPOSPage() {
           >
             <ShieldCheck size={13} /> 🚨 गल्ला
           </button>
+
+          {/* Credit Limit Hub Button */}
+          <button
+            type="button"
+            onClick={() => setShowCreditLimitHubModal(true)}
+            className="px-2.5 py-1.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white text-xs font-black rounded-xl shadow-sm transition flex items-center gap-1 cursor-pointer"
+            title="ग्राहक क्रेडिट लिमिट हब व बैलेंस"
+          >
+            <CreditCard size={13} /> 💳 क्रेडिट हब
+          </button>
         </div>
       </div>
 
-      {/* 📊 COMBINED COUNTERS & LIVE FLOOR STATUS BAR */}
+      {/* 📊 COMBINED COUNTERS & MULTI-BILL TABS */}
       <div className="bg-slate-900 px-3 py-2 rounded-2xl shadow-sm border border-slate-800 flex items-center justify-between gap-2 text-white shrink-0 flex-wrap">
-        <div className="flex items-center gap-2 overflow-x-auto">
+        <div className="flex items-center gap-2 overflow-x-auto py-0.5">
           <span className="text-xs font-black text-amber-400 flex items-center gap-1 pl-1 shrink-0">
-            <Store size={14} /> काउंटर:
+            <Store size={14} /> बिल टैब:
           </span>
           {counterTabs.map((tab) => {
             const isActive = tab.id === activeCounterTab;
             const tabTotal = tab.cart.reduce((s, i) => s + (i.total || 0), 0);
             return (
-              <button
+              <div
                 key={tab.id}
-                onClick={() => setActiveCounterTab(tab.id)}
-                className={`px-3 py-1 rounded-xl text-xs font-black transition flex items-center gap-1.5 shrink-0 ${
+                className={`flex items-center rounded-xl text-xs font-black transition shrink-0 ${
                   isActive
                     ? "bg-gradient-to-r from-amber-500 to-orange-500 text-slate-950 shadow-md ring-2 ring-amber-300"
                     : "bg-slate-800 text-slate-300 hover:bg-slate-700"
                 }`}
               >
-                <span>🏷️ {tab.counterName}</span>
-                {tab.cart.length > 0 && (
-                  <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono font-black ${
-                    isActive ? "bg-slate-950 text-amber-300" : "bg-slate-700 text-white"
-                  }`}>
-                    {tab.cart.length} (₹{tabTotal})
-                  </span>
+                <button
+                  type="button"
+                  onClick={() => setActiveCounterTab(tab.id)}
+                  className="px-3 py-1 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <span>🏷️ {tab.counterName}</span>
+                  {tab.cart.length > 0 && (
+                    <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-mono font-black ${
+                      isActive ? "bg-slate-950 text-amber-300" : "bg-slate-700 text-white"
+                    }`}>
+                      {tab.cart.length} (₹{tabTotal})
+                    </span>
+                  )}
+                </button>
+                {counterTabs.length > 1 && (
+                  <button
+                    type="button"
+                    onClick={(e) => handleCloseCounterTab(tab.id, e)}
+                    className={`pr-2 pl-0.5 hover:text-red-600 transition text-[11px] font-bold ${
+                      isActive ? "text-slate-800" : "text-slate-400"
+                    }`}
+                    title="टैब बंद करें"
+                  >
+                    ×
+                  </button>
                 )}
-              </button>
+              </div>
             );
           })}
+
+          {counterTabs.length < 6 && (
+            <button
+              type="button"
+              onClick={handleAddNewCounterTab}
+              className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 border border-dashed border-slate-600 rounded-xl text-xs font-bold text-amber-300 hover:text-white transition flex items-center gap-1 shrink-0 cursor-pointer"
+              title="नया समानांतर बिल टैब खोलें (+ New Bill)"
+            >
+              <Plus size={13} /> नया बिल
+            </button>
+          )}
+
+          {/* Held Bills Quick Indicator / Button */}
+          <button
+            type="button"
+            onClick={() => setShowHeldBillsModal(true)}
+            className={`px-3 py-1 rounded-xl text-xs font-black transition flex items-center gap-1.5 shrink-0 ml-1 cursor-pointer ${
+              heldBills.length > 0
+                ? "bg-amber-400 hover:bg-amber-300 text-slate-950 shadow-md ring-2 ring-amber-200 animate-pulse"
+                : "bg-slate-800 text-slate-400 hover:bg-slate-700 hover:text-white"
+            }`}
+            title="होल्ड किए गए बिल देखें व पुनः शुरू करें"
+          >
+            <PauseCircle size={14} className={heldBills.length > 0 ? "text-slate-950" : "text-amber-400"} />
+            <span>होल्ड बिल ({heldBills.length})</span>
+          </button>
         </div>
 
-        {/* Live Status Indicators */}
-        <div className="flex items-center gap-2 text-[11px] font-black">
-          <span className="px-2 py-0.5 rounded-lg bg-blue-900/80 text-blue-200 border border-blue-700">
-            🔵 कुकिंग: {cookingCount}
-          </span>
-          <span className="px-2 py-0.5 rounded-lg bg-amber-900/80 text-amber-200 border border-amber-700">
-            🟡 सर्वड: {servedCount}
-          </span>
-          <span className="px-2 py-0.5 rounded-lg bg-rose-900/80 text-rose-200 border border-rose-700">
-            🔴 बिल पेंडिंग: {billedCount}
-          </span>
-          <span className="px-2 py-0.5 rounded-lg bg-emerald-900/80 text-emerald-200 border border-emerald-700 hidden sm:inline">
-            🟢 खाली: {vacantCount}
-          </span>
-        </div>
+        {/* Live Status Indicators (Restaurant only) */}
+        {business.isRestaurant && (
+          <div className="flex items-center gap-2 text-[11px] font-black">
+            <span className="px-2 py-0.5 rounded-lg bg-blue-900/80 text-blue-200 border border-blue-700">
+              🔵 कुकिंग: {cookingCount}
+            </span>
+            <span className="px-2 py-0.5 rounded-lg bg-amber-900/80 text-amber-200 border border-amber-700">
+              🟡 सर्वड: {servedCount}
+            </span>
+            <span className="px-2 py-0.5 rounded-lg bg-rose-900/80 text-rose-200 border border-rose-700">
+              🔴 बिल पेंडिंग: {billedCount}
+            </span>
+            <span className="px-2 py-0.5 rounded-lg bg-emerald-900/80 text-emerald-200 border border-emerald-700 hidden sm:inline">
+              🟢 खाली: {vacantCount}
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Main Content Layout */}
@@ -932,55 +1124,88 @@ export default function FastPOSPage() {
                 <span>ग्राहक व आर्डर मोड</span>
               </span>
               <span className="text-[10px] bg-slate-700 text-amber-300 px-2 py-0.5 rounded-full font-bold">
-                🍽️ {selectedTable}
+                {business.isRestaurant ? `🍽️ ${selectedTable}` : `🛍️ ${selectedTable || "Counter Sale"}`}
               </span>
             </div>
 
-            {/* 3-Way Order Type Selector (Petpooja Benchmark) */}
-            <div className="grid grid-cols-3 gap-1 bg-slate-900/90 p-1 rounded-xl border border-slate-700">
-              <button
-                type="button"
-                onClick={() => {
-                  setOrderType("dine_in");
-                  if (selectedTable.includes("Parcel")) setSelectedTable("Table 1 (Dine-in)");
-                }}
-                className={`py-1 rounded-lg text-[10px] font-black transition flex items-center justify-center gap-1 ${
-                  orderType === "dine_in"
-                    ? "bg-amber-500 text-slate-950 shadow-sm"
-                    : "text-slate-400 hover:text-white"
-                }`}
-              >
-                🍽️ Dine-in
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setOrderType("takeaway");
-                  setSelectedTable("🛍️ Parcel / Takeaway");
-                }}
-                className={`py-1 rounded-lg text-[10px] font-black transition flex items-center justify-center gap-1 ${
-                  orderType === "takeaway"
-                    ? "bg-emerald-500 text-slate-950 shadow-sm"
-                    : "text-slate-400 hover:text-white"
-                }`}
-              >
-                🛍️ Takeaway
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setOrderType("delivery");
-                  setSelectedTable("🛵 Swiggy / Zomato Delivery");
-                }}
-                className={`py-1 rounded-lg text-[10px] font-black transition flex items-center justify-center gap-1 ${
-                  orderType === "delivery"
-                    ? "bg-rose-500 text-white shadow-sm"
-                    : "text-slate-400 hover:text-white"
-                }`}
-              >
-                🛵 Delivery
-              </button>
-            </div>
+            {/* Order Type Selector */}
+            {business.isRestaurant ? (
+              <div className="grid grid-cols-3 gap-1 bg-slate-900/90 p-1 rounded-xl border border-slate-700">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOrderType("dine_in");
+                    if (selectedTable?.includes("Parcel")) setSelectedTable("Table 1 (Dine-in)");
+                  }}
+                  className={`py-1 rounded-lg text-[10px] font-black transition flex items-center justify-center gap-1 ${
+                    orderType === "dine_in"
+                      ? "bg-amber-500 text-slate-950 shadow-sm"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  🍽️ Dine-in
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOrderType("takeaway");
+                    setSelectedTable("🛍️ Parcel / Takeaway");
+                  }}
+                  className={`py-1 rounded-lg text-[10px] font-black transition flex items-center justify-center gap-1 ${
+                    orderType === "takeaway"
+                      ? "bg-emerald-500 text-slate-950 shadow-sm"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  🛍️ Takeaway
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOrderType("delivery");
+                    setSelectedTable("🛵 Swiggy / Zomato Delivery");
+                  }}
+                  className={`py-1 rounded-lg text-[10px] font-black transition flex items-center justify-center gap-1 ${
+                    orderType === "delivery"
+                      ? "bg-rose-500 text-white shadow-sm"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  🛵 Delivery
+                </button>
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-1 bg-slate-900/90 p-1 rounded-xl border border-slate-700">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOrderType("retail");
+                    setSelectedTable("Counter Sale");
+                  }}
+                  className={`py-1 rounded-lg text-[10px] font-black transition flex items-center justify-center gap-1 ${
+                    orderType === "retail" || !orderType
+                      ? "bg-indigo-600 text-white shadow-sm"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  🏪 काउंटर बिक्री (Counter)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOrderType("delivery");
+                    setSelectedTable("🚚 Home Delivery");
+                  }}
+                  className={`py-1 rounded-lg text-[10px] font-black transition flex items-center justify-center gap-1 ${
+                    orderType === "delivery"
+                      ? "bg-emerald-600 text-white shadow-sm"
+                      : "text-slate-400 hover:text-white"
+                  }`}
+                >
+                  🚚 डिलीवरी (Delivery)
+                </button>
+              </div>
+            )}
 
             <div className="space-y-1 text-xs">
               <input
@@ -1001,21 +1226,66 @@ export default function FastPOSPage() {
                 />
                 <input
                   type="text"
-                  placeholder="पता / टेबल"
+                  placeholder={business.isRestaurant ? "पता / टेबल" : "पता / डिलीवरी स्थान"}
                   value={customerAddress}
                   onChange={(e) => setCustomerAddress(e.target.value)}
                   className="w-full px-2.5 py-1 bg-slate-700/90 border border-slate-600 rounded-xl text-xs text-white placeholder-slate-400 outline-none focus:border-amber-500 font-medium"
                 />
               </div>
 
-              {/* Special Table-wise Instruction Input */}
-              <input
-                type="text"
-                placeholder="📝 टेबल निर्देश (e.g. VIP guest, Baby High Chair, Anniversary)..."
-                value={tableNotes}
-                onChange={(e) => setTableNotes(e.target.value)}
-                className="w-full px-2.5 py-1 bg-slate-700/60 border border-slate-600/80 rounded-xl text-[11px] text-amber-200 placeholder-slate-400 outline-none focus:border-amber-400 font-medium"
-              />
+              {/* Special Table-wise Instruction Input (Restaurant Only) */}
+              {business.isRestaurant && (
+                <input
+                  type="text"
+                  placeholder="📝 टेबल निर्देश (e.g. VIP guest, Baby High Chair, Anniversary)..."
+                  value={tableNotes}
+                  onChange={(e) => setTableNotes(e.target.value)}
+                  className="w-full px-2.5 py-1 bg-slate-700/60 border border-slate-600/80 rounded-xl text-[11px] text-amber-200 placeholder-slate-400 outline-none focus:border-amber-400 font-medium"
+                />
+              )}
+
+              {/* ⭐ LIVE DIGITAL STAMP LOYALTY BAR */}
+              {customerStampStatus?.cards && customerStampStatus.cards.length > 0 && (
+                <div className="p-2 bg-slate-900/90 rounded-xl border border-amber-500/50 space-y-1.5 animate-in fade-in">
+                  {customerStampStatus.cards.map((card, idx) => (
+                    <div key={idx} className="flex justify-between items-center text-[11px] gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-amber-400 font-black">⭐ स्टैंप:</span>
+                          <span className="font-mono text-amber-200 tracking-wider font-extrabold">{card.visualStamps}</span>
+                        </div>
+                        <div className="text-[10px] text-slate-400 truncate mt-0.5">
+                          {card.isRewardReady ? (
+                            <span className="text-emerald-400 font-black animate-pulse">🎉 {card.rewardDescription} रिवॉर्ड अनलॉक है!</span>
+                          ) : (
+                            <span>₹{card.minBillAmount}+ बिल पर अगला स्टैंप • {card.stampsRemaining} शेष</span>
+                          )}
+                        </div>
+                      </div>
+
+                      {card.isRewardReady && card.unlockedReward && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const r = card.unlockedReward;
+                            setAppliedCoupon({
+                              code: r.code,
+                              type: r.rewardType === "percentage" ? "PERCENT" : "FLAT",
+                              discount: r.discountAmount || 0,
+                              discountPercent: r.discountPercentage || 0,
+                              freeItemName: r.rewardItemName
+                            });
+                            alert(`🎉 रिवॉर्ड '${r.code}' लागू हो गया! (${card.rewardDescription})`);
+                          }}
+                          className="px-2.5 py-1 bg-gradient-to-r from-amber-500 to-emerald-500 hover:from-amber-600 hover:to-emerald-600 text-slate-950 font-black text-[10px] rounded-lg shadow-xs active:scale-95 transition cursor-pointer shrink-0"
+                        >
+                          ⚡ रिवॉर्ड लागू करें
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 
@@ -1025,7 +1295,9 @@ export default function FastPOSPage() {
               <div className="h-full flex flex-col items-center justify-center text-slate-500 text-xs py-6">
                 <ShoppingCart size={28} className="mb-1.5 opacity-40 text-amber-400" />
                 <p className="font-bold">कार्ट खाली है</p>
-                <p className="text-[10px] text-slate-400 mt-0.5">व्यंजन पर क्लिक करें या Table KOT / KDS से लोड करें</p>
+                <p className="text-[10px] text-slate-400 mt-0.5">
+                  {business.isRestaurant ? "व्यंजन पर क्लिक करें या Table KOT / KDS से लोड करें" : "प्रोडक्ट पर क्लिक करें या बारकोड स्कैन करें"}
+                </p>
               </div>
             ) : (
               cart.map((item, idx) => (
@@ -1110,17 +1382,149 @@ export default function FastPOSPage() {
               <span className="text-lg text-amber-400 font-mono font-black">₹{getGrandTotal()}</span>
             </div>
 
-            <button
-              onClick={triggerCheckout}
-              disabled={loading || cart.length === 0}
-              className={`w-full py-2.5 rounded-xl font-black text-xs shadow-lg transition flex items-center justify-center gap-2 ${
-                cart.length > 0
-                  ? "bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-slate-950 shadow-emerald-500/20 cursor-pointer"
-                  : "bg-slate-800 text-slate-500 cursor-not-allowed"
-              }`}
-            >
-              <span>⚡ पक्का बिल बनाएं व प्रिंट करें (F9)</span>
-            </button>
+            {/* 💳 Payment Mode Selector */}
+            <div className="pt-1">
+              <div className="text-[10px] font-black uppercase text-slate-400 tracking-wider mb-1 flex items-center justify-between">
+                <span>भुगतान माध्यम (Mode):</span>
+                {posPaymentMode === "UDHAR" && (
+                  <span className="text-rose-400 font-bold flex items-center gap-0.5">
+                    <ShieldCheck size={11} className="text-emerald-400" /> लीगल सुरक्षित उधारी
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-3 gap-1.5">
+                {[
+                  { id: "CASH", label: "💵 नकद" },
+                  { id: "UPI", label: "📲 UPI / QR" },
+                  { id: "UDHAR", label: "📒 उधारी 🛡️" }
+                ].map(m => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onClick={() => setPosPaymentMode(m.id)}
+                    className={`py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                      posPaymentMode === m.id
+                        ? (m.id === "UDHAR" ? "bg-gradient-to-r from-rose-600 to-red-600 text-white border-rose-500 shadow-md font-black" : "bg-amber-500 text-slate-950 border-amber-400 shadow-md font-black")
+                        : "bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700"
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* 🛡️ Legal Udhar Terms Card (IT Act 2000 Section 10A) - Smart Threshold & Toggle */}
+            {posPaymentMode === "UDHAR" && (
+              <div className="p-2.5 bg-rose-950/40 border border-rose-500/40 rounded-xl space-y-2 animate-in fade-in text-[11px]">
+                {/* Threshold Badge */}
+                <div className={`px-2 py-1 rounded-lg text-[10px] font-bold flex items-center justify-between gap-1.5 ${
+                  getGrandTotal() <= posUdharThreshold 
+                    ? "bg-amber-950/60 text-amber-300 border border-amber-600/40" 
+                    : "bg-emerald-950/60 text-emerald-300 border border-emerald-600/40"
+                }`}>
+                  <span>{getGrandTotal() <= posUdharThreshold ? "⚡ छोटा बिल - ऑटो अप्रूव्ड" : "🛡️ बड़ा बिल - OTP सुरक्षा अनुशंसित"}</span>
+                  <span className="text-[9px] bg-black/40 px-1 py-0.5 rounded text-white font-mono font-normal">
+                    सीमा: ₹{posUdharThreshold}
+                  </span>
+                </div>
+
+                {/* Toggle Row */}
+                <div className="flex items-center justify-between gap-2 p-1.5 bg-slate-900/90 rounded-lg border border-slate-700/70">
+                  <div className="flex-1">
+                    <span className="text-[10px] font-bold text-rose-200 block">
+                      {posUdharProtected ? "🛡️ WhatsApp OTP सुरक्षा (सक्रिय)" : "⚡ बिना OTP सीधी उधारी (विश्वस्त ग्राहक)"}
+                    </span>
+                    <span className="text-[9px] text-slate-400 block">
+                      {posUdharProtected ? "डिलीवरी पर OTP सत्यापन आवश्यक" : "तुरंत बिना OTP बिल तैयार होगा"}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setPosUdharProtected(!posUdharProtected)}
+                    className={`w-10 h-5 rounded-full transition-colors p-0.5 flex items-center cursor-pointer shrink-0 ${
+                      posUdharProtected ? "bg-emerald-500 justify-end" : "bg-slate-600 justify-start"
+                    }`}
+                  >
+                    <span className="w-4 h-4 rounded-full bg-white shadow block" />
+                  </button>
+                </div>
+
+                {posUdharProtected ? (
+                  <>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <div>
+                        <label className="text-[9px] font-bold text-rose-200 block mb-0.5">📅 तय तारीख (Due Date):</label>
+                        <input
+                          type="date"
+                          value={posDueDate}
+                          onChange={(e) => setPosDueDate(e.target.value)}
+                          className="w-full px-2 py-1 bg-slate-800 border border-slate-700 rounded-lg text-[11px] text-white outline-none focus:border-rose-400 font-medium"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[9px] font-bold text-rose-200 block mb-0.5">⚖️ ब्याज % / माह (Late Fee):</label>
+                        <input
+                          type="number"
+                          step="0.5"
+                          min="0"
+                          max="30"
+                          value={posLateInterest}
+                          onChange={(e) => setPosLateInterest(e.target.value)}
+                          className="w-full px-2 py-1 bg-slate-800 border border-slate-700 rounded-lg text-[11px] text-white outline-none focus:border-rose-400 font-medium"
+                          placeholder="2"
+                        />
+                      </div>
+                    </div>
+                    <div className="p-1.5 bg-slate-900/80 rounded-lg border border-slate-700/60 text-[9px] text-slate-300 flex items-start gap-1">
+                      <span>📱</span>
+                      <span>बिल बनते ही ग्राहक के WhatsApp पर कानूनी वचनपत्र और डिलीवरी OTP जाएगा। OTP लेकर ही सामान हैंडओवर करें।</span>
+                    </div>
+                  </>
+                ) : (
+                  <div className="p-1.5 bg-slate-900/60 rounded-lg border border-slate-700/50 text-[9px] text-emerald-400 flex items-center gap-1 font-medium">
+                    <span>✓</span>
+                    <span>त्वरित क्रेडिट मोड सक्रिय - किसी OTP की आवश्यकता नहीं होगी।</span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={handleHoldCurrentBill}
+                disabled={cart.length === 0}
+                className={`px-3.5 py-2.5 rounded-xl font-black text-xs transition flex items-center justify-center gap-1.5 shrink-0 ${
+                  cart.length > 0
+                    ? "bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-md shadow-amber-500/20 cursor-pointer active:scale-95"
+                    : "bg-slate-800 text-slate-600 cursor-not-allowed"
+                }`}
+                title="वर्तमान बिल को होल्ड/पार्क करें ताकि अगले ग्राहक का बिल बन सके (Alt+H या F7)"
+              >
+                <PauseCircle size={15} />
+                <span>होल्ड (Alt+H)</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={triggerCheckout}
+                disabled={loading || cart.length === 0}
+                className={`flex-1 py-2.5 rounded-xl font-black text-xs shadow-lg transition flex items-center justify-center gap-2 ${
+                  cart.length > 0
+                    ? (posPaymentMode === "UDHAR" 
+                        ? "bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-700 hover:to-red-700 text-white shadow-rose-600/30 cursor-pointer"
+                        : "bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-slate-950 shadow-emerald-500/20 cursor-pointer")
+                    : "bg-slate-800 text-slate-500 cursor-not-allowed"
+                }`}
+              >
+                {posPaymentMode === "UDHAR" ? (
+                  <span>🛡️ उधारी बिल बनाएं व WhatsApp OTP भेजें (F9)</span>
+                ) : (
+                  <span>⚡ पक्का बिल बनाएं व प्रिंट करें (F9)</span>
+                )}
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -1512,15 +1916,15 @@ export default function FastPOSPage() {
                 <div className="flex items-center gap-4 text-xs">
                   <span className="flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-amber-400"></span>
-                    🍽️ डाइन-इन: <b>125 बिल</b> (₹1,74,888)
+                    🍽️ डाइन-इन: <b>{restaurantAnalytics?.orderTypes?.dine_in?.count || 0} बिल</b> (₹{(restaurantAnalytics?.orderTypes?.dine_in?.revenue || 0).toLocaleString('en-IN')})
                   </span>
                   <span className="flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-emerald-400"></span>
-                    🛍️ टेकअवे (पार्सल): <b>50 बिल</b> (₹92,009)
+                    🛍️ टेकअवे: <b>{restaurantAnalytics?.orderTypes?.takeaway?.count || 0} बिल</b> (₹{(restaurantAnalytics?.orderTypes?.takeaway?.revenue || 0).toLocaleString('en-IN')})
                   </span>
                   <span className="flex items-center gap-1.5">
                     <span className="w-2 h-2 rounded-full bg-rose-400"></span>
-                    🛵 ऑनलाइन डिलीवरी: <b>25 बिल</b> (₹55,694)
+                    🛵 डिलीवरी: <b>{restaurantAnalytics?.orderTypes?.delivery?.count || 0} बिल</b> (₹{(restaurantAnalytics?.orderTypes?.delivery?.revenue || 0).toLocaleString('en-IN')})
                   </span>
                 </div>
               </div>
@@ -1532,30 +1936,28 @@ export default function FastPOSPage() {
                   <span>स्टाफ-वाइज परफॉरमेंस व रेटिंग्स लीडरबोर्ड (Staff Ratings)</span>
                 </h4>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  {(staffPerformance.length > 0 ? staffPerformance : [
-                    { name: "Sunil Chef", role: "Head Chef", rating: 5.0, ratingCount: 17, positiveCount: 17, revenue: 85000 },
-                    { name: "Aman Steward", role: "Steward", rating: 5.0, ratingCount: 23, positiveCount: 23, revenue: 68400 },
-                    { name: "Rohan Captain", role: "Captain / Waiter", rating: 4.7, ratingCount: 26, positiveCount: 26, revenue: 115095 },
-                    { name: "Deepa Cashier", role: "Cashier", rating: 4.5, ratingCount: 19, positiveCount: 18, revenue: 147703 }
-                  ]).map((st, i) => (
-                    <div key={i} className="p-3 bg-slate-50 border border-slate-200 rounded-2xl flex justify-between items-center">
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <span className="font-black text-slate-900 text-xs">{st.name}</span>
-                          <span className="text-[10px] bg-slate-200 text-slate-700 px-2 py-0.2 rounded-full font-bold">{st.role}</span>
+                  {staffPerformance.length > 0 ? (
+                    staffPerformance.map((st, i) => (
+                      <div key={i} className="p-3 bg-slate-50 border border-slate-200 rounded-2xl flex justify-between items-center">
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-black text-slate-900 text-xs">{st.name}</span>
+                            <span className="text-[10px] bg-slate-200 text-slate-700 px-2 py-0.2 rounded-full font-bold">{st.role}</span>
+                          </div>
+                          <p className="text-[10px] text-slate-500 mt-0.5">
+                            {st.ratingCount || 0} कस्टमर रिव्यु • कुल सेल: ₹{(st.revenue || 0).toLocaleString('en-IN')}
+                          </p>
                         </div>
-                        <p className="text-[10px] text-slate-500 mt-0.5">
-                          {st.ratingCount || 20}+ कस्टमर रिव्यु • कुल सेल: ₹{(st.revenue || 0).toLocaleString('en-IN')}
-                        </p>
+                        <div className="text-right">
+                          <span className="px-2.5 py-1 bg-amber-100 text-amber-900 rounded-xl font-black text-xs inline-block">
+                            ⭐ {st.rating || 5.0} / 5.0
+                          </span>
+                        </div>
                       </div>
-                      <div className="text-right">
-                        <span className="px-2.5 py-1 bg-amber-100 text-amber-900 rounded-xl font-black text-xs inline-block">
-                          ⭐ {st.rating || 5.0} / 5.0
-                        </span>
-                        <span className="block text-[9px] text-emerald-700 font-bold mt-0.5">100% संतोषजनक</span>
-                      </div>
-                    </div>
-                  ))}
+                    ))
+                  ) : (
+                    <div className="col-span-2 py-4 text-center text-xs text-slate-400">कोई स्टाफ रेटिंग डेटा उपलब्ध नहीं है।</div>
+                  )}
                 </div>
               </div>
 
@@ -1566,36 +1968,32 @@ export default function FastPOSPage() {
                   <span>हाल ही में प्राप्त कस्टमर रिव्यूज व स्पेशल कुकिंग निर्देश (Recent Customer Feedback)</span>
                 </h4>
                 <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
-                  {(restaurantAnalytics?.reviewsAnalytics?.recentReviews?.length > 0 
-                    ? restaurantAnalytics.reviewsAnalytics.recentReviews 
-                    : [
-                      { customerName: "Amitabh Sharma", table: "Table 4", staffName: "Aman Steward", staffRating: 5, comment: "Super fast bread refills by Aman Steward during peak rush! Great hospitality.", billNumber: "BILL-RUSH-2004" },
-                      { customerName: "Pooja Malhotra", table: "Table 2", staffName: "Rohan Captain", staffRating: 5, comment: "Strict Jain instructions were followed 100% accurately. Very trustworthy kitchen.", billNumber: "BILL-RUSH-2008" },
-                      { customerName: "Rajesh Singhania", table: "Table 6", staffName: "Sunil Chef", staffRating: 5, comment: "Dal Makhani Bukhara is unmatched in Delhi! Huge compliments to Chef Sunil.", billNumber: "BILL-RUSH-2015" },
-                      { customerName: "Neha Gupta", table: "Parcel Counter", staffName: "Deepa Cashier", staffRating: 5, comment: "Deepa Cashier processed our bill and split payment in 30 seconds. Seamless takeaway!", billNumber: "BILL-RUSH-2022" }
-                    ]
-                  ).map((rev, i) => (
-                    <div key={i} className="p-3 bg-amber-50/40 border border-amber-200/80 rounded-2xl">
-                      <div className="flex justify-between items-center">
-                        <div className="flex items-center gap-2">
-                          <span className="font-black text-slate-900 text-xs">{rev.customerName}</span>
-                          <span className="text-[10px] bg-white px-2 py-0.5 rounded-md border text-slate-600 font-medium">
-                            {rev.table || "Dine-in"}
+                  {restaurantAnalytics?.reviewsAnalytics?.recentReviews?.length > 0 ? (
+                    restaurantAnalytics.reviewsAnalytics.recentReviews.map((rev, i) => (
+                      <div key={i} className="p-3 bg-amber-50/40 border border-amber-200/80 rounded-2xl">
+                        <div className="flex justify-between items-center">
+                          <div className="flex items-center gap-2">
+                            <span className="font-black text-slate-900 text-xs">{rev.customerName}</span>
+                            <span className="text-[10px] bg-white px-2 py-0.5 rounded-md border text-slate-600 font-medium">
+                              {rev.table || "Dine-in"}
+                            </span>
+                            <span className="text-[10px] font-mono text-slate-400">#{rev.billNumber}</span>
+                          </div>
+                          <span className="text-xs font-black text-amber-600 font-mono">
+                            ⭐ {rev.staffRating || 5}/5
                           </span>
-                          <span className="text-[10px] font-mono text-slate-400">#{rev.billNumber}</span>
                         </div>
-                        <span className="text-xs font-black text-amber-600 font-mono">
-                          ⭐ {rev.staffRating || 5}/5
-                        </span>
+                        <p className="text-xs text-slate-700 italic mt-1 bg-white/70 p-2 rounded-xl border border-amber-100">
+                          "{rev.comment}"
+                        </p>
+                        <p className="text-[10px] text-slate-500 mt-1">
+                          समीक्षित स्टाफ: <b className="text-slate-800">{rev.staffName || "Service Staff"}</b>
+                        </p>
                       </div>
-                      <p className="text-xs text-slate-700 italic mt-1 bg-white/70 p-2 rounded-xl border border-amber-100">
-                        "{rev.comment}"
-                      </p>
-                      <p className="text-[10px] text-slate-500 mt-1">
-                        समीक्षित स्टाफ: <b className="text-slate-800">{rev.staffName || "Service Staff"}</b>
-                      </p>
-                    </div>
-                  ))}
+                    ))
+                  ) : (
+                    <div className="py-4 text-center text-xs text-slate-400">कोई हालिया कस्टमर रिव्यू दर्ज नहीं है।</div>
+                  )}
                 </div>
               </div>
             </div>
@@ -1609,6 +2007,139 @@ export default function FastPOSPage() {
         onClose={() => setShowKotModal(false)}
         onApplyKot={handleApplyKot}
         inventory={products}
+      />
+
+      {/* 🛡️ LEGAL UDHAR OTP & HANDOVER VERIFICATION MODAL */}
+      <UdharOtpVerificationModal
+        isOpen={showUdharModal}
+        onClose={() => setShowUdharModal(false)}
+        billData={udharModalBill}
+        onVerified={(verifiedBill) => {
+          setBills(prev => prev.map(b => (b._id === verifiedBill._id || b.billNumber === verifiedBill.billNumber) ? { ...b, ...verifiedBill } : b));
+        }}
+      />
+
+      {/* ⏸️ MODAL: HELD / PARKED BILLS LIST (होल्ड किए गए बिल) */}
+      {showHeldBillsModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+          <div className="bg-slate-900 border border-slate-700 rounded-3xl shadow-2xl w-full max-w-2xl p-6 text-white animate-in zoom-in-95 flex flex-col max-h-[85vh]">
+            <div className="flex justify-between items-center pb-3 border-b border-slate-800 shrink-0">
+              <div className="flex items-center gap-2">
+                <div className="p-2 bg-amber-500/20 text-amber-400 rounded-xl">
+                  <PauseCircle size={22} />
+                </div>
+                <div>
+                  <h3 className="font-black text-base flex items-center gap-2">
+                    <span>होल्ड किए गए बिल (Held / Parked Bills)</span>
+                    <span className="px-2 py-0.5 rounded-full bg-amber-500 text-slate-950 text-xs font-black">
+                      {heldBills.length}
+                    </span>
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    ग्राहकों के रोके गए बिल सुरक्षित हैं। किसी भी बिल को कभी भी लोड करके बिल पूरा करें।
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowHeldBillsModal(false)}
+                className="p-1.5 text-slate-400 hover:text-white rounded-xl hover:bg-slate-800 transition cursor-pointer"
+              >
+                <X size={20} />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto py-4 space-y-3">
+              {heldBills.length === 0 ? (
+                <div className="py-12 text-center text-slate-400 space-y-2">
+                  <PauseCircle size={44} className="mx-auto text-slate-600 opacity-60" />
+                  <p className="font-bold text-sm text-slate-300">फिलहाल कोई बिल होल्ड पर नहीं है</p>
+                  <p className="text-xs text-slate-500 max-w-sm mx-auto">
+                    बिल बनाते समय यदि ग्राहक रुकने को कहे, तो नीचे <b>'होल्ड (Alt+H)'</b> दबाएं। बिल यहाँ सुरक्षित रहेगा और आप तुरंत अगले ग्राहक का बिल बना सकेंगे।
+                  </p>
+                </div>
+              ) : (
+                heldBills.map((hb) => (
+                  <div
+                    key={hb.holdId}
+                    className="p-3.5 bg-slate-800/90 rounded-2xl border border-slate-700 hover:border-amber-500/50 transition flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-md"
+                  >
+                    <div className="space-y-1 min-w-0 flex-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-black text-sm text-white">{hb.holdName}</span>
+                        {hb.customerMobile && (
+                          <span className="text-[11px] text-slate-300 font-mono bg-slate-700 px-2 py-0.5 rounded-lg">
+                            📞 {hb.customerMobile}
+                          </span>
+                        )}
+                        <span className="text-[10px] bg-amber-500/20 text-amber-300 font-bold px-2 py-0.5 rounded-full border border-amber-500/30">
+                          {hb.selectedTable || "Counter Sale"}
+                        </span>
+                        <span className="text-[10px] text-slate-400 font-medium">
+                          🕒 {new Date(hb.holdTime).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                        </span>
+                      </div>
+
+                      <div className="text-xs text-slate-300 flex items-center gap-2 flex-wrap">
+                        <span className="font-bold text-amber-400 font-mono text-sm">
+                          ₹{hb.totalAmount}
+                        </span>
+                        <span className="text-slate-500">•</span>
+                        <span className="text-slate-400 text-[11px]">
+                          {hb.itemCount} आइटम ({hb.cart.length} प्रकार)
+                        </span>
+                        <span className="text-slate-500">•</span>
+                        <span className="text-slate-400 text-[11px]">
+                          काउंटर: {hb.counterSource || "Counter 1"}
+                        </span>
+                      </div>
+
+                      <div className="text-[11px] text-slate-400 truncate max-w-md">
+                        🛒 {hb.cart.map(c => `${c.name} (${c.quantity})`).join(", ")}
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0 self-end sm:self-center">
+                      <button
+                        type="button"
+                        onClick={() => handleRestoreHeldBill(hb)}
+                        className="px-3.5 py-2 bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-slate-950 font-black text-xs rounded-xl shadow-md transition flex items-center gap-1.5 cursor-pointer active:scale-95"
+                      >
+                        <PlayCircle size={15} />
+                        <span>बिल लोड करें</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDiscardHeldBill(hb.holdId)}
+                        className="p-2 bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white rounded-xl transition border border-rose-600/40 cursor-pointer"
+                        title="होल्ड बिल हटाएं"
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            <div className="pt-3 border-t border-slate-800 flex justify-between items-center text-xs text-slate-400 shrink-0">
+              <span>💡 टिप: आप एक साथ 3-5 या उससे अधिक बिल होल्ड पर रख सकते हैं।</span>
+              <button
+                type="button"
+                onClick={() => setShowHeldBillsModal(false)}
+                className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-white rounded-xl font-bold transition cursor-pointer"
+              >
+                बंद करें
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 💳 CREDIT LIMIT HUB MODAL */}
+      <CreditLimitHubModal
+        isOpen={showCreditLimitHubModal}
+        onClose={() => setShowCreditLimitHubModal(false)}
       />
     </div>
   );

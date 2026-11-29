@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import api from "../../services/api";
+import { readLocalJson } from "@repo/shared";
 import {
   Calendar,
   ArrowDownCircle,
@@ -34,12 +35,95 @@ import {
   ChevronRight
 } from "lucide-react";
 import CustomerSummaryModal from "../../components/modals/CustomerSummaryModal";
+import { useCompany } from "../../contexts/CompanyContext";
+import { deduplicateBills } from "../../utils/deduplicateBills";
+import { deduplicateExpenses } from "../../utils/deduplicateExpenses";
+import storageManager from "../../services/storageManager";
+
+const parseAnyDate = (val) => {
+  if (!val) return null;
+  if (val instanceof Date) return isNaN(val.getTime()) ? null : val;
+  if (typeof val === "number") {
+    const d = new Date(val);
+    return isNaN(d.getTime()) ? null : d;
+  }
+  const str = String(val).trim();
+  if (!str || str.toLowerCase() === "today" || str === "आज") return new Date();
+
+  // 1. If it has 'T' or ISO timestamp, parse via Date constructor first to preserve timezone
+  if (str.includes("T")) {
+    const d = new Date(str);
+    if (!isNaN(d.getTime())) return d;
+  }
+
+  // 2. Strict YYYY-MM-DD or YYYY/MM/DD (MUST have $)
+  const ymd = str.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+  if (ymd) {
+    // Use noon (12:00:00) so timezone shifts never change the calendar day
+    const parsed = new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]), 12, 0, 0);
+    if (!isNaN(parsed.getTime())) return parsed;
+  }
+
+  // 3. Strict DD/MM/YYYY or DD-MM-YYYY (MUST have $)
+  const dmy = str.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+  if (dmy) {
+    const parsed = new Date(Number(dmy[3]), Number(dmy[2]) - 1, Number(dmy[1]), 12, 0, 0);
+    if (!isNaN(parsed.getTime())) return parsed;
+  }
+
+  const d = new Date(str);
+  if (!isNaN(d.getTime())) {
+    if (d.getFullYear() > 2020) return d;
+    const currentYear = new Date().getFullYear();
+    const withYear = new Date(`${str} ${currentYear}`);
+    if (!isNaN(withYear.getTime())) return withYear;
+  }
+
+  const currentYear = new Date().getFullYear();
+  const tryWithYear = new Date(`${str} ${currentYear}`);
+  if (!isNaN(tryWithYear.getTime())) return tryWithYear;
+
+  return null;
+};
+
+const getLocalDayStr = (val) => {
+  if (!val) return "";
+  if (typeof val === "string" && /^\d{4}-\d{2}-\d{2}$/.test(val)) return val;
+  const d = parseAnyDate(val);
+  if (!d || isNaN(d.getTime())) return "";
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+};
+
+const HINDI_MONTHS = [
+  "जनवरी", "फ़रवरी", "मार्च", "अप्रैल", "मई", "जून",
+  "जुलाई", "अगस्त", "सितंबर", "अक्टूबर", "नवंबर", "दिसंबर"
+];
+const HINDI_DAYS = ["रवि", "सोम", "मंगल", "बुध", "गुरु", "शुक्र", "शनि"];
 
 export default function DayBookPage() {
   const navigate = useNavigate();
+  const { selectedCompany } = useCompany() || {};
+  const indType = String(
+    typeof selectedCompany?.industryType === "string"
+      ? selectedCompany.industryType
+      : typeof selectedCompany?.businessType === "string"
+      ? selectedCompany.businessType
+      : selectedCompany?.industryType?.name || selectedCompany?.businessType?.name || ""
+  ).toLowerCase();
+  const isRestaurant = indType === "restaurant" || indType === "cafe" || indType === "dhaba";
+
+  const initialNow = new Date();
+  const initialMonthStr = `${initialNow.getFullYear()}-${String(initialNow.getMonth() + 1).padStart(2, "0")}`;
+  const initialTodayStr = getLocalDayStr(initialNow);
+
   const [period, setPeriod] = useState("today");
-  const [startDate, setStartDate] = useState(new Date().toISOString().split("T")[0]);
-  const [endDate, setEndDate] = useState(new Date().toISOString().split("T")[0]);
+  const [startDate, setStartDate] = useState(initialTodayStr);
+  const [endDate, setEndDate] = useState(initialTodayStr);
+  const [selectedMonth, setSelectedMonth] = useState(initialMonthStr);
+  const [selectedDayDate, setSelectedDayDate] = useState(initialTodayStr);
   const [loading, setLoading] = useState(false);
   const [rawdata, setRawData] = useState(null);
   const [summary, setSummary] = useState({
@@ -102,6 +186,7 @@ export default function DayBookPage() {
   // State for Customer 360° Modal
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedCustomerId, setSelectedCustomerId] = useState(null);
+  const [expandedPartyIds, setExpandedPartyIds] = useState(new Set());
 
   useEffect(() => {
     fetchDayBook();
@@ -110,26 +195,144 @@ export default function DayBookPage() {
   const fetchDayBook = async () => {
     setLoading(true);
     try {
-      let url = `/api/daybook?period=${period}&limit=500`;
-      if (period === "custom") {
-        url = `/api/daybook?startDate=${startDate}&endDate=${endDate}&limit=500`;
+      let url = `/api/daybook?period=${period}&limit=10000`;
+      if (startDate && endDate) {
+        url = `/api/daybook?startDate=${startDate}&endDate=${endDate}&limit=10000`;
+      } else if (period === "custom") {
+        url = `/api/daybook?startDate=${startDate}&endDate=${endDate}&limit=10000`;
       }
 
       const [res, invRes] = await Promise.all([
-        api.get(url),
+        api.get(url).catch(() => ({ data: { data: { bills: [], expenses: [] } } })),
         api.get("/api/inventory").catch(() => ({ data: { products: [] } }))
       ]);
 
-      const data = res?.data?.data || res?.data || res;
+      const data = res?.data?.data || res?.data || res || {};
       const products = invRes?.data?.products || invRes?.data || [];
 
-      if (data) {
-        setRawData(data);
-        calculateSummary(data);
-        calculateMenuPerformance(data.bills || [], products);
-        calculateCategoryPerformance(data.bills || [], products);
-        calculateCustomerLoyalty(data.bills || []);
+      // Merge local bills from localStorage & storageManager
+      let localBills = [];
+      try {
+        const stored = readLocalJson(["vb_local_bills", "vb_local_manual_bills", "bills", "local_bills"], []);
+        if (Array.isArray(stored)) localBills = [...stored];
+        const currentCoId = String(localStorage.getItem("companyId") || "").trim();
+        const smBills = storageManager.getBills(currentCoId);
+        if (Array.isArray(smBills) && smBills.length > 0) {
+          localBills = [...localBills, ...smBills];
+        }
+      } catch (e) {}
+
+      const now = new Date();
+      const todayStr = getLocalDayStr(now);
+      const yestDate = new Date(now);
+      yestDate.setDate(now.getDate() - 1);
+      const yestStr = getLocalDayStr(yestDate);
+
+      const checkInRange = (rawDateVal) => {
+        if (period === "all" || (!startDate && !endDate)) return true;
+        if (typeof rawDateVal === "string" && (rawDateVal.toLowerCase() === "today" || rawDateVal === "आज")) {
+          return period === "today" || (startDate <= todayStr && endDate >= todayStr);
+        }
+        const dStr = getLocalDayStr(rawDateVal);
+        if (!dStr) return true;
+        if (period === "today") return dStr === todayStr;
+        if (period === "yesterday") return dStr === yestStr;
+        if (startDate && dStr < startDate) return false;
+        if (endDate && dStr > endDate) return false;
+        return true;
+      };
+
+      const periodLocalBills = localBills.filter(lb => checkInRange(lb.rawDate || lb.date || lb.createdAt)).map(lb => {
+        const isCredit = String(lb.paymentMode || "").toUpperCase() === "UDHAR" || 
+                         String(lb.paymentMethod || "").toLowerCase() === "credit" ||
+                         String(lb.paymentStatus || "").toLowerCase() === "unpaid" ||
+                         Boolean(lb.isCredit);
+        const resolvedMode = isCredit ? "UDHAR" : (lb.paymentMode || lb.paymentMethod || "CASH");
+        const resolvedMethod = isCredit ? "credit" : (lb.paymentMethod || lb.paymentMode || "cash");
+        return {
+          ...lb,
+          _id: lb._id || lb.id,
+          billNumber: lb.billNumber || lb.invoiceNumber || lb.id || (isCredit ? "SALE-UDHAR" : "SALE-CASH"),
+          invoiceNumber: lb.invoiceNumber || lb.billNumber || lb.id || (isCredit ? "SALE-UDHAR" : "SALE-CASH"),
+          customerName: lb.customerName || lb.partyName || (isCredit ? "उधार ग्राहक" : "काउंटर नकद ग्राहक"),
+          amount: Number(lb.amount || lb.finalAmount || lb.total || lb.totalAmount || lb.grandTotal || 0),
+          finalAmount: Number(lb.amount || lb.finalAmount || lb.total || lb.totalAmount || lb.grandTotal || 0),
+          total: Number(lb.amount || lb.finalAmount || lb.total || lb.totalAmount || lb.grandTotal || 0),
+          totalAmount: Number(lb.amount || lb.finalAmount || lb.total || lb.totalAmount || lb.grandTotal || 0),
+          paymentMode: resolvedMode,
+          paymentMethod: resolvedMethod,
+          type: resolvedMode,
+          paymentStatus: isCredit ? "unpaid" : (lb.paymentStatus || "paid"),
+          date: lb.rawDate || lb.date || new Date().toISOString(),
+          rawDate: lb.rawDate || lb.date || new Date().toISOString(),
+          createdAt: lb.rawDate || lb.date || new Date().toISOString(),
+          items: lb.items || [],
+          isOfflineCreated: lb.isOfflineCreated !== false
+        };
+      });
+
+      let serverBills = (Array.isArray(data.bills) ? data.bills : (Array.isArray(data) ? data : []))
+        .filter(b => checkInRange(b.date || b.rawDate || b.createdAt));
+      // Resilient Fallback: If /api/daybook timed out (Render 408) or returned empty, fetch from /api/billing
+      if (serverBills.length === 0 && period !== "custom") {
+        try {
+          const fbRes = await api.get('/api/billing?limit=1000').catch(() => null);
+          const fbBills = fbRes?.data?.bills || fbRes?.data || fbRes?.bills || [];
+          if (Array.isArray(fbBills) && fbBills.length > 0) {
+            serverBills = fbBills.filter(b => checkInRange(b.date || b.rawDate || b.createdAt));
+          }
+        } catch (fbErr) {}
       }
+      const mergedBills = deduplicateBills([...serverBills, ...periodLocalBills]);
+
+      const isPersonalExp = (e) => {
+        if (!e) return false;
+        const t = String(e.expenseType || '').toLowerCase();
+        if (t === 'operating' || t === '') return false;
+        const c = String(e.category || '').toLowerCase();
+        const tit = String(e.title || '').toLowerCase();
+        const mem = String(e.familyMember || e.member || '').trim();
+        return t === 'drawings' || t === 'ghar_kharch' || t === 'personal' || t === 'personal_investment' ||
+               c.includes('घर खर्च') || c.includes('family') || c.includes('personal') ||
+               tit.includes('घर खर्च') || (mem !== '' && mem !== 'Admin' && mem !== 'Shop');
+      };
+
+      // Merge local offline expenses (operating business only, exclude personal drawings)
+      let localExpenses = [];
+      try {
+        const storedExp = localStorage.getItem("vb_local_expenses");
+        if (storedExp) {
+          const parsed = JSON.parse(storedExp);
+          if (Array.isArray(parsed)) {
+            localExpenses = parsed.filter(le => !isPersonalExp(le) && checkInRange(le.date || le.createdAt));
+          }
+        }
+        const currentCoId = String(localStorage.getItem("companyId") || "").trim();
+        const smExpenses = storageManager.getExpenses(currentCoId);
+        if (Array.isArray(smExpenses) && smExpenses.length > 0) {
+          localExpenses = [...localExpenses, ...smExpenses.filter(le => !isPersonalExp(le) && checkInRange(le.date || le.createdAt))];
+        }
+      } catch(e) {}
+      let serverExpenses = (Array.isArray(data.expenses) ? data.expenses : [])
+        .filter(e => !isPersonalExp(e) && checkInRange(e.date || e.createdAt));
+      if (serverExpenses.length === 0 && period !== "custom") {
+        try {
+          const expFb = await api.get('/api/expenses?limit=1000').catch(() => null);
+          const fbExp = expFb?.data?.expenses || expFb?.data || expFb?.expenses || [];
+          if (Array.isArray(fbExp) && fbExp.length > 0) {
+            serverExpenses = fbExp.filter(e => !isPersonalExp(e) && checkInRange(e.date || e.createdAt));
+          }
+        } catch (eErr) {}
+      }
+      const mergedExpenses = deduplicateExpenses([...serverExpenses, ...localExpenses]);
+
+      const combinedData = { ...data, bills: mergedBills, expenses: mergedExpenses };
+
+      setRawData(combinedData);
+      calculateSummary(combinedData);
+      calculateMenuPerformance(mergedBills, products);
+      calculateCategoryPerformance(mergedBills, products);
+      calculateCustomerLoyalty(mergedBills);
     } catch (err) {
       console.error("Failed to fetch Daybook", err);
     } finally {
@@ -141,10 +344,10 @@ export default function DayBookPage() {
     const prodCatMap = {};
     (products || []).forEach(p => {
       const name = (p.name || p.productName || "").trim();
-      if (name) prodCatMap[name] = p.category || "Main Course";
+      if (name) prodCatMap[name] = p.category || (isRestaurant ? "Main Course" : "General");
     });
 
-    const catStats = {
+    const catStats = isRestaurant ? {
       "Main Course": { name: "मुख्य भोजन (Main Course)", revenue: 0, qty: 0, estMargin: 48, icon: "🍛", badge: "👑 रेवेन्यू पावरहाउस" },
       "Starters & Snacks": { name: "स्टार्टर्स व स्नैक्स (Starters)", revenue: 0, qty: 0, estMargin: 60, icon: "🍢", badge: "⚡ हाई-स्पीड ऑर्डर" },
       "Rice & Dum Biryani": { name: "बिरयानी व चावल (Rice & Biryani)", revenue: 0, qty: 0, estMargin: 52, icon: "🍚", badge: "🔥 प्रीमियम डिमांड" },
@@ -152,7 +355,7 @@ export default function DayBookPage() {
       "Beverages & Shakes": { name: "मॉकटेल, शेक्स व पेय (Beverages)", revenue: 0, qty: 0, estMargin: 74, icon: "🍹", badge: "💎 सर्वाधिक मुनाफा (74%)" },
       "Tandoori Breads": { name: "तंदूरी रोटी व नान (Breads)", revenue: 0, qty: 0, estMargin: 65, icon: "🫓", badge: "🥖 हाईएस्ट वॉल्यूम" },
       "Desserts & Sweets": { name: "मीठा व आइसक्रीम (Desserts)", revenue: 0, qty: 0, estMargin: 68, icon: "🍨", badge: "✨ स्वीट डिलाइट" }
-    };
+    } : {};
 
     let totalFoodRev = 0;
 
@@ -160,18 +363,19 @@ export default function DayBookPage() {
       (b.items || []).forEach(it => {
         if (!it.name) return;
         const itName = it.name.trim();
-        let cat = prodCatMap[itName] || it.category || "Main Course";
+        let cat = prodCatMap[itName] || it.category || "General";
         
         if (cat.toLowerCase().includes("raw") || cat.includes("कच्चा माल") || itName.includes("सिलेंडर") || itName.includes("LPG")) return;
         
         if (!catStats[cat]) {
-          if (itName.includes("Naan") || itName.includes("Roti") || itName.includes("Paratha")) cat = "Tandoori Breads";
-          else if (itName.includes("Shake") || itName.includes("Coffee") || itName.includes("Mojito") || itName.includes("Lassi") || itName.includes("Tea")) cat = "Beverages & Shakes";
-          else if (itName.includes("Biryani") || itName.includes("Pulao") || itName.includes("Rice")) cat = "Rice & Dum Biryani";
-          else if (itName.includes("Tikka") || itName.includes("Roll") || itName.includes("Kebab") || itName.includes("Paneer 65")) cat = "Starters & Snacks";
-          else if (itName.includes("Pizza") || itName.includes("Burger") || itName.includes("Sandwich") || itName.includes("Fries") || itName.includes("Noodles")) cat = "Pizza & Fast Food";
-          else if (itName.includes("Ice") || itName.includes("Gulab") || itName.includes("Dessert") || itName.includes("Halwa") || itName.includes("Brownie")) cat = "Desserts & Sweets";
-          else cat = "Main Course";
+          catStats[cat] = {
+            name: cat,
+            revenue: 0,
+            qty: 0,
+            estMargin: 35,
+            icon: "📦",
+            badge: "बिक्री कैटेगरी"
+          };
         }
 
         const amt = Number(it.total) || ((Number(it.rate || it.price) || 0) * (Number(it.quantity) || 1));
@@ -422,57 +626,160 @@ export default function DayBookPage() {
     });
   };
 
+  useEffect(() => {
+    if (selectedDayDate) {
+      setTimeout(() => {
+        const el = document.getElementById(`day-pill-desktop-${selectedDayDate}`);
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+        }
+      }, 100);
+    }
+  }, [selectedDayDate, selectedMonth]);
+
   const handlePeriodChange = (newPeriod) => {
     setPeriod(newPeriod);
     const now = new Date();
     if (newPeriod === "today") {
-      const todayStr = now.toISOString().split("T")[0];
+      const todayStr = getLocalDayStr(now);
+      const currYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+      setSelectedMonth(currYm);
+      setSelectedDayDate(todayStr);
       setStartDate(todayStr);
       setEndDate(todayStr);
     } else if (newPeriod === "yesterday") {
       const yesterday = new Date(now);
       yesterday.setDate(now.getDate() - 1);
-      const yStr = yesterday.toISOString().split("T")[0];
+      const yStr = getLocalDayStr(yesterday);
+      const yYm = `${yesterday.getFullYear()}-${String(yesterday.getMonth() + 1).padStart(2, "0")}`;
+      setSelectedMonth(yYm);
+      setSelectedDayDate(yStr);
       setStartDate(yStr);
       setEndDate(yStr);
     } else if (newPeriod === "week") {
+      setSelectedDayDate("");
       const startOfWeek = new Date(now);
       const day = now.getDay();
       const diff = now.getDate() - day + (day === 0 ? -6 : 1);
       startOfWeek.setDate(diff);
-      setStartDate(startOfWeek.toISOString().split("T")[0]);
-      setEndDate(now.toISOString().split("T")[0]);
+      // Clamp: week start should not go before 1st of current month
+      const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+      if (startOfWeek < monthStart) {
+        startOfWeek.setTime(monthStart.getTime());
+      }
+      setStartDate(getLocalDayStr(startOfWeek));
+      setEndDate(getLocalDayStr(now));
     } else if (newPeriod === "month") {
-      const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-      setStartDate(startOfMonth.toISOString().split("T")[0]);
-      setEndDate(now.toISOString().split("T")[0]);
+      const currYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+      setSelectedMonth(currYm);
+      handleSelectWholeMonth(currYm);
     } else if (newPeriod === "quarter") {
+      setSelectedDayDate("");
       const currentQuarter = Math.floor(now.getMonth() / 3);
       const startOfQuarter = new Date(now.getFullYear(), currentQuarter * 3, 1);
-      setStartDate(startOfQuarter.toISOString().split("T")[0]);
-      setEndDate(now.toISOString().split("T")[0]);
+      setStartDate(getLocalDayStr(startOfQuarter));
+      setEndDate(getLocalDayStr(now));
     } else if (newPeriod === "year") {
+      setSelectedDayDate("");
       const startOfYear = new Date(now.getFullYear(), 0, 1);
-      setStartDate(startOfYear.toISOString().split("T")[0]);
-      setEndDate(now.toISOString().split("T")[0]);
+      setStartDate(getLocalDayStr(startOfYear));
+      setEndDate(getLocalDayStr(now));
+    } else if (newPeriod === "all") {
+      setSelectedDayDate("");
+      setStartDate("");
+      setEndDate("");
     }
   };
+
+  const handleSelectDay = (dayDateStr) => {
+    setSelectedDayDate(dayDateStr);
+    setPeriod("custom");
+    setStartDate(dayDateStr);
+    setEndDate(dayDateStr);
+  };
+
+  const handleSelectWholeMonth = (mStr = selectedMonth) => {
+    setSelectedDayDate("");
+    const [y, m] = mStr.split("-").map(Number);
+    const daysInM = new Date(y, m, 0).getDate();
+    setPeriod("month");
+    setStartDate(`${mStr}-01`);
+    setEndDate(`${mStr}-${String(daysInM).padStart(2, "0")}`);
+  };
+
+  const handleMonthChange = (newMonthStr) => {
+    setSelectedMonth(newMonthStr);
+    handleSelectWholeMonth(newMonthStr);
+  };
+
+  const handlePrevMonth = () => {
+    const [y, m] = selectedMonth.split("-").map(Number);
+    const prevDate = new Date(y, m - 2, 1);
+    const prevYm = `${prevDate.getFullYear()}-${String(prevDate.getMonth() + 1).padStart(2, "0")}`;
+    handleMonthChange(prevYm);
+  };
+
+  const handleNextMonth = () => {
+    const [y, m] = selectedMonth.split("-").map(Number);
+    const nextDate = new Date(y, m, 1);
+    const nextYm = `${nextDate.getFullYear()}-${String(nextDate.getMonth() + 1).padStart(2, "0")}`;
+    handleMonthChange(nextYm);
+  };
+
+  const daysInSelectedMonth = (() => {
+    const [y, m] = (selectedMonth || initialMonthStr).split("-").map(Number);
+    if (!y || !m) return [];
+    const daysCount = new Date(y, m, 0).getDate();
+    const todayStr = getLocalDayStr(new Date());
+    const list = [];
+    for (let d = 1; d <= daysCount; d++) {
+      const dStr = String(d).padStart(2, "0");
+      const fullDateStr = `${selectedMonth}-${dStr}`;
+      const dt = new Date(y, m - 1, d);
+      list.push({
+        dayNum: d,
+        dateStr: fullDateStr,
+        dayName: HINDI_DAYS[dt.getDay()],
+        isToday: fullDateStr === todayStr,
+        isSunday: dt.getDay() === 0
+      });
+    }
+    return list;
+  })();
+
+  const availableMonths = (() => {
+    const list = [];
+    const curr = new Date();
+    for (let i = -11; i <= 2; i++) {
+      const d = new Date(curr.getFullYear(), curr.getMonth() + i, 1);
+      const ym = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+      list.push({
+        value: ym,
+        label: `${HINDI_MONTHS[d.getMonth()]} ${d.getFullYear()}`
+      });
+    }
+    return list.reverse();
+  })();
 
   const calculateSummary = (data) => {
     let tIn = 0,
       tOut = 0;
 
+    const isCreditBillRecord = (b) => {
+      if (!b) return false;
+      const pm = String(b.paymentMode || b.paymentMethod || b.type || "").toLowerCase();
+      const ps = String(b.paymentStatus || b.status || "").toLowerCase();
+      return pm === "credit" || pm === "udhar" || ps === "unpaid" || ps === "partial" || ps === "issued" || Boolean(b.isCredit);
+    };
+
     const totalBillSales = (data.bills || [])
       .reduce((sum, b) => sum + (Number(b.amount || b.finalAmount || b.total || b.totalAmount || b.grandTotal) || 0), 0);
 
-    const cashSales = (data.bills || [])
-      .filter((b) => {
-        const pm = String(b.paymentMethod || b.paymentMode || b.type || "").toLowerCase();
-        return pm !== "credit" && pm !== "udhar";
-      })
+    const creditSales = (data.bills || [])
+      .filter(isCreditBillRecord)
       .reduce((sum, b) => sum + (Number(b.amount || b.finalAmount || b.total || b.totalAmount || b.grandTotal) || 0), 0);
 
-    const creditSales = Math.max(0, totalBillSales - cashSales);
+    const cashSales = Math.max(0, totalBillSales - creditSales);
     const partyIn = (data.partyTransactions || []).reduce((sum, t) => sum + (t.credit || 0), 0);
     tIn = cashSales + partyIn;
 
@@ -544,23 +851,23 @@ export default function DayBookPage() {
   };
 
   return (
-    <div className="p-6 max-w-6xl mx-auto bg-gray-50 min-h-screen space-y-6">
+    <div className="p-3 sm:p-6 max-w-6xl mx-auto bg-gray-50 min-h-screen space-y-4 sm:space-y-6">
       {/* Header & Preset Filter Bar */}
-      <div className="bg-white p-5 rounded-2xl shadow-sm border border-gray-200 space-y-4">
+      <div className="bg-white p-4 sm:p-5 rounded-2xl shadow-sm border border-gray-200 space-y-4">
         <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
           <div className="flex items-center gap-3">
             <button
               onClick={() => navigate('/m')}
-              className="p-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-xl transition flex items-center gap-1 text-xs font-bold shadow-xs cursor-pointer"
+              className="p-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-xl transition flex items-center gap-1 text-xs font-bold shadow-xs cursor-pointer shrink-0"
               title="वापस मोबाइल ऐप पर जाएं"
             >
               <ArrowLeft size={16} />
               <span>वापस</span>
             </button>
             <div>
-              <h1 className="text-2xl font-black text-gray-900 flex items-center gap-2">
-                <Calendar className="text-blue-600" size={24} />
-                Day Book & Daily Shuddh Munafa Register
+              <h1 className="text-lg sm:text-2xl font-black text-gray-900 flex items-center gap-2">
+                <Calendar className="text-blue-600 shrink-0" size={22} />
+                <span>Day Book & Daily Shuddh Munafa Register</span>
               </h1>
               <p className="text-gray-500 text-xs mt-0.5">
                 दैनिक शुद्ध मुनाफा • पाई-पाई का हिसाब (आवक vs जावक vs शुद्ध बचत)
@@ -568,7 +875,7 @@ export default function DayBookPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             <button
               onClick={shareDailyFlashWhatsApp}
               className="flex items-center gap-1.5 px-3.5 py-2 bg-green-600 hover:bg-green-700 text-white text-xs font-bold rounded-xl transition shadow-sm"
@@ -600,6 +907,7 @@ export default function DayBookPage() {
             { id: "month", label: "🗓️ This Month" },
             { id: "quarter", label: "📊 This Quarter" },
             { id: "year", label: "📈 This Year" },
+            { id: "all", label: "🔄 All (सभी)" },
             { id: "custom", label: "⚙️ Custom Range" },
           ].map((p) => (
             <button
@@ -614,6 +922,106 @@ export default function DayBookPage() {
               {p.label}
             </button>
           ))}
+        </div>
+
+        {/* 📅 Interactive Month Picker & Horizontal Day Scroller Strip */}
+        <div className="bg-slate-900 text-white rounded-2xl p-3 shadow-sm border border-slate-800 space-y-2.5">
+          {/* Month Navigation Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-2">
+            <div className="flex items-center gap-2">
+              <Calendar size={16} className="text-indigo-400" />
+              <span className="text-xs font-bold text-slate-300">माह चुनें (Select Month):</span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={handlePrevMonth}
+                  className="p-1 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-200 transition text-xs font-black cursor-pointer"
+                  title="पिछला महीना"
+                >
+                  ◀
+                </button>
+                <select
+                  value={selectedMonth}
+                  onChange={(e) => handleMonthChange(e.target.value)}
+                  className="bg-slate-800 hover:bg-slate-700 text-white text-xs font-black px-3 py-1 rounded-lg border border-slate-700 outline-none cursor-pointer text-center"
+                >
+                  {availableMonths.map((m) => (
+                    <option key={m.value} value={m.value} className="bg-slate-900 text-white">
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  onClick={handleNextMonth}
+                  className="p-1 px-2 rounded-lg bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-200 transition text-xs font-black cursor-pointer"
+                  title="अगला महीना"
+                >
+                  ▶
+                </button>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-slate-400 font-medium">सक्रिय अवधि:</span>
+              <span className="bg-indigo-950 border border-indigo-700/80 px-2.5 py-0.5 rounded-lg text-emerald-400 font-mono text-xs font-black">
+                {selectedDayDate
+                  ? `${selectedDayDate.split("-")[2]} ${HINDI_MONTHS[(Number(selectedMonth.split("-")[1]) - 1) % 12]} ${selectedMonth.split("-")[0]}`
+                  : `पूरा महीना (${selectedMonth})`}
+              </span>
+            </div>
+          </div>
+
+          {/* Horizontal Scrollable Day Strip */}
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+            {/* Whole Month Pill Button */}
+            <button
+              type="button"
+              onClick={() => handleSelectWholeMonth()}
+              className={`px-3.5 py-1.5 rounded-xl text-xs font-black shrink-0 transition cursor-pointer flex flex-col items-center justify-center border ${
+                !selectedDayDate && (period === "month" || (startDate && endDate && startDate !== endDate))
+                  ? "bg-gradient-to-r from-indigo-500 to-blue-600 text-white border-indigo-400 shadow-md ring-2 ring-indigo-400/40"
+                  : "bg-slate-800 hover:bg-slate-700 text-slate-300 border-slate-700"
+              }`}
+            >
+              <span className="text-[10px] uppercase tracking-tighter opacity-80 leading-none">🗓️ पूरा</span>
+              <span className="text-xs leading-tight font-black mt-0.5">माह</span>
+            </button>
+
+            {/* Date Buttons for each day */}
+            {daysInSelectedMonth.map((item) => {
+              const isSelected = selectedDayDate === item.dateStr;
+              return (
+                <button
+                  key={item.dateStr}
+                  id={`day-pill-desktop-${item.dateStr}`}
+                  type="button"
+                  onClick={() => handleSelectDay(item.dateStr)}
+                  className={`min-w-[48px] px-2 py-1.5 rounded-xl text-center shrink-0 transition cursor-pointer flex flex-col items-center border active:scale-95 ${
+                    isSelected
+                      ? "bg-gradient-to-b from-indigo-500 to-indigo-700 text-white border-indigo-300 shadow-md ring-2 ring-indigo-400 scale-105 font-black"
+                      : item.isToday
+                      ? "bg-emerald-950/70 text-emerald-300 border-emerald-600 hover:bg-emerald-900/60"
+                      : item.isSunday
+                      ? "bg-slate-800/90 text-rose-300 border-slate-700 hover:bg-slate-700"
+                      : "bg-slate-800/80 text-slate-300 border-slate-700 hover:bg-slate-700"
+                  }`}
+                >
+                  <span className="text-[9px] uppercase tracking-tighter opacity-80 leading-none">
+                    {item.dayName}
+                  </span>
+                  <span className="text-sm font-black leading-tight mt-0.5">
+                    {item.dayNum}
+                  </span>
+                  {item.isToday && (
+                    <span className="text-[8px] bg-emerald-500 text-slate-950 font-black px-1 rounded-full leading-none mt-0.5">
+                      आज
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {/* Custom Date Pickers */}
@@ -732,7 +1140,7 @@ export default function DayBookPage() {
                 </div>
                 <div className="flex justify-between items-center p-2.5 bg-emerald-50/50 rounded-xl border border-emerald-100">
                   <span className="font-bold text-gray-800">
-                    🍽️ Restaurant / Counter Cash & Online Sales
+                    {isRestaurant ? "🍽️ Restaurant / Counter Cash & Online Sales" : "🏪 दुकान / काउंटर नकद व ऑनलाइन बिक्री"}
                   </span>
                   <span className="font-black text-emerald-700">
                     ₹{summary.cashSales.toLocaleString("en-IN")}
@@ -740,7 +1148,7 @@ export default function DayBookPage() {
                 </div>
                 <div className="flex justify-between items-center p-2.5 bg-emerald-50/50 rounded-xl border border-emerald-100">
                   <span className="font-bold text-gray-800">
-                    🤝 Customer Collections / Party Token Jama
+                    {isRestaurant ? "🤝 Customer Collections / Party Token Jama" : "🤝 ग्राहक उधारी वसूली / पार्टी जमा (Khata)"}
                   </span>
                   <span className="font-black text-emerald-700">
                     ₹{summary.partyIn.toLocaleString("en-IN")}
@@ -760,7 +1168,7 @@ export default function DayBookPage() {
               <div className="space-y-3 text-xs">
                 <div className="flex justify-between items-center p-2.5 bg-rose-50/50 rounded-xl border border-rose-100">
                   <span className="font-bold text-gray-800">
-                    🥬 Kitchen Grocery & Raw Materials Inward
+                    {isRestaurant ? "🥬 Kitchen Grocery & Raw Materials Inward" : "📦 माल / स्टॉक खरीद (Purchases)"}
                   </span>
                   <span className="font-black text-rose-700">
                     ₹{summary.cashPurchases.toLocaleString("en-IN")}
@@ -768,7 +1176,7 @@ export default function DayBookPage() {
                 </div>
                 <div className="flex justify-between items-center p-2.5 bg-rose-50/50 rounded-xl border border-rose-100">
                   <span className="font-bold text-gray-800">
-                    👨‍🍳 Staff Daily Wages & Salary Disbursals
+                    👨‍💼 स्टाफ वेतन व दिहाड़ी (Staff Wages & Salary)
                   </span>
                   <span className="font-black text-rose-700">
                     ₹{summary.salaries.toLocaleString("en-IN")}
@@ -776,7 +1184,7 @@ export default function DayBookPage() {
                 </div>
                 <div className="flex justify-between items-center p-2.5 bg-rose-50/50 rounded-xl border border-rose-100">
                   <span className="font-bold text-gray-800">
-                    🔥 Operating Expenses (Gas, Power, Maintenance)
+                    ⚡ दुकान व दैनिक खर्च (Power, Rent, Maintenance)
                   </span>
                   <span className="font-black text-rose-700">
                     ₹{summary.expenses.toLocaleString("en-IN")}
@@ -784,7 +1192,7 @@ export default function DayBookPage() {
                 </div>
                 <div className="flex justify-between items-center p-2.5 bg-rose-50/50 rounded-xl border border-rose-100">
                   <span className="font-bold text-gray-800">
-                    🤝 Supplier & Outsource Vendor Payouts
+                    🤝 सप्लायर व पार्टी भुगतान (Vendor Payouts)
                   </span>
                   <span className="font-black text-rose-700">
                     ₹{summary.partyOut.toLocaleString("en-IN")}
@@ -794,9 +1202,11 @@ export default function DayBookPage() {
             </div>
           </div>
 
-          {/* 🍽️ Dish & Menu Performance Section (मेनू व्यंजन व बिक्री विश्लेषण) */}
-          <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-200 space-y-6">
-            <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-3 border-b pb-4">
+          {/* 🍽️ Dish & Menu Performance Section (मेनू व्यंजन व बिक्री विश्लेषण) - ONLY FOR RESTAURANT */}
+          {isRestaurant && (
+            <>
+              <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-200 space-y-6">
+                <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-3 border-b pb-4">
               <div>
                 <h2 className="text-lg font-black text-gray-900 flex items-center gap-2">
                   <ChefHat className="text-orange-600" size={24} />
@@ -1335,20 +1745,20 @@ export default function DayBookPage() {
               <div>
                 <span className="text-[10px] uppercase font-bold text-emerald-300 block">💎 सर्वाधिक मुनाफा (Highest Margin Driver)</span>
                 <p className="text-base font-black text-emerald-400 mt-0.5">
-                  🍹 मॉकटेल, शेक्स व बेवरेजेस (74% Margin)
+                  {categoryPerformance[1]?.name ? `${categoryPerformance[1].name} (${categoryPerformance[1].revSharePercent || 0}% Share)` : "डाटा उपलब्ध नहीं"}
                 </p>
                 <p className="text-[11px] text-slate-300">
-                  कम लागत, अत्यधिक मुनाफा — प्रत्येक टेबल पर वेटर को ड्रिंक्स अपसेल करने का निर्देश दें।
+                  कम लागत, अत्यधिक मुनाफा — प्रत्येक ऑर्डर/बिल के साथ अपसेल करने का निर्देश दें।
                 </p>
               </div>
 
               <div>
                 <span className="text-[10px] uppercase font-bold text-cyan-300 block">🫓 हाईएस्ट वॉल्यूम ड्राइवर (Attachment Item)</span>
                 <p className="text-base font-black text-cyan-300 mt-0.5">
-                  तंदूरी रोटी व नान (526 यूनिट्स)
+                  {categoryPerformance[2]?.name ? `${categoryPerformance[2].name} (${categoryPerformance[2].qty || 0} यूनिट्स)` : "डाटा उपलब्ध नहीं"}
                 </p>
                 <p className="text-[11px] text-slate-300">
-                  तंदूर की भट्टी चालू रखने पर लगभग हर मेन कोर्स ऑर्डर के साथ रोटी/नान अनिवार्य रूप से बिकती है।
+                  नियमित ऑर्डर्स के साथ अनिवार्य रूप से बिकने वाली सर्वाधिक वॉल्यूम कैटेगरी।
                 </p>
               </div>
             </div>
@@ -1392,8 +1802,7 @@ export default function DayBookPage() {
                   <h4 className="font-black text-amber-950">मॉकटेल व बेवरेज अपसेल गैप (Attach Rate)</h4>
                 </div>
                 <p className="text-slate-700 leading-relaxed">
-                  डाइन-इन में केवल <strong>18% डाइनर्स</strong> ने मॉकटेल या शेक्स ऑर्डर किए। 
-                  वेटर्स को ऑर्डर लेते समय <em>"सर, फ्रेश वर्जिन मोजितो या कोल्ड कॉफी लाऊं?"</em> पूछने की ट्रेनिंग दें, इससे रेस्टोरेंट का औसत बिल साइज ₹150–₹200 बढ़ जाएगा!
+                  डाइन-इन और टेकअवे ऑर्डर्स के साथ बेवरेज या डेसर्ट का अटैच रेट बढ़ाने के लिए वेटर/स्टाफ को पसंदीदा ड्रिंक्स या कॉम्बो पूछने की ट्रेनिंग दें, जिससे औसत बिल साइज आसानी से बढ़ सके!
                 </p>
               </div>
 
@@ -1410,6 +1819,8 @@ export default function DayBookPage() {
               </div>
             </div>
           </div>
+            </>
+          )}
 
           {/* Today's Sales Bills */}
           <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-200">
@@ -1432,11 +1843,21 @@ export default function DayBookPage() {
                       >
                         {bill.partyId?.name || bill.customerName || "Walk-in Guest"}
                       </button>
-                      {bill.paymentMethod && (
-                        <span className="ml-2 text-[10px] font-bold px-2 py-0.5 rounded bg-gray-100 text-gray-700 border uppercase">
-                          {bill.paymentMethod}
-                        </span>
-                      )}
+                      {(() => {
+                        const pm = String(bill.paymentMode || bill.paymentMethod || bill.type || "").toLowerCase();
+                        const ps = String(bill.paymentStatus || bill.status || "").toLowerCase();
+                        const isCredit = pm === "credit" || pm === "udhar" || ps === "unpaid" || ps === "partial" || ps === "issued" || Boolean(bill.isCredit);
+                        const isUpi = pm.includes("upi") || pm.includes("online");
+                        return (
+                          <span className={`ml-2 text-[10px] font-bold px-2 py-0.5 rounded border uppercase ${
+                            isCredit ? "bg-amber-100 text-amber-800 border-amber-300" :
+                            isUpi ? "bg-blue-100 text-blue-700 border-blue-200" :
+                            "bg-emerald-100 text-emerald-800 border-emerald-200"
+                          }`}>
+                            {isCredit ? "उधार (Credit)" : isUpi ? "UPI ऑनलाइन" : "नकद (Cash)"}
+                          </span>
+                        );
+                      })()}
                     </div>
                     <span className="font-black text-gray-900 text-sm">
                       ₹{(bill.finalAmount || bill.total || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}
@@ -1473,20 +1894,113 @@ export default function DayBookPage() {
                   <span className="font-black text-rose-600">- ₹{s.amount}</span>
                 </div>
               ))}
-              {Array.isArray(rawdata?.partyTransactions) && rawdata.partyTransactions.map((t) => (
-                <div key={t._id || t.id || Math.random()} className="py-2.5 flex justify-between items-center hover:bg-slate-50 px-2 rounded">
-                  <span className="font-bold text-gray-800">
-                    {t.details || "Party Transaction"} ({t.partyId?.name || "Party"})
-                  </span>
-                  <span
-                    className={`font-black ${
-                      t.credit > 0 ? "text-emerald-600" : "text-rose-600"
-                    }`}
-                  >
-                    {t.credit > 0 ? `+ ₹${t.credit}` : `- ₹${t.debit}`}
-                  </span>
-                </div>
-              ))}
+              {/* Grouped Party Transactions with Click-to-Expand */}
+              {(() => {
+                const txs = Array.isArray(rawdata?.partyTransactions) ? rawdata.partyTransactions : [];
+                if (txs.length === 0) return null;
+
+                // Group strictly by normalized Party Name (not by ID/details)
+                const partyMap = new Map();
+                for (const t of txs) {
+                  const rawName = t.partyId?.name || t.partyName || 
+                    (typeof t.partyId === "string" && !/^[0-9a-fA-F]{24}$/.test(t.partyId) ? t.partyId : "") || 
+                    "अज्ञात पार्टी खाता";
+                  const pName = rawName.trim();
+                  const groupKey = pName.toLowerCase(); // Case-insensitive grouping
+
+                  if (!partyMap.has(groupKey)) {
+                    partyMap.set(groupKey, {
+                      id: groupKey,
+                      name: pName,
+                      totalCredit: 0,
+                      totalDebit: 0,
+                      items: []
+                    });
+                  }
+                  const group = partyMap.get(groupKey);
+                  group.totalCredit += Number(t.credit || 0);
+                  group.totalDebit += Number(t.debit || 0);
+                  group.items.push(t);
+                }
+
+                return Array.from(partyMap.values()).map((p) => {
+                  const isExpanded = expandedPartyIds.has(p.id);
+                  const netAmt = p.totalCredit - p.totalDebit;
+                  const isCredit = netAmt >= 0;
+
+                  return (
+                    <div key={p.id} className="border border-slate-100 rounded-xl my-1.5 overflow-hidden transition-all bg-white shadow-sm">
+                      <div
+                        onClick={() => {
+                          setExpandedPartyIds(prev => {
+                            const next = new Set(prev);
+                            if (next.has(p.id)) next.delete(p.id);
+                            else next.add(p.id);
+                            return next;
+                          });
+                        }}
+                        className="p-3 flex justify-between items-center hover:bg-slate-50 cursor-pointer select-none"
+                      >
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs text-slate-400 font-mono transition-transform duration-200">
+                            {isExpanded ? "▼" : "▶"}
+                          </span>
+                          <div>
+                            <span className="font-bold text-gray-900 block text-sm">
+                              {p.name}
+                            </span>
+                            <span className="text-[11px] text-gray-500">
+                              {p.items.length} लेन-देन (क्लिक करके विवरण {isExpanded ? 'छुपाएं' : 'देखें'})
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="text-right">
+                          <span
+                            className={`font-black text-sm block ${
+                              p.totalCredit > 0 && p.totalDebit === 0
+                                ? "text-emerald-600"
+                                : p.totalDebit > 0 && p.totalCredit === 0
+                                ? "text-rose-600"
+                                : isCredit
+                                ? "text-emerald-600"
+                                : "text-rose-600"
+                            }`}
+                          >
+                            {p.totalCredit > 0 && p.totalDebit === 0
+                              ? `+ ₹${p.totalCredit.toLocaleString('en-IN')}`
+                              : p.totalDebit > 0 && p.totalCredit === 0
+                              ? `- ₹${p.totalDebit.toLocaleString('en-IN')}`
+                              : isCredit
+                              ? `+ ₹${netAmt.toLocaleString('en-IN')} (नेट जमा)`
+                              : `- ₹${Math.abs(netAmt).toLocaleString('en-IN')} (नेट दिया)`}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* Expandable Individual Transaction Details */}
+                      {isExpanded && (
+                        <div className="bg-slate-50/80 border-t border-slate-100 p-2.5 space-y-1.5 animate-in fade-in duration-150">
+                          {p.items.map((it, idx) => {
+                            const dtStr = it.date ? new Date(it.date).toLocaleDateString('en-IN', { day: '2-digit', month: 'short' }) : '';
+                            return (
+                              <div key={it._id || it.id || idx} className="flex justify-between items-center py-1.5 px-3 bg-white rounded-lg border border-slate-100 text-xs">
+                                <div>
+                                  <span className="text-gray-700 font-medium">{it.details || "Party Payment"}</span>
+                                  {dtStr && <span className="text-[10px] text-gray-400 ml-2">📅 {dtStr}</span>}
+                                </div>
+                                <span className={`font-bold ${it.credit > 0 ? "text-emerald-600" : "text-rose-600"}`}>
+                                  {it.credit > 0 ? `+ ₹${Number(it.credit).toLocaleString('en-IN')}` : `- ₹${Number(it.debit).toLocaleString('en-IN')}`}
+                                </span>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                });
+              })()}
               {!rawdata?.expenses?.length &&
                 !rawdata?.salaries?.length &&
                 !rawdata?.partyTransactions?.length && (
