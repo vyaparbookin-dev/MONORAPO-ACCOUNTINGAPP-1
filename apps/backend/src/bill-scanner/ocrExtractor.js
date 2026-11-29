@@ -545,72 +545,208 @@ export function parseLineItems(rawText) {
 }
 
 /**
- * 4. PARSE STATEMENT / PASSBOOK ROWS
- * Detects rows like:
- * "12/04/2024 By Cash Payment 5000.00 0.00 12500.00"
- * "15/04/2024 To Purchase Bill #634 0.00 4150.00 16650.00"
- * "16 Oct 26 Cheque Deposit 2000.00"
+ * 4. PARSE STATEMENT / PASSBOOK / LEDGER REPORT
+ * Handles:
+ * - Indian B2B Ledger Reports (Tally, BizAnalyst, Marg, Busy): "Date Vch Type Vch No. Debit Credit Balance"
+ * - Bank Passbooks (HDFC, SBI, PNB, ICICI): "Date Particulars Chq No Debit Credit Balance"
+ * - Khata-bahi transaction rows
  */
-export function parseStatementRows(rawText) {
-  if (!rawText || typeof rawText !== "string") return [];
-  const lines = rawText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-  const rows = [];
-  const dateRegex = /\b(?:([0-3]?\d[\/\-\.][0-1]?\d[\/\-\.](?:20)?\d{2,4})|([0-3]?\d[\s\-\/\.](?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s\-\/\.](?:20\d{2}|\d{2})))\b/i;
+export function parseStatementReport(rawText) {
+  if (!rawText || typeof rawText !== "string") {
+    return {
+      partyName: "",
+      companyName: "",
+      accountHolderName: "",
+      openingBalance: 0,
+      openingBalanceType: "Dr",
+      closingBalance: 0,
+      closingBalanceType: "Dr",
+      totalDebit: 0,
+      totalCredit: 0,
+      bankDetails: { bankName: "", accountNo: "", ifsc: "" },
+      transactions: []
+    };
+  }
 
-  for (const line of lines) {
-    const cleaned = line.replace(/[|│]/g, " ").trim();
-    const dMatch = cleaned.match(dateRegex);
+  const lines = rawText.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+
+  const result = {
+    partyName: "",
+    companyName: "",
+    accountHolderName: "",
+    openingBalance: 0,
+    openingBalanceType: "Dr",
+    closingBalance: 0,
+    closingBalanceType: "Dr",
+    totalDebit: 0,
+    totalCredit: 0,
+    bankDetails: { bankName: "", accountNo: "", ifsc: "" },
+    transactions: []
+  };
+
+  // 1. Detect Company / Party Name in Statement Header
+  const ledgerReportIdx = lines.findIndex(l => /ledger\s*report|account\s*statement|party\s*statement|statement\s*of\s*account/i.test(l));
+  const headerLines = ledgerReportIdx > 0 ? lines.slice(0, ledgerReportIdx) : lines.slice(0, 10);
+
+  const cleanHeader = headerLines.filter(l => 
+    !/^(prop\.|1st|2nd|3rd|floor|near|opp|road|street|m\.g\.|nagar|ward|dist|pin|phone|mob|tel|chowk|market)/i.test(l) &&
+    !/(market|road|street|chowk|dist\s*-)/i.test(l) &&
+    l.length >= 3 && l.length <= 60 && !/^\d+$/.test(l) &&
+    !/^(raipur|bilaspur|delhi|mumbai|nagpur|sarangarh|raigarh)$/i.test(l)
+  );
+
+  if (cleanHeader.length >= 1) result.companyName = cleanHeader[0].trim();
+  if (cleanHeader.length >= 2) {
+    result.accountHolderName = cleanHeader[1].trim();
+    result.partyName = cleanHeader[1].trim();
+  } else {
+    result.partyName = cleanHeader[0]?.trim() || "";
+  }
+
+  // 2. Bank Details in Statement
+  const bankMatch = rawText.match(/Bank\s*Name\s*:\s*([^\r\n]+)/i);
+  if (bankMatch) result.bankDetails.bankName = bankMatch[1].trim();
+
+  const acMatch = rawText.match(/A\/c\s*No\.?\s*:\s*([0-9]{9,18})/i);
+  if (acMatch) result.bankDetails.accountNo = acMatch[1].trim();
+
+  const ifscMatch = rawText.match(/IFS\s*Code\s*:\s*(?:&\s*)?([A-Z]{4}0[A-Z0-9]{6})/i) ||
+                    rawText.match(/\b([A-Z]{4}0[A-Z0-9]{6})\b/);
+  if (ifscMatch) result.bankDetails.ifsc = ifscMatch[1].trim();
+
+  // 3. Opening & Closing Balance
+  const opMatch = rawText.match(/Opening\s*Balance\s*([0-9,]+(?:\.[0-9]{1,2})?)\s*(Dr|Cr)?/i);
+  if (opMatch) {
+    result.openingBalance = parseFloat(opMatch[1].replace(/,/g, ""));
+    if (opMatch[2]) result.openingBalanceType = opMatch[2].toUpperCase();
+  }
+
+  const clMatch = rawText.match(/Closing\s*Balance\s*([0-9,]+(?:\.[0-9]{1,2})?)\s*(Dr|Cr)?/i);
+  if (clMatch) {
+    result.closingBalance = parseFloat(clMatch[1].replace(/,/g, ""));
+    if (clMatch[2]) result.closingBalanceType = clMatch[2].toUpperCase();
+  }
+
+  const totMatch = rawText.match(/Total\s+([0-9,]+(?:\.[0-9]{1,2})?)\s+([0-9,]+(?:\.[0-9]{1,2})?)/i);
+  if (totMatch) {
+    result.totalDebit = parseFloat(totMatch[1].replace(/,/g, ""));
+    result.totalCredit = parseFloat(totMatch[2].replace(/,/g, ""));
+  }
+
+  // 4. Parse Table Rows
+  const tableHeaderIdx = lines.findIndex(l => /Date\s+Vch\s*Type/i.test(l) || /Date.*(?:Particulars|Details).*(?:Debit|Credit)/i.test(l));
+  const startIdx = tableHeaderIdx !== -1 ? tableHeaderIdx + 1 : 0;
+
+  const dateRegex = /^([0-3]?\d[\s\-\/\.](?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*[\s\-\/\.](?:20\d{2}|\d{2})|[0-3]?\d[\/\-\.][0-1]?\d[\/\-\.](?:20)?\d{2,4})\b/i;
+
+  const rows = [];
+
+  for (let i = startIdx; i < lines.length; i++) {
+    const l = lines[i];
+
+    if (/^Total\b/i.test(l) || /^Closing\s*Balance/i.test(l) || /^Created\s*by/i.test(l) || /^--\s*\d+/i.test(l)) {
+      continue;
+    }
+
+    const dMatch = l.match(dateRegex);
     if (!dMatch) continue;
 
-    const rawDateStr = dMatch[0];
-    const standardDate = parseIndianDate(rawDateStr) || rawDateStr;
-    const afterDate = cleaned.replace(rawDateStr, " ").trim();
-    const numMatches = [...afterDate.matchAll(/(?:₹|Rs\.?)?\s*([+-]?\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)/g)]
-      .map(m => parseFloat(m[1].replace(/,/g, "")))
-      .filter(n => !isNaN(n) && n > 0);
+    const rawDate = dMatch[1];
+    const stdDate = parseIndianDate(rawDate);
+    const rest = l.substring(dMatch[0].length).trim();
 
-    if (numMatches.length === 0) continue;
+    let balance = 0;
+    let balanceType = "Dr";
+    let working = rest;
 
-    let narration = afterDate;
-    numMatches.forEach(n => {
-      narration = narration.replace(new RegExp(`(?:₹|Rs\\.?)?\\s*${n.toString()}`, 'g'), " ");
-    });
-    narration = narration.replace(/[\s\-_]+/g, " ").trim() || "खाता प्रविष्टि";
+    // Check trailing balance + Dr/Cr
+    const balMatch = working.match(/([0-9,]+(?:\.[0-9]{1,2})?)\s*(Dr|Cr)?\s*$/i);
+    if (balMatch) {
+      balance = parseFloat(balMatch[1].replace(/,/g, ""));
+      if (balMatch[2]) balanceType = balMatch[2].toUpperCase();
+      working = working.substring(0, balMatch.index).trim();
+    }
 
-    const isCredit = /\b(cr|credit|jama|जमा|received|rec|rcpt|deposit|by\s+cash|by\s+bank|by\s+chq|by\s+neft|by\s+rtgs|by\s+upi)\b/i.test(cleaned);
-    const isDebit = /\b(dr|debit|naam|नाम|paid|payment|given|bill|inv|purchase|sale|to\s+bill|to\s+goods)\b/i.test(cleaned);
+    // Check transaction amount before balance
+    let txAmount = 0;
+    const amtMatch = working.match(/([0-9,]+(?:\.[0-9]{1,2})?)\s*$/);
+    if (amtMatch) {
+      txAmount = parseFloat(amtMatch[1].replace(/,/g, ""));
+      working = working.substring(0, amtMatch.index).trim();
+    }
+
+    const narration = working.trim() || "प्रविष्टि";
+
+    const isSalesOrDebit = /sales|sale|debit\s*note|\bdr\b|payment|diya|withdrawal/i.test(narration);
+    const isReceiptOrCredit = /receipt|recpt|credit\s*note|\bcr\b|deposit|jama|aaya/i.test(narration);
 
     let debit = 0;
     let credit = 0;
-    let balance = 0;
 
-    if (numMatches.length >= 3) {
-      debit = numMatches[0];
-      credit = numMatches[1];
-      balance = numMatches[2];
-    } else if (numMatches.length === 2) {
-      if (isCredit && !isDebit) {
-        credit = numMatches[0];
-      } else {
-        debit = numMatches[0];
-      }
-      balance = numMatches[1];
-    } else if (numMatches.length === 1) {
-      if (isCredit && !isDebit) {
-        credit = numMatches[0];
-      } else {
-        debit = numMatches[0];
-      }
+    if (isReceiptOrCredit && !isSalesOrDebit) {
+      credit = txAmount;
+    } else {
+      debit = txAmount;
     }
 
     rows.push({
-      date: standardDate,
+      date: stdDate,
+      rawDate,
       details: narration,
       debit,
       credit,
-      balance
+      balance,
+      balanceType
     });
   }
 
-  return rows;
+  // If no rows found with structured format, fallback to line-by-line numeric extraction
+  if (rows.length === 0) {
+    for (const line of lines) {
+      const cleaned = line.replace(/[|│]/g, " ").trim();
+      const dM = cleaned.match(/\b([0-3]?\d[\/\-\.][0-1]?\d[\/\-\.](?:20)?\d{2,4})\b/);
+      if (!dM) continue;
+
+      const dateStr = dM[1];
+      const afterDate = cleaned.replace(dateStr, " ").trim();
+      const numMatches = [...afterDate.matchAll(/(?:₹|Rs\.?)?\s*([+-]?\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)/g)]
+        .map(m => parseFloat(m[1].replace(/,/g, "")))
+        .filter(n => !isNaN(n) && n > 0);
+
+      if (numMatches.length === 0) continue;
+
+      let narration = afterDate;
+      numMatches.forEach(n => {
+        narration = narration.replace(new RegExp(`(?:₹|Rs\\.?)?\\s*${n.toString()}`, 'g'), " ");
+      });
+      narration = narration.replace(/[\s\-_]+/g, " ").trim() || "खाता प्रविष्टि";
+
+      const isCr = /\b(cr|credit|jama|जमा|received|deposit)\b/i.test(cleaned);
+      let d = 0, c = 0, b = 0;
+      if (numMatches.length >= 3) {
+        d = numMatches[0]; c = numMatches[1]; b = numMatches[2];
+      } else if (numMatches.length === 2) {
+        if (isCr) c = numMatches[0]; else d = numMatches[0];
+        b = numMatches[1];
+      } else if (numMatches.length === 1) {
+        if (isCr) c = numMatches[0]; else d = numMatches[0];
+      }
+      rows.push({
+        date: parseIndianDate(dateStr) || dateStr,
+        details: narration,
+        debit: d,
+        credit: c,
+        balance: b,
+        balanceType: isCr ? "Cr" : "Dr"
+      });
+    }
+  }
+
+  result.transactions = rows;
+  return result;
+}
+
+export function parseStatementRows(rawText) {
+  const rep = parseStatementReport(rawText);
+  return rep.transactions || [];
 }

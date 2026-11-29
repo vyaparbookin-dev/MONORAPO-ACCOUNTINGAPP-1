@@ -11,7 +11,7 @@ import path from "path";
 import os from "os";
 import { createWorker } from "tesseract.js";
 import { GoogleGenerativeAI } from "@google/generative-ai";
-import { parseStatementRows } from "../bill-scanner/ocrExtractor.js";
+import { parseStatementRows, parseStatementReport, extractText } from "../bill-scanner/ocrExtractor.js";
 import { syncPartyTxToSupabase, syncPartyToSupabase, mongoIdToUuid } from "../services/supabaseSyncService.js";
 import { getPartyByIdFromSupabase } from "../services/supabaseReadService.js";
 
@@ -124,32 +124,52 @@ Return strictly valid JSON without markdown fences:
       }
     }
 
-    // 2. System Engine Fallback with Tesseract v5 & Smart Statement Parser
+    // 2. System Engine Fallback with PDF Parser / Tesseract v5 & Smart Statement Parser
     const buffer = Buffer.from(dataPart, "base64");
-    const tmpDir = os.tmpdir();
-    const filepath = path.join(tmpDir, `statement_${Date.now()}.png`);
-    fs.writeFileSync(filepath, buffer);
-
     let text = "";
-    try {
-      const worker = await createWorker("eng");
-      const result = await worker.recognize(filepath);
-      await worker.terminate();
-      text = result?.data?.text || "";
-    } catch (tessErr) {
-      console.warn("[parseStatementImage] Tesseract note:", tessErr.message);
-    } finally {
-      try { fs.unlinkSync(filepath); } catch (e) {}
+
+    const isPdf = mimeType === "application/pdf" || (buffer.length > 4 && buffer.toString("ascii", 0, 4) === "%PDF");
+    if (isPdf) {
+      try {
+        const extRes = await extractText(buffer, "application/pdf");
+        text = extRes?.text || "";
+      } catch (pdfErr) {
+        console.warn("[parseStatementImage] PDF parse note:", pdfErr.message);
+      }
     }
 
-    const parsedTransactions = parseStatementRows(text);
+    if (!text) {
+      const tmpDir = os.tmpdir();
+      const filepath = path.join(tmpDir, `statement_${Date.now()}.png`);
+      fs.writeFileSync(filepath, buffer);
+
+      try {
+        const worker = await createWorker("eng");
+        const result = await worker.recognize(filepath);
+        await worker.terminate();
+        text = result?.data?.text || "";
+      } catch (tessErr) {
+        console.warn("[parseStatementImage] Tesseract note:", tessErr.message);
+      } finally {
+        try { fs.unlinkSync(filepath); } catch (e) {}
+      }
+    }
+
+    const report = parseStatementReport(text);
 
     return res.json({
       success: true,
       source: "system-engine",
-      partyName: "",
+      partyName: report.partyName || report.accountHolderName || "",
+      companyName: report.companyName || "",
+      accountHolderName: report.accountHolderName || "",
+      openingBalance: report.openingBalance || 0,
+      closingBalance: report.closingBalance || 0,
+      totalDebit: report.totalDebit || 0,
+      totalCredit: report.totalCredit || 0,
+      bankDetails: report.bankDetails || {},
       text,
-      parsedTransactions
+      parsedTransactions: report.transactions
     });
   } catch (error) {
     console.error("[parseStatementImage] error:", error);

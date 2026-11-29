@@ -29,7 +29,7 @@ import { syncBillToSupabase, syncBillDeleteToSupabase, syncPartyToSupabase, mong
 import { supabase } from "../config/supabase.js";
 import { getBillsFromSupabase, getBillByIdFromSupabase } from "../services/supabaseReadService.js";
 import { scanBillToEntry } from "../bill-scanner/index.js";
-import { parseBillMetadata, parseLineItems, parseStatementRows } from "../bill-scanner/ocrExtractor.js";
+import { parseBillMetadata, parseLineItems, parseStatementRows, parseStatementReport } from "../bill-scanner/ocrExtractor.js";
 
 export const createBill = async (req, res) => {
   try {
@@ -1848,21 +1848,47 @@ Extract all visible fields according to the schema.`;
       metaFromOcr = parseBillMetadata(rawOcrText);
       itemsFromOcr = parseLineItems(rawOcrText);
 
-      const isStatementDoc = /\b(statement|passbook|ledger|khata|खाता|बही|debit|credit|dr\.?|cr\.?|jama|जमा|naam|नाम|balance|बकाया)\b/i.test(rawOcrText);
-      const statementRows = parseStatementRows(rawOcrText);
+      const isStatementDoc = /\b(statement|passbook|ledger|khata|खाता|बही|vch\s*type|vch\s*no|debit|credit|dr\.?|cr\.?|jama|जमा|naam|नाम|balance|बकाया)\b/i.test(rawOcrText);
+      const statementReport = parseStatementReport(rawOcrText);
+      const statementRows = statementReport.transactions || [];
 
       if (statementRows.length > 0 && (isStatementDoc || itemsFromOcr.length === 0)) {
+        let chosenParty = statementReport.partyName || statementReport.accountHolderName || statementReport.companyName || (metaFromOcr.partyName || '').trim();
+        if (req.companyId) {
+          try {
+            const comp = await Company.findById(req.companyId).select("name businessName").lean();
+            if (comp) {
+              const myName = (comp.businessName || comp.name || "").toLowerCase().trim();
+              const isCompanyMe = myName && statementReport.companyName?.toLowerCase().includes(myName);
+              const isHolderMe = myName && statementReport.accountHolderName?.toLowerCase().includes(myName);
+
+              if (isCompanyMe && statementReport.accountHolderName) {
+                chosenParty = statementReport.accountHolderName;
+              } else if (isHolderMe && statementReport.companyName) {
+                chosenParty = statementReport.companyName;
+              }
+            }
+          } catch (cErr) {}
+        }
+
         return {
           success: true,
           documentType: 'statement',
           source: 'system-smart-engine',
-          partyName: (metaFromOcr.partyName || '').trim(),
-          openingBalance: 0,
-          closingBalance: 0,
+          partyName: chosenParty,
+          companyName: statementReport.companyName || "",
+          accountHolderName: statementReport.accountHolderName || "",
+          openingBalance: statementReport.openingBalance || 0,
+          openingBalanceType: statementReport.openingBalanceType || "Dr",
+          closingBalance: statementReport.closingBalance || 0,
+          closingBalanceType: statementReport.closingBalanceType || "Dr",
+          totalDebit: statementReport.totalDebit || 0,
+          totalCredit: statementReport.totalCredit || 0,
+          bankDetails: statementReport.bankDetails || {},
           transactions: statementRows,
           rawText: rawOcrText,
-          needsReview: true,
-          reviewReasons: ['खाता विवरण सिस्टम इंजन द्वारा पहचाना गया। कृपया जांच कर लेज़र में आयात करें।']
+          needsReview: false,
+          reviewReasons: []
         };
       }
 
