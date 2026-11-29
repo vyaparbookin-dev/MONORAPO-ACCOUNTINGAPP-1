@@ -1,5 +1,5 @@
 import React, { Suspense, useEffect } from "react";
-import { BrowserRouter as Router, Routes, Route, Outlet } from "react-router-dom";
+import { HashRouter as Router, Routes, Route, Outlet, Navigate } from "react-router-dom";
 import { CompanyProvider } from "./contexts/CompanyContext";
 import { GoogleOAuthProvider } from "@react-oauth/google";
 import { SettingsProvider } from "./contexts/SettingsContext"; // Import SettingsProvider
@@ -266,7 +266,7 @@ class ErrorBoundary extends React.Component {
               <button 
                 onClick={() => {
                   this.setState({ hasError: false, error: null });
-                  window.location.href = '/m';
+                  window.location.hash = '#/m';
                 }} 
                 className="w-full py-3 bg-slate-100 hover:bg-slate-200 text-slate-800 font-extrabold text-xs rounded-xl transition cursor-pointer"
               >
@@ -279,7 +279,7 @@ class ErrorBoundary extends React.Component {
                     localStorage.removeItem('appSettings');
                     sessionStorage.clear();
                   } catch (e) {}
-                  window.location.href = '/dashboard';
+                  window.location.hash = '#/dashboard';
                 }} 
                 className="w-full py-2 text-[11px] text-slate-400 hover:text-slate-600 font-semibold transition cursor-pointer"
               >
@@ -501,6 +501,8 @@ const App = () => {
                     <Route path="/pages/settings/cloud-sync" element={<PageCloudSync />} />
                     <Route path="/pages/settings/profile" element={<PageProfile />} />
                     <Route path="/pages/settings/security-log" element={<PageSecurityLog />} />
+                    {/* Fallback Catch-all Route for Desktop Electron */}
+                    <Route path="*" element={<Navigate to="/" replace />} />
                   </Route>
                 </Routes>
               </Suspense>

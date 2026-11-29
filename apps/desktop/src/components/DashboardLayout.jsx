@@ -78,7 +78,7 @@ class ContentErrorBoundary extends React.Component {
               🔄 पुनः प्रयास करें (Retry)
             </button>
             <a
-              href="/dashboard"
+              href="#/dashboard"
               className="px-5 py-2.5 bg-slate-100 text-slate-700 font-extrabold text-xs rounded-xl hover:bg-slate-200 transition"
             >
               🏠 मुख्य डैशबोर्ड
@@ -162,7 +162,7 @@ export default function DashboardLayout() {
     } catch (e) {}
     localStorage.clear();
     sessionStorage.clear();
-    window.location.href = "/login";
+    window.location.hash = "#/login";
   };
 
   // Get the selected industry type and make it lowercase for easy checking

@@ -7,6 +7,12 @@ import { ThemeProvider } from "./contexts/ThemeContext"; // Assuming you have a 
 
 console.log("📱 Desktop App Starting...");
 
+if (typeof window !== "undefined" && window.location.protocol === "file:") {
+  if (!window.location.hash || window.location.hash === "#") {
+    window.location.hash = "#/";
+  }
+}
+
 const container = document.getElementById("root");
 if (!container) {
   console.error("❌ Root element not found!");
