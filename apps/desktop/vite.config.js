@@ -6,6 +6,9 @@ export default defineConfig({
   plugins: [
     react()
   ],
+  resolve: {
+    dedupe: ['react', 'react-dom', 'react-is']
+  },
   // ✅ Safeguard: Prevent Vite from trying to bundle React Native modules.
   // This tells Vite to treat 'react-native' as an external dependency that
   // will be available at runtime (which it won't be, but it stops the build error).
