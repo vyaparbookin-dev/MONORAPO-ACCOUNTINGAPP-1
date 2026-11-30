@@ -5,6 +5,7 @@ import Party from '../model/party.js';
 import Bill from '../model/bill.js';
 import Quotation from '../model/quotation.js';
 import mongoose from 'mongoose';
+import { syncPartyToSupabase } from '../services/supabaseSyncService.js';
 
 // Helper to normalize Indian phone numbers to 10 digits
 export const normalizePhone = (raw) => {
@@ -286,6 +287,7 @@ export const logAICallResult = async (req, res) => {
         party.followUpNotes = (party.followUpNotes ? `${party.followUpNotes} | ` : '') + notes;
       }
       await party.save();
+      syncPartyToSupabase(party).catch(err => console.warn('[Supabase Sync] Party sync warning:', err.message));
     }
 
     // Update Quotation if present
@@ -557,6 +559,7 @@ export const createTradeContact = async (req, res) => {
         if (dailyWageRate !== undefined) existing.dailyWageRate = Number(dailyWageRate);
         if (notes) existing.notes = notes;
         await existing.save();
+        syncPartyToSupabase(existing).catch(err => console.warn('[Supabase Sync] Trade contact sync warning:', err.message));
         return res.status(200).json({ success: true, message: 'संपर्क सफलतापूर्वक अपडेट हुआ!', contact: existing });
       }
     }
@@ -576,6 +579,7 @@ export const createTradeContact = async (req, res) => {
     });
 
     await newContact.save();
+    syncPartyToSupabase(newContact).catch(err => console.warn('[Supabase Sync] New trade contact sync warning:', err.message));
 
     res.status(201).json({
       success: true,
