@@ -132,7 +132,9 @@ const allowedOrigins = [
   'http://localhost:8082',
   'http://localhost:5174',
   'https://monorapo-accountingapp-1-web.vercel.app',
-  'https://monorapo-accountingapp-1.vercel.app'
+  'https://monorapo-accountingapp-1.vercel.app',
+  'https://dealcloseai.in',
+  'https://www.dealcloseai.in'
 ];
 
 if (process.env.FRONTEND_URL) {
@@ -144,7 +146,7 @@ const corsOptions = {
   origin: (origin, callback) => {
     if (!origin) return callback(null, true);
     const isAllowed = allowedOrigins.includes(origin) || 
-      (typeof origin === 'string' && (origin.endsWith('.vercel.app') || origin.endsWith('.onrender.com') || origin.includes('localhost') || origin.includes('127.0.0.1')));
+      (typeof origin === 'string' && (origin.endsWith('.vercel.app') || origin.endsWith('.onrender.com') || origin.includes('dealcloseai.in') || origin.includes('localhost') || origin.includes('127.0.0.1')));
     if (isAllowed) {
       callback(null, true);
     } else {
