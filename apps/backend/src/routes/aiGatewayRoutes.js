@@ -29,7 +29,8 @@ router.get('/customer/call-eligibility', checkCallEligibility);
 router.get('/calling/debtor-queue', getDebtorCallingQueue);
 router.post('/calling/call-log', logAICallResult);
 
-// 📇 3. Unified Tradesmen & Business Contacts Directory
+// 📇 3. Unified All-in-One Contacts & Calling Directory (Customers, Debtors, Suppliers, Tradesmen)
+router.get('/contacts', getContactsDirectory);
 router.get('/contacts/directory', getContactsDirectory);
 router.post('/contacts/create', createTradeContact);
 

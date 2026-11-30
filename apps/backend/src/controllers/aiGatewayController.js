@@ -302,11 +302,41 @@ export const logAICallResult = async (req, res) => {
 // ==========================================
 export const getContactsDirectory = async (req, res) => {
   try {
-    const { category, search, companyId } = req.query;
+    const { 
+      type = "all", // "all", "debtors", "customers", "suppliers", "vendors", "tradesmen"
+      category, 
+      search, 
+      companyId,
+      minBalance,
+      limit = 500,
+      page = 1
+    } = req.query;
 
     const query = { isActive: true };
     if (companyId && mongoose.Types.ObjectId.isValid(companyId)) {
       query.companyId = companyId;
+    }
+
+    // Dynamic Filter by Contact / Campaign Type
+    const t = String(type).toLowerCase().trim();
+    if (t === "debtors" || t === "udhari" || t === "recovery") {
+      query.partyType = { $ne: "supplier" };
+      query.currentBalance = { $gte: Number(minBalance || 1) };
+      query.callStatus = { $ne: "do_not_call" };
+      query.$or = [
+        { nextFollowUpDate: { $exists: false } },
+        { nextFollowUpDate: null },
+        { nextFollowUpDate: { $lte: new Date() } }
+      ];
+    } else if (t === "customers" || t === "customer" || t === "grahak") {
+      query.partyType = { $in: ["customer", "Customer", undefined, null] };
+    } else if (t === "suppliers" || t === "supplier" || t === "vendors" || t === "vendor") {
+      query.partyType = { $in: ["supplier", "Supplier", "vendor", "Vendor"] };
+    } else if (t === "tradesmen" || t === "tradesman" || t === "karigar") {
+      query.$or = [
+        { contactCategory: { $in: ["plumber", "electrician", "painter", "carpenter", "mason", "contractor"] } },
+        { profession: { $exists: true, $ne: "" } }
+      ];
     }
 
     if (category && category !== 'all') {
@@ -323,15 +353,61 @@ export const getContactsDirectory = async (req, res) => {
       ];
     }
 
+    const totalCount = await Party.countDocuments(query);
     const contacts = await Party.find(query)
-      .sort({ name: 1 })
-      .select('name mobileNumber alternatePhone address contactCategory profession skills dailyWageRate currentBalance notes partyType')
+      .sort({ currentBalance: -1, lastCalledAt: 1, name: 1 })
+      .skip((Number(page) - 1) * Number(limit))
+      .limit(Number(limit))
+      .select('name mobileNumber alternatePhone address contactCategory profession skills dailyWageRate currentBalance openingBalance notes partyType lastCalledAt callStatus nextFollowUpDate promisedAmount companyId')
       .lean();
+
+    const formattedContacts = contacts.map(c => {
+      const isSupplier = (c.partyType || "").toLowerCase() === "supplier" || (c.partyType || "").toLowerCase() === "vendor";
+      const bal = Number(c.currentBalance ?? 0);
+      let balanceType = "Settled";
+      if (isSupplier) {
+        balanceType = bal > 0 ? "To Pay (हमें देना है)" : (bal < 0 ? "Advance Given (हमने एडवांस दिया है)" : "Settled");
+      } else {
+        balanceType = bal > 0 ? "To Collect (वसूली / ग्राहक पर बाकी)" : (bal < 0 ? "Advance Received (ग्राहक का जमा है)" : "Settled");
+      }
+
+      // Context summary for DealCloseAI agent's prompt
+      let aiContext = "";
+      if (isSupplier) {
+        aiContext = `यह सप्लायर/वेंडर हैं (${c.name})। ${bal > 0 ? `इन्हें ₹${bal.toLocaleString('en-IN')} का भुगतान देना है।` : 'इनका हिसाब चुकता है।'}`;
+      } else if (c.contactCategory && c.contactCategory !== "customer") {
+        aiContext = `यह कारीगर/मिस्त्री हैं (${c.name}, पेशा: ${c.profession || c.contactCategory})। फोन: ${c.mobileNumber}।`;
+      } else {
+        aiContext = `यह ग्राहक हैं (${c.name})। ${bal > 0 ? `इन पर ₹${bal.toLocaleString('en-IN')} की उधारी बकाया है।` : 'इनका कोई बकाया नहीं है, नियमित ग्राहक हैं।'}`;
+      }
+
+      return {
+        id: c._id,
+        partyId: c._id,
+        name: c.name,
+        phone: c.mobileNumber || c.alternatePhone,
+        alternatePhone: c.alternatePhone || "",
+        address: c.address || "",
+        partyType: isSupplier ? "Supplier" : (c.contactCategory && c.contactCategory !== "customer" ? "Tradesman" : "Customer"),
+        contactCategory: c.contactCategory || (isSupplier ? "supplier" : "customer"),
+        profession: c.profession || "",
+        currentBalance: bal,
+        balanceType,
+        callStatus: c.callStatus || "pending",
+        nextFollowUpDate: c.nextFollowUpDate || null,
+        promisedAmount: c.promisedAmount || 0,
+        lastCalledAt: c.lastCalledAt || null,
+        notes: c.notes || "",
+        aiContextSummary: aiContext
+      };
+    });
 
     res.status(200).json({
       success: true,
-      count: contacts.length,
-      contacts
+      total: totalCount,
+      count: formattedContacts.length,
+      page: Number(page),
+      contacts: formattedContacts
     });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
