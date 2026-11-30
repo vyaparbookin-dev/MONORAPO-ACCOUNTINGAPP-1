@@ -3,6 +3,7 @@
 import Product from '../model/product.js';
 import Party from '../model/party.js';
 import Bill from '../model/bill.js';
+import Quotation from '../model/quotation.js';
 import mongoose from 'mongoose';
 
 // Helper to normalize Indian phone numbers to 10 digits
@@ -228,8 +229,10 @@ export const logAICallResult = async (req, res) => {
   try {
     const { 
       partyId, 
+      quotationId,
+      quotationNumber,
       phone, 
-      callOutcome, // "promised", "paid", "wrong_number", "did_not_pick", "busy", "do_not_call"
+      callOutcome, // "promised", "paid", "wrong_number", "did_not_pick", "busy", "do_not_call", "converted", "interested", "needs_discount", "lost"
       followUpDays, 
       nextFollowUpDate, 
       promisedAmount, 
@@ -251,46 +254,93 @@ export const logAICallResult = async (req, res) => {
       });
     }
 
-    if (!party) {
-      return res.status(404).json({ success: false, message: 'Party not found.' });
+    // Handle Quotation follow-up logging if quotationId or quotationNumber provided
+    let quotation = null;
+    if (quotationId && mongoose.Types.ObjectId.isValid(quotationId)) {
+      quotation = await Quotation.findById(quotationId);
+    } else if (quotationNumber) {
+      quotation = await Quotation.findOne({ quotationNumber });
     }
 
-    party.lastCalledAt = new Date();
-
-    if (callOutcome) {
-      party.callStatus = callOutcome;
+    if (!party && !quotation) {
+      return res.status(404).json({ success: false, message: 'Party or Quotation not found.' });
     }
 
-    // Set promised date: either explicit date or relative days
+    // Calculate computed follow up date
+    let computedFollowUp = null;
     if (nextFollowUpDate) {
-      party.nextFollowUpDate = new Date(nextFollowUpDate);
+      computedFollowUp = new Date(nextFollowUpDate);
     } else if (followUpDays && Number(followUpDays) > 0) {
       const target = new Date();
       target.setDate(target.getDate() + Number(followUpDays));
-      party.nextFollowUpDate = target;
+      computedFollowUp = target;
     }
 
-    if (promisedAmount !== undefined) {
-      party.promisedAmount = Number(promisedAmount);
+    // Update Party if present
+    if (party) {
+      party.lastCalledAt = new Date();
+      if (callOutcome) party.callStatus = callOutcome;
+      if (computedFollowUp) party.nextFollowUpDate = computedFollowUp;
+      if (promisedAmount !== undefined) party.promisedAmount = Number(promisedAmount);
+      if (notes) {
+        party.followUpNotes = (party.followUpNotes ? `${party.followUpNotes} | ` : '') + notes;
+      }
+      await party.save();
     }
 
-    if (notes) {
-      party.followUpNotes = (party.followUpNotes ? `${party.followUpNotes} | ` : '') + notes;
-    }
+    // Update Quotation if present
+    if (quotation) {
+      quotation.aiCallStatus = 'COMPLETED';
+      quotation.aiCallSummary = notes || callOutcome || 'AI Call completed';
+      if (computedFollowUp) quotation.followUpDate = computedFollowUp;
+      if (notes) quotation.followUpNotes = (quotation.followUpNotes ? `${quotation.followUpNotes} | ` : '') + notes;
+      
+      if (callOutcome) {
+        const coLower = String(callOutcome).toLowerCase();
+        if (coLower.includes('converted') || coLower.includes('sale') || coLower.includes('agree')) {
+          quotation.followUpStatus = 'CONVERTED';
+        } else if (coLower.includes('interest')) {
+          quotation.followUpStatus = 'INTERESTED';
+        } else if (coLower.includes('discount')) {
+          quotation.followUpStatus = 'NEEDS_DISCOUNT';
+        } else if (coLower.includes('lost') || coLower.includes('cancel') || coLower.includes('reject')) {
+          quotation.followUpStatus = 'LOST';
+        } else {
+          quotation.followUpStatus = 'CALL_DONE';
+        }
+      }
 
-    await party.save();
+      if (!Array.isArray(quotation.followUpLogs)) quotation.followUpLogs = [];
+      quotation.followUpLogs.push({
+        calledAt: new Date(),
+        calledBy: 'DealCloseAI',
+        callType: 'AI_VOICE',
+        summary: notes || '',
+        customerResponse: callOutcome || '',
+        nextFollowUpDate: quotation.followUpDate
+      });
+      await quotation.save();
+    }
 
     res.status(200).json({
       success: true,
-      message: `✅ AI कॉल परिणाम दर्ज हुआ: ${party.name} (स्थिति: ${party.callStatus}, अगली फॉलो-अप तारीख: ${party.nextFollowUpDate ? party.nextFollowUpDate.toISOString().split('T')[0] : 'None'})`,
-      party: {
+      message: `✅ AI कॉल परिणाम दर्ज हुआ: ${party?.name || quotation?.customerName} (स्थिति: ${callOutcome}, अगली तारीख: ${computedFollowUp ? computedFollowUp.toISOString().split('T')[0] : 'None'})`,
+      party: party ? {
         id: party._id,
         name: party.name,
         currentBalance: party.currentBalance,
         callStatus: party.callStatus,
         nextFollowUpDate: party.nextFollowUpDate,
         promisedAmount: party.promisedAmount
-      }
+      } : null,
+      quotation: quotation ? {
+        id: quotation._id,
+        quotationNumber: quotation.quotationNumber,
+        customerName: quotation.customerName,
+        followUpStatus: quotation.followUpStatus,
+        followUpDate: quotation.followUpDate,
+        aiCallStatus: quotation.aiCallStatus
+      } : null
     });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
@@ -319,6 +369,74 @@ export const getContactsDirectory = async (req, res) => {
 
     // Dynamic Filter by Contact / Campaign Type
     const t = String(type).toLowerCase().trim();
+
+    // 🎯 SPECIAL HANDLER: QUOTATIONS & LEADS CAMPAIGN
+    if (t === "quotations" || t === "quotation" || t === "leads") {
+      const quotationQuery = {
+        isDeleted: { $ne: true },
+        status: { $in: ['pending', 'draft', 'sent'] }
+      };
+      if (companyId && mongoose.Types.ObjectId.isValid(companyId)) {
+        quotationQuery.companyId = companyId;
+      }
+      if (search && search.trim()) {
+        const regex = new RegExp(search.trim(), 'i');
+        quotationQuery.$or = [
+          { customerName: regex },
+          { customerPhone: regex },
+          { quotationNumber: regex }
+        ];
+      }
+
+      const totalCount = await Quotation.countDocuments(quotationQuery);
+      const quotations = await Quotation.find(quotationQuery)
+        .sort({ createdAt: -1 })
+        .skip((Number(page) - 1) * Number(limit))
+        .limit(Number(limit))
+        .lean();
+
+      const formattedQuotes = quotations.map(q => {
+        const itemSummary = Array.isArray(q.items) 
+          ? q.items.map(i => `${i.name || 'आइटम'} (${i.quantity || 1} ${i.unit || 'नग'})`).join(', ')
+          : '';
+        const dateStr = q.date ? new Date(q.date).toLocaleDateString('hi-IN') : '';
+
+        return {
+          id: q._id,
+          quotationId: q._id,
+          quotationNumber: q.quotationNumber,
+          partyId: q.partyId || null,
+          name: q.customerName || 'ग्राहक',
+          phone: q.customerPhone || '',
+          alternatePhone: '',
+          address: q.customerAddress || '',
+          partyType: 'QuotationLead',
+          contactCategory: 'quotation_lead',
+          profession: '',
+          currentBalance: 0,
+          totalAmount: q.totalAmount || 0,
+          balanceType: `कोटेशन राशि: ₹${(q.totalAmount || 0).toLocaleString('en-IN')}`,
+          callStatus: q.aiCallStatus || q.followUpStatus || 'pending',
+          nextFollowUpDate: q.followUpDate || q.expectedPurchaseDate || null,
+          promisedAmount: 0,
+          lastCalledAt: (q.followUpLogs && q.followUpLogs.length > 0) ? q.followUpLogs[q.followUpLogs.length - 1].calledAt : null,
+          notes: q.notes || q.followUpNotes || '',
+          items: itemSummary,
+          aiContextSummary: `यह कोटेशन लीड हैं (${q.customerName || 'ग्राहक'})। इन्होंने ${dateStr ? dateStr + ' को ' : ''}₹${(q.totalAmount || 0).toLocaleString('en-IN')} का कोटेशन लिया था (${itemSummary || 'सामान'})। इनसे पूछना है कि काम कब से शुरू हो रहा है, क्या कोई सहायता चाहिए, और क्या हम माल पैक करके भेज दें?`
+        };
+      });
+
+      return res.status(200).json({
+        success: true,
+        campaignType: 'quotations',
+        total: totalCount,
+        count: formattedQuotes.length,
+        page: Number(page),
+        contacts: formattedQuotes
+      });
+    }
+
+    // Dynamic Filter by Contact / Campaign Type
     if (t === "debtors" || t === "udhari" || t === "recovery") {
       query.partyType = { $ne: "supplier" };
       query.currentBalance = { $gte: Number(minBalance || 1) };
@@ -328,7 +446,7 @@ export const getContactsDirectory = async (req, res) => {
         { nextFollowUpDate: null },
         { nextFollowUpDate: { $lte: new Date() } }
       ];
-    } else if (t === "customers" || t === "customer" || t === "grahak") {
+    } else if (t === "customers" || t === "customer" || t === "grahak" || t === "existing" || t === "repeat" || t === "offers") {
       query.partyType = { $in: ["customer", "Customer", undefined, null] };
     } else if (t === "suppliers" || t === "supplier" || t === "vendors" || t === "vendor") {
       query.partyType = { $in: ["supplier", "Supplier", "vendor", "Vendor"] };
@@ -377,6 +495,8 @@ export const getContactsDirectory = async (req, res) => {
         aiContext = `यह सप्लायर/वेंडर हैं (${c.name})। ${bal > 0 ? `इन्हें ₹${bal.toLocaleString('en-IN')} का भुगतान देना है।` : 'इनका हिसाब चुकता है।'}`;
       } else if (c.contactCategory && c.contactCategory !== "customer") {
         aiContext = `यह कारीगर/मिस्त्री हैं (${c.name}, पेशा: ${c.profession || c.contactCategory})। फोन: ${c.mobileNumber}।`;
+      } else if (t === "offers" || t === "repeat") {
+        aiContext = `यह हमारे पुराने/नियमित ग्राहक हैं (${c.name})। फोन: ${c.mobileNumber}। इन्हें नए ऑफर्स, डिस्काउंट व नए स्टॉक के बारे में बताना है और नया आर्डर पूछना है।`;
       } else {
         aiContext = `यह ग्राहक हैं (${c.name})। ${bal > 0 ? `इन पर ₹${bal.toLocaleString('en-IN')} की उधारी बकाया है।` : 'इनका कोई बकाया नहीं है, नियमित ग्राहक हैं।'}`;
       }
