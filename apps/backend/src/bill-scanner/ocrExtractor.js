@@ -539,6 +539,42 @@ export function parseLineItems(rawText) {
         }
       }
     }
+
+    // Flexible Single Trailing/Leading Quantity (When 'नग' / 'pc' is omitted on slips)
+    // e.g. "4\" Pipe 17", "4\" एल्बो 16", "1 1/2\" x 1\" Bush 3", "Teflon Tape 8", "10 - 1\" Pipe"
+    const singleTrailingMatch = line.match(/^(.+?)(?:\s*[:\-–]\s*|\s+)(\d{1,4})(?:\s*(?:नग|pcs?|nos?|pkts?))?$/i);
+    if (singleTrailingMatch) {
+      const rawName = singleTrailingMatch[1].trim();
+      const q = parseInt(singleTrailingMatch[2], 10);
+      if (rawName.length >= 2 && !/^\d+$/.test(rawName) && q > 0 && q < 10000) {
+        items.push({
+          rawName,
+          hsn: "",
+          qty: q,
+          unit: "Pcs",
+          rate: 0,
+          amount: 0
+        });
+        continue;
+      }
+    }
+
+    const leadingQtyMatch = line.match(/^(\d{1,4})\s*(?:नग|pcs?|nos?|pkts?)?\s*[:\-–]\s*(.+)$/i);
+    if (leadingQtyMatch) {
+      const q = parseInt(leadingQtyMatch[1], 10);
+      const rawName = leadingQtyMatch[2].trim();
+      if (rawName.length >= 2 && !/^\d+$/.test(rawName) && q > 0 && q < 10000) {
+        items.push({
+          rawName,
+          hsn: "",
+          qty: q,
+          unit: "Pcs",
+          rate: 0,
+          amount: 0
+        });
+        continue;
+      }
+    }
   }
 
   return items;

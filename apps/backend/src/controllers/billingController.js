@@ -1152,9 +1152,20 @@ CRITICAL ZERO-HALLUCINATION RULES:
         - Recognize: पाइप / पाईप (Pipe), एल्बो (Elbow), बेन्ड / हाप बेन्ड / बैंड (Bend / Half Bend), साकेट / सॉकेट (Socket), टी / ब्रास टी (Tee / Brass Tee), ब्रास एल्बो (Brass Elbow), बुस / बुश (Bush / Reducer Bushing), काजू क्लीप / क्लिप (Kaju Clip / Saddle), P ट्रेप साइफन (P-Trap Siphon), नाहनी ट्रेप (Nahani Trap), सालवेंट सीमेंट (Solvent Cement), सेफलान टेप / टेफलोन टेप (Teflon Tape), स्टील खिल्ला (Steel Nails / Clamps), फ्लस वाल (Flush Valve), केप (End Cap), MTA (Male Threaded Adaptor), FTA (Female Threaded Adaptor).
      f) MATERIAL PREFIX INHERITANCE:
         - If a section starts with a material type (e.g. SWR, CPVC, UPVC, PVC, GI), inherit that material prefix for subsequent items until a new material is specified.
-     g) QUANTITY & UNITS:
-        - 'नग', 'nos', 'pcs' = Pieces (unit: 'Pcs').
-        - 'ग्राम', 'किलो', 'पाव' (1 पाव = 250g), 'लीटर', 'ml' = respective units.
+     g) QUANTITY WHEN 'नग' / 'PC' IS OMITTED (नग या pc न लिखे होने पर भी सही मात्रा पहचानना):
+        - Very often, plumbers and customers do NOT write 'नग', 'pc', or 'nos' on slips, writing only bare numbers:
+          * '4" Pipe 17' (quantity: 17, unit: 'Pcs')
+          * '4" Bend - 16' (quantity: 16, unit: 'Pcs')
+          * '1 1/2" एल्बो 10' (quantity: 10, unit: 'Pcs')
+          * '1 1/2 x 1" टी 4' (quantity: 4, unit: 'Pcs')
+          * '10 - 1" Pipe' (quantity: 10, unit: 'Pcs')
+          * 'Teflon Tape 8' (quantity: 8, unit: 'Pcs')
+        - ACCURATELY DISTINGUISH SIZE FROM QUANTITY:
+          * The number attached to inches, quotes, x, X, fractions like 1/2 or 3/4, mm, inch is the DIMENSION / SIZE (e.g. 4", 1 1/2", 1 x 1/2).
+          * The standalone whole number (separated by space, dash -, colon :, or at line end/start) is the QUANTITY.
+          * For all hardware/plumbing fittings, ALWAYS default unit: 'Pcs' when unit is omitted.
+        - IMPLICIT QUANTITY 1: If an item is written with NO count number at all (e.g. 'सेफलान टेप', 'P ट्रेप साइफन'), default quantity: 1, unit: 'Pcs'.
+        - PACK SIZES vs COUNT: In 'CPVC सालवेंट 50 ग्राम 1', 50g is pack size, 1 is quantity. In '1 पाव सालवेंट 2', 1 पाव (250g) is pack size, 2 is quantity. In 'खिल्ला 500 ग्राम', if no separate count is given, set quantity: 500, unit: 'Gram' (or quantity: 1, unit: 'Pkt').
      h) BLANK PRICES:
         - On quotation demand slips, prices/rates are often left blank. Output price: null and total: null. NEVER discard items due to blank rates!
 12. Return STRICTLY a valid JSON object without markdown fences:
@@ -1525,9 +1536,10 @@ ${partyHint}
 6. MATERIAL PREFIX INHERITANCE:
    - Slips often group items under material headers: SWR, CPVC, UPVC, PVC, GI.
    - When an item line mentions a material (e.g. 'SWR 4x पाइप'), keep that material prefix for subsequent items (e.g. '4 x बेन्ड' -> 'SWR 4" Bend', '4 x साकेट' -> 'SWR 4" Socket') until a new material header appears (e.g. 'CPVC 1 x पाइप' -> switch to CPVC, 'UPVC 1 1/2 x पाइप' -> switch to UPVC).
-7. SIZES & QUANTITIES:
-   - The 'x' symbol indicates dimensions in inches: '4 x' -> 4", '3 x' -> 3", '1 1/2 x' -> 1 1/2", '1 x' -> 1", '1/2 x' -> 1/2", '1 x 1/2 x' -> 1" x 1/2", '1 1/2 x 1 x' -> 1 1/2" x 1".
-   - 'नग' means Pieces / NOS (e.g. '17 नग' -> quantity: 17, unit: 'Pcs').
+7. SIZES & QUANTITIES (WHEN 'नग' / 'PC' IS OMITTED):
+   - Dimension: Numbers with '"', ''', 'x', 'X', fractions (1/2, 3/4), 'mm', 'inch', 'इंच' are the SIZE (e.g. 4", 1 1/2", 1 x 1/2).
+   - Standalone count: When 'नग' or 'pc' is NOT written (e.g. '4" Pipe 17', '4" एल्बो 16', '1 1/2" Tee 6', '10 - 1" Pipe', 'Teflon Tape 8'), extract the standalone number as 'quantity' and default unit to 'Pcs'!
+   - Implicit 1: When no count is written at all (e.g. 'सेफलान टेप'), default quantity: 1, unit: 'Pcs'.
    - '500 ग्राम' -> quantity: 500, unit: 'Gram'. '1 पाव' -> quantity: 2, unit: 'Pcs' (name: 'SWR Solvent Cement 250g'). '237 ml 3 नग' -> quantity: 3, unit: 'Pcs' (name: 'UPVC Solvent Cement 237ml').
 8. RATES / TOTALS:
    - On quotation slips, prices/rates are often left blank for the retailer. Leave price: null and total: null if no price is written on paper. Do NOT skip items!
