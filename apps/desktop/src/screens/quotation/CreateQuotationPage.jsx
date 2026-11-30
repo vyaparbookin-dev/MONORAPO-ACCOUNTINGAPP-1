@@ -467,18 +467,49 @@ export default function CreateQuotationPage() {
 
       const newScannedItems = parsedItems.map((p, idx) => {
         const pName = (p.name || '').trim().toLowerCase();
-        let matchedProd = products.find(prod => {
-          const prodName = (prod.name || '').toLowerCase();
-          return prodName === pName || (Array.isArray(prod.aliases) && prod.aliases.some(a => String(a).toLowerCase() === pName));
-        });
+        let matchedProd = (p.productId && products.find(prod => String(prod._id || prod.id) === String(p.productId))) ||
+          products.find(prod => {
+            const prodName = (prod.name || '').toLowerCase();
+            return prodName === pName || (Array.isArray(prod.aliases) && prod.aliases.some(a => String(a).toLowerCase() === pName));
+          });
 
         if (!matchedProd && pName) {
-          const tokens = pName.split(/\s+/).filter(t => t.length >= 3);
+          const normalized = pName
+            .replace(/पाइप|पाईप/g, 'pipe')
+            .replace(/एल्बो/g, 'elbow')
+            .replace(/बेन्ड|हाप बेन्ड|बैंड/g, 'bend')
+            .replace(/साकेट|सॉकेट/g, 'socket')
+            .replace(/ब्रास टी/g, 'brass tee')
+            .replace(/ब्रास एल्बो/g, 'brass elbow')
+            .replace(/\bटी\b/g, 'tee')
+            .replace(/बुस|बुश/g, 'bush')
+            .replace(/काजू क्लीप|क्लिप/g, 'clip')
+            .replace(/साइफन|ट्रेप|नाहनी/g, 'trap')
+            .replace(/सालवेंट/g, 'solvent')
+            .replace(/सेफलान|टेफलोन/g, 'teflon')
+            .replace(/डेढ़/g, '1 1/2')
+            .replace(/सवा/g, '1 1/4')
+            .replace(/ढाई/g, '2 1/2')
+            .replace(/पौना/g, '3/4')
+            .replace(/आधा/g, '1/2');
+
+          const tokens = normalized.split(/[\s,._\-/x*"]+/).filter(t => t.length >= 2);
           if (tokens.length > 0) {
-            matchedProd = products.find(prod => {
-              const prodName = (prod.name || '').toLowerCase();
-              return tokens.some(t => prodName.includes(t));
-            });
+            let bestScore = 0;
+            let bestMatch = null;
+            for (const prod of products) {
+              const fullProd = `${(prod.name || '').toLowerCase()} ${(prod.category || '').toLowerCase()}`;
+              let hits = 0;
+              for (const t of tokens) {
+                if (fullProd.includes(t)) hits++;
+              }
+              const score = hits / tokens.length;
+              if (score >= 0.4 && score > bestScore) {
+                bestScore = score;
+                bestMatch = prod;
+              }
+            }
+            if (bestMatch) matchedProd = bestMatch;
           }
         }
 

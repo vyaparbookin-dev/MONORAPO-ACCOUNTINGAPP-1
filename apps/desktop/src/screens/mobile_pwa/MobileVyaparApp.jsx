@@ -6293,7 +6293,9 @@ function MobileVyaparAppContent() {
       setVendorBillImage(base64Data);
       try {
         const res = await api.post('/api/billing/parse-image', {
-          images: [base64Data]
+          images: [base64Data],
+          openaiApiKey: (openaiApiKey || '').trim() || undefined,
+          geminiApiKey: (geminiApiKey || '').trim() || undefined
         }).catch(err => {
           console.warn('AI bill scan error:', err);
           return null;

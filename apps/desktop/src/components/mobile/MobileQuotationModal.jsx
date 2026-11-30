@@ -452,26 +452,46 @@ export default function MobileQuotationModal({
       const matched = parsedItems.map((p, idx) => {
         const pName = (p.name || "").trim().toLowerCase();
 
-        // 1. Exact Name or Alias Match
-        let catItem = (inventoryItems || []).find((ci) => {
-          const cName = (ci.name || "").toLowerCase().trim();
-          return cName === pName || (Array.isArray(ci.aliases) && ci.aliases.some((a) => String(a).toLowerCase().trim() === pName));
-        });
+        // 1. Exact Name, Alias or Backend Matched Product
+        let catItem = (p.productId && (inventoryItems || []).find(ci => String(ci._id || ci.id) === String(p.productId))) ||
+          (inventoryItems || []).find((ci) => {
+            const cName = (ci.name || "").toLowerCase().trim();
+            return cName === pName || (Array.isArray(ci.aliases) && ci.aliases.some((a) => String(a).toLowerCase().trim() === pName));
+          });
 
-        // 2. Smart Token Overlap Match (>= 50% words)
+        // 2. Smart Hardware & Hindi Plumbing Normalization Match
         if (!catItem && pName) {
-          const tokens = pName.split(/[\s,._\-/]+/).filter((t) => t.length >= 2);
+          const normalized = pName
+            .replace(/पाइप|पाईप/g, "pipe")
+            .replace(/एल्बो/g, "elbow")
+            .replace(/बेन्ड|हाप बेन्ड|बैंड/g, "bend")
+            .replace(/साकेट|सॉकेट/g, "socket")
+            .replace(/ब्रास टी/g, "brass tee")
+            .replace(/ब्रास एल्बो/g, "brass elbow")
+            .replace(/\bटी\b/g, "tee")
+            .replace(/बुस|बुश/g, "bush")
+            .replace(/काजू क्लीप|क्लिप/g, "clip")
+            .replace(/साइफन|ट्रेप|नाहनी/g, "trap")
+            .replace(/सालवेंट/g, "solvent")
+            .replace(/सेफलान|टेफलोन/g, "teflon")
+            .replace(/डेढ़/g, "1 1/2")
+            .replace(/सवा/g, "1 1/4")
+            .replace(/ढाई/g, "2 1/2")
+            .replace(/पौना/g, "3/4")
+            .replace(/आधा/g, "1/2");
+
+          const tokens = normalized.split(/[\s,._\-/x*"]+/).filter((t) => t.length >= 2);
           if (tokens.length > 0) {
             let bestScore = 0;
             let bestItem = null;
             for (const ci of inventoryItems) {
-              const cName = (ci.name || "").toLowerCase();
+              const fullText = `${(ci.name || "").toLowerCase()} ${(ci.category || "").toLowerCase()}`;
               let matches = 0;
               for (const t of tokens) {
-                if (cName.includes(t)) matches++;
+                if (fullText.includes(t)) matches++;
               }
               const score = matches / tokens.length;
-              if (score >= 0.5 && score > bestScore) {
+              if (score >= 0.4 && score > bestScore) {
                 bestScore = score;
                 bestItem = ci;
               }

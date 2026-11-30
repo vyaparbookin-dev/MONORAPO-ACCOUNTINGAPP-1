@@ -1128,11 +1128,35 @@ CRITICAL ZERO-HALLUCINATION RULES:
    - Set totalAmount to the sum of debits or credits or closing balance.
 11. HANDWRITTEN QUOTATION / ESTIMATE SLIPS & KACCHI PARCHI (PLUMBING & HARDWARE):
    - When the image is a handwritten slip, plumber estimate, notepad page, or kacchi parchi:
-     a) CUSTOMER NAME: Extract any person/plumber/contractor name written at the top (e.g. 'D.P. SAHU', 'श्री ...') as 'partyName' with partyType='customer' and billType='sale'.
-     b) HINDI PLUMBING TERMS: Recognize पाइप (Pipe), एल्बो (Elbow), बेन्ड / हाप बेन्ड (Bend / Half Bend), साकेट (Socket), टी / ब्रास टी (Tee / Brass Tee), ब्रास एल्बो (Brass Elbow), बुस (Bush / Reducer Bushing), काजू क्लीप (Kaju Clip / Saddle), P ट्रेप साइफन (P-Trap Siphon), नाहनी ट्रेप (Nahani Trap), सालवेंट सीमेंट (Solvent Cement), सेफलान टेप / टेफलोन टेप (Teflon Tape), स्टील खिल्ला (Steel Nails / Clamps), फ्लस वाल (Flush Valve), केप (End Cap), MTA (Male Threaded Adaptor), FTA (Female Threaded Adaptor).
-     c) MATERIAL PREFIX INHERITANCE: If a line starts with a material type (e.g. SWR, CPVC, UPVC, GI, PVC), inherit that prefix for subsequent lines until a new material is specified (e.g. 'SWR 4x पाइप' followed by '4 x बेन्ड' -> 'SWR 4" Bend').
-     d) SIZES & UNITS: 'x' denotes inches (e.g. 4x -> 4", 1 1/2 x -> 1 1/2", 1 x 1/2 x -> 1" x 1/2"). 'नग' denotes Pieces / NOS (quantity: number, unit: 'Pcs').
-     e) BLANK PRICES: On quotation slips, rates are often left blank for the retailer. Output price: null and total: null if no price is written on paper. Never discard items due to blank rates!
+     a) CUSTOMER NAME: Extract any person/plumber/contractor name written at the top or margins (e.g. 'D.P. SAHU', 'श्री ...') as 'partyName' with partyType='customer' and billType='sale'.
+     b) STRIKETHROUGHS & OVERWRITES (काट कर दोबारा लिखना):
+        - CRITICAL: Plumbers and shopkeepers frequently strike out / cross out (काटना) quantities, items, or whole lines when changed.
+        - NEVER extract a crossed-out, struck-through (काटा हुआ), or scratched-out number or word.
+        - If a quantity is crossed out and a new quantity is written beside/above/below it (e.g. '~~15~~ 12'), extract ONLY the final replacement value (12).
+        - If an entire row/line has a line drawn through it or a cross (X) mark, DISCARD THAT ROW COMPLETELY; do NOT include it in 'items'.
+     c) FREE-FORM & NON-LINEAR LAYOUTS (क्रम व लेआउट की स्वतंत्रता):
+        - Handwritten slips do NOT follow a rigid single-line or single-column format:
+          * Multi-Column Slips: If items are listed in 2 or 3 parallel vertical columns across the page, read all columns (Column 1, then Column 2, etc.) so NO items are missed.
+          * Multiple Items on One Line: If a single line contains two or more items separated by commas, hyphens, slashes, or spacing (e.g. '4" पाइप 10 नग, 4" एल्बो 8 नग'), parse each as a SEPARATE item.
+          * Multi-Line Wraps: If a single item's size, fitting name, or quantity spans multiple lines, merge them into one line item.
+     d) ARBITRARY WORD & SIZE ORDER (साइज आगे, पीछे या बीच में):
+        - The order of words may vary freely:
+          * [Size] [Item] [Qty] (e.g. '4" एल्बो 10 नग')
+          * [Item] [Size] [Qty] (e.g. 'एल्बो 4" 10 नग')
+          * [Qty] [Item] [Size] (e.g. '10 नग 1" पाइप')
+          * [Qty] [Size] [Item] (e.g. '10 नग एल्बो 1"')
+        - Size can be anywhere: at start, middle, or end of phrase.
+        - Fractional Hindi sizes: 'आधा इंच' (1/2"), 'पौना इंच' (3/4"), 'सवा इंच' (1 1/4"), 'डेढ़ इंच' (1 1/2"), 'ढाई इंच' (2 1/2").
+        - Always synthesize into clean standard name: '[Material] [Size] [Item Name]' (e.g. 'UPVC 1 1/2" Elbow', 'SWR 4" Pipe').
+     e) HINDI HARDWARE & PLUMBING TERMINOLOGY:
+        - Recognize: पाइप / पाईप (Pipe), एल्बो (Elbow), बेन्ड / हाप बेन्ड / बैंड (Bend / Half Bend), साकेट / सॉकेट (Socket), टी / ब्रास टी (Tee / Brass Tee), ब्रास एल्बो (Brass Elbow), बुस / बुश (Bush / Reducer Bushing), काजू क्लीप / क्लिप (Kaju Clip / Saddle), P ट्रेप साइफन (P-Trap Siphon), नाहनी ट्रेप (Nahani Trap), सालवेंट सीमेंट (Solvent Cement), सेफलान टेप / टेफलोन टेप (Teflon Tape), स्टील खिल्ला (Steel Nails / Clamps), फ्लस वाल (Flush Valve), केप (End Cap), MTA (Male Threaded Adaptor), FTA (Female Threaded Adaptor).
+     f) MATERIAL PREFIX INHERITANCE:
+        - If a section starts with a material type (e.g. SWR, CPVC, UPVC, PVC, GI), inherit that material prefix for subsequent items until a new material is specified.
+     g) QUANTITY & UNITS:
+        - 'नग', 'nos', 'pcs' = Pieces (unit: 'Pcs').
+        - 'ग्राम', 'किलो', 'पाव' (1 पाव = 250g), 'लीटर', 'ml' = respective units.
+     h) BLANK PRICES:
+        - On quotation demand slips, prices/rates are often left blank. Output price: null and total: null. NEVER discard items due to blank rates!
 12. Return STRICTLY a valid JSON object without markdown fences:
 {
   "documentType": "bill" | "statement",
@@ -1200,6 +1224,67 @@ CRITICAL ZERO-HALLUCINATION RULES:
         console.warn("[parseBillImage] Party list fetch note:", pErr.message);
       }
     }
+
+    // Enhanced Smart Hardware & Plumbing Product Matcher
+    const findSmartHardwareMatch = (rawItemName, catalog) => {
+      if (!rawItemName || !catalog || catalog.length === 0) return null;
+      const cleanRawName = String(rawItemName).toLowerCase().trim();
+
+      // 1. Exact match or alias
+      let matched = catalog.find(p => {
+        const pName = (p.name || '').toLowerCase().trim();
+        if (pName === cleanRawName) return true;
+        if (Array.isArray(p.aliases) && p.aliases.some(a => String(a).toLowerCase().trim() === cleanRawName)) return true;
+        return false;
+      });
+      if (matched) return matched;
+
+      // 2. Hindi Hardware Terms & Dimension Normalization
+      const normalized = cleanRawName
+        .replace(/पाइप|पाईप/g, 'pipe')
+        .replace(/एल्बो/g, 'elbow')
+        .replace(/बेन्ड|हाप बेन्ड|बैंड|हाफ बैंड/g, 'bend')
+        .replace(/साकेट|सॉकेट/g, 'socket')
+        .replace(/ब्रास टी/g, 'brass tee')
+        .replace(/ब्रास एल्बो/g, 'brass elbow')
+        .replace(/\bटी\b/g, 'tee')
+        .replace(/बुस|बुश/g, 'bush')
+        .replace(/काजू क्लीप|क्लिप/g, 'clip')
+        .replace(/साइफन|ट्रेप|नाहनी/g, 'trap')
+        .replace(/सालवेंट/g, 'solvent')
+        .replace(/सेफलान|टेफलोन/g, 'teflon')
+        .replace(/खिल्ला/g, 'nail')
+        .replace(/फ्लस वाल|फ्लश वाल्व/g, 'flush valve')
+        .replace(/केप|कैप/g, 'cap')
+        .replace(/डेढ़/g, '1 1/2')
+        .replace(/सवा/g, '1 1/4')
+        .replace(/ढाई/g, '2 1/2')
+        .replace(/पौना/g, '3/4')
+        .replace(/आधा/g, '1/2');
+
+      // 3. Token overlap matching against product name & category
+      const tokens = normalized.split(/[\s,._\-/x*"]+/).filter(t => t.length >= 2);
+      if (tokens.length > 0) {
+        let bestScore = 0;
+        let bestProd = null;
+        for (const p of catalog) {
+          const pName = (p.name || '').toLowerCase();
+          const pCat = (p.category || '').toLowerCase();
+          const fullText = `${pName} ${pCat}`;
+          let matches = 0;
+          for (const t of tokens) {
+            if (fullText.includes(t)) matches++;
+          }
+          const score = matches / tokens.length;
+          if (score >= 0.4 && score > bestScore) {
+            bestScore = score;
+            bestProd = p;
+          }
+        }
+        if (bestProd) return bestProd;
+      }
+      return null;
+    };
 
     const parseSingleImage = async (b64) => {
       let mimeType = "image/jpeg";
@@ -1403,8 +1488,26 @@ This image is a handwritten hardware/plumbing quotation slip, plumber requiremen
 Set documentType: 'bill', billType: 'sale', partyType: 'customer'.
 ${partyHint}
 1. CUSTOMER / PARTY NAME:
-   - Check the top of the slip for a customer, plumber, or contractor name (e.g. 'D.P. SAHU', 'श्री ...'). Extract it as 'partyName'.
-2. HINDI / HINGLISH PLUMBING & HARDWARE ITEMS:
+   - Check the top, margins, or title line of the slip for a customer, plumber, or contractor name (e.g. 'D.P. SAHU', 'श्री ...'). Extract it as 'partyName'.
+2. STRIKETHROUGHS & OVERWRITES (काट कर दोबारा लिखना - अत्यंत महत्वपूर्ण):
+   - In real slips, quantities, items, or whole lines are often crossed out / struck through (काटना) when revised.
+   - NEVER extract a crossed-out / struck-through (काटा हुआ) number or word.
+   - If a quantity is crossed out and a new quantity is written beside/above/below it (e.g. '~~15~~ 12' or '15' struck through and '12' written), EXTRACT ONLY THE REPLACEMENT NUMBER (12).
+   - If an entire row/line has a line through it or an 'X', DISCARD THAT ROW COMPLETELY; do NOT include it in 'items'.
+3. FREE-FORM & MULTI-COLUMN LAYOUTS (अलग-अलग लेआउट):
+   - Multi-Column Slips: If items are listed in 2 or 3 parallel vertical columns side-by-side on the page, read all columns (Column 1, then Column 2, etc.) top-to-bottom. Do NOT stop after column 1!
+   - Multiple Items on One Line: If a single line contains two items separated by commas, hyphens, slashes, or spacing (e.g. '4" पाइप 10 नग, 4" एल्बो 8 नग'), extract each as a SEPARATE item.
+   - Multi-Line Wraps: If a single item's size, fitting name, or quantity spans multiple lines, merge them into one item.
+4. ARBITRARY WORD & SIZE ORDER (साइज आगे, पीछे या बीच में):
+   - The word order varies freely:
+     * [Size] [Item] [Qty] (e.g. '4" एल्बो 10 नग')
+     * [Item] [Size] [Qty] (e.g. 'एल्बो 4" 10 नग')
+     * [Qty] [Item] [Size] (e.g. '10 नग 1" पाइप')
+     * [Qty] [Size] [Item] (e.g. '10 नग एल्बो 1"')
+   - Size can appear anywhere in the line.
+   - Fractional Hindi sizes: 'आधा इंच' (1/2"), 'पौना इंच' (3/4"), 'सवा इंच' (1 1/4"), 'डेढ़ इंच' (1 1/2"), 'ढाई इंच' (2 1/2").
+   - Always synthesize into clean standard name: '[Material] [Size] [Item Name]' (e.g. 'UPVC 1 1/2" Elbow', 'SWR 4" Pipe').
+5. HINDI / HINGLISH PLUMBING & HARDWARE ITEMS:
    - Plumbers commonly write items in Hindi Devanagari or Hinglish:
      * पाइप / पाईप = Pipe
      * एल्बो = Elbow, बेन्ड / बैंड = Bend, हाप बेन्ड = Half Bend (45° bend)
@@ -1419,14 +1522,14 @@ ${partyHint}
      * फ्लस वाल / वाल्व = Flush Valve
      * केप / कैप = End Cap
      * MTA = Male Threaded Adaptor, FTA = Female Threaded Adaptor
-3. MATERIAL PREFIX INHERITANCE:
+6. MATERIAL PREFIX INHERITANCE:
    - Slips often group items under material headers: SWR, CPVC, UPVC, PVC, GI.
    - When an item line mentions a material (e.g. 'SWR 4x पाइप'), keep that material prefix for subsequent items (e.g. '4 x बेन्ड' -> 'SWR 4" Bend', '4 x साकेट' -> 'SWR 4" Socket') until a new material header appears (e.g. 'CPVC 1 x पाइप' -> switch to CPVC, 'UPVC 1 1/2 x पाइप' -> switch to UPVC).
-4. SIZES & QUANTITIES:
+7. SIZES & QUANTITIES:
    - The 'x' symbol indicates dimensions in inches: '4 x' -> 4", '3 x' -> 3", '1 1/2 x' -> 1 1/2", '1 x' -> 1", '1/2 x' -> 1/2", '1 x 1/2 x' -> 1" x 1/2", '1 1/2 x 1 x' -> 1 1/2" x 1".
    - 'नग' means Pieces / NOS (e.g. '17 नग' -> quantity: 17, unit: 'Pcs').
    - '500 ग्राम' -> quantity: 500, unit: 'Gram'. '1 पाव' -> quantity: 2, unit: 'Pcs' (name: 'SWR Solvent Cement 250g'). '237 ml 3 नग' -> quantity: 3, unit: 'Pcs' (name: 'UPVC Solvent Cement 237ml').
-5. RATES / TOTALS:
+8. RATES / TOTALS:
    - On quotation slips, prices/rates are often left blank for the retailer. Leave price: null and total: null if no price is written on paper. Do NOT skip items!
 Return strictly valid JSON matching the schema.`
         : `Examine this Indian bill, tax invoice, purchase receipt, cash memo, or party account statement image carefully.
@@ -1595,41 +1698,9 @@ Extract all visible fields according to the schema.`;
                 const qty = (it.quantity !== null && it.quantity !== undefined && !isNaN(it.quantity)) ? Number(it.quantity) : 1;
                 const price = (it.price !== null && it.price !== undefined && !isNaN(it.price)) ? Number(it.price) : 0;
                 const rawItemName = it.name.trim();
-                const cleanRawName = rawItemName.toLowerCase();
 
-                // Match against store productCatalog
-                let matchedProd = null;
-                if (productCatalog && productCatalog.length > 0) {
-                  // 1. Exact match or alias
-                  matchedProd = productCatalog.find(p => {
-                    const pName = (p.name || '').toLowerCase().trim();
-                    if (pName === cleanRawName) return true;
-                    if (Array.isArray(p.aliases) && p.aliases.some(a => String(a).toLowerCase().trim() === cleanRawName)) return true;
-                    return false;
-                  });
-
-                  // 2. Token overlap matching (>= 50% tokens)
-                  if (!matchedProd) {
-                    const tokens = cleanRawName.split(/[\s,._\-/]+/).filter(t => t.length >= 2);
-                    if (tokens.length > 0) {
-                      let bestScore = 0;
-                      let bestProd = null;
-                      for (const p of productCatalog) {
-                        const pName = (p.name || '').toLowerCase();
-                        let matches = 0;
-                        for (const t of tokens) {
-                          if (pName.includes(t)) matches++;
-                        }
-                        const score = matches / tokens.length;
-                        if (score >= 0.5 && score > bestScore) {
-                          bestScore = score;
-                          bestProd = p;
-                        }
-                      }
-                      if (bestProd) matchedProd = bestProd;
-                    }
-                  }
-                }
+                // Match against store productCatalog with smart hardware/plumbing awareness
+                const matchedProd = findSmartHardwareMatch(rawItemName, productCatalog);
 
                 const finalPrice = (price > 0)
                   ? price
@@ -1787,38 +1858,9 @@ Extract all visible fields according to the schema.`;
                 const qty = Number(it.quantity || 1);
                 const price = Number(it.price || 0);
                 const rawItemName = it.name.trim();
-                const cleanRawName = rawItemName.toLowerCase();
 
-                let matchedProd = null;
-                if (productCatalog && productCatalog.length > 0) {
-                  matchedProd = productCatalog.find(p => {
-                    const pName = (p.name || '').toLowerCase().trim();
-                    if (pName === cleanRawName) return true;
-                    if (Array.isArray(p.aliases) && p.aliases.some(a => String(a).toLowerCase().trim() === cleanRawName)) return true;
-                    return false;
-                  });
-
-                  if (!matchedProd) {
-                    const tokens = cleanRawName.split(/[\s,._\-/]+/).filter(t => t.length >= 2);
-                    if (tokens.length > 0) {
-                      let bestScore = 0;
-                      let bestProd = null;
-                      for (const p of productCatalog) {
-                        const pName = (p.name || '').toLowerCase();
-                        let matches = 0;
-                        for (const t of tokens) {
-                          if (pName.includes(t)) matches++;
-                        }
-                        const score = matches / tokens.length;
-                        if (score >= 0.5 && score > bestScore) {
-                          bestScore = score;
-                          bestProd = p;
-                        }
-                      }
-                      if (bestProd) matchedProd = bestProd;
-                    }
-                  }
-                }
+                // Match against store productCatalog with smart hardware/plumbing awareness
+                const matchedProd = findSmartHardwareMatch(rawItemName, productCatalog);
 
                 const finalPrice = price > 0 ? price : (matchedProd ? Number(matchedProd.sellingPrice || 0) : 0);
                 const total = (it.total && Number(it.total) > 0) ? Number(it.total) : +(qty * finalPrice).toFixed(2);
