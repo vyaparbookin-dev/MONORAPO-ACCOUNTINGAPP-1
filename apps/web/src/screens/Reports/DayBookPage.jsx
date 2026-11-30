@@ -193,7 +193,15 @@ export default function DayBookPage() {
   }, [period, startDate, endDate]);
 
   const fetchDayBook = async () => {
-    setLoading(true);
+    const currentCoId = String(localStorage.getItem("companyId") || "").trim();
+    const cachedBills = storageManager.getBills(currentCoId);
+    const cachedExpenses = storageManager.getExpenses(currentCoId);
+    if ((cachedBills && cachedBills.length > 0) || (cachedExpenses && cachedExpenses.length > 0)) {
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
+
     try {
       let url = `/api/daybook?period=${period}&limit=10000`;
       if (startDate && endDate) {

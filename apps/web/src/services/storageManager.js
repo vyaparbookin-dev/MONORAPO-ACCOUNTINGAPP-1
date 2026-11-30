@@ -874,7 +874,97 @@ class StorageManager {
   }
 
   // ==========================================
-  // 7. AUTOMATIC LEGACY MIGRATION ENGINE
+  // 7. STAFF & PAGARBOOK REPOSITORY (Offline-First)
+  // ==========================================
+
+  getStaff(companyId) {
+    if (typeof localStorage === "undefined") return [];
+    const cid = String(companyId || localStorage.getItem("companyId") || "default").trim();
+    const primaryKey = this.getKey("staff", cid);
+
+    const candidateKeys = [
+      primaryKey,
+      cid && cid !== "default" ? `vb_local_staff_${cid}` : null,
+      "vb_local_staff",
+      "staff"
+    ].filter(Boolean);
+
+    for (const k of candidateKeys) {
+      try {
+        const stored = localStorage.getItem(k);
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        }
+      } catch (e) {}
+    }
+    return [];
+  }
+
+  saveStaff(companyId, staffList = []) {
+    if (typeof localStorage === "undefined" || !Array.isArray(staffList)) return [];
+    const cid = String(companyId || localStorage.getItem("companyId") || "default").trim();
+    const primaryKey = this.getKey("staff", cid);
+    const serialized = JSON.stringify(staffList);
+    this.safeSetItem(primaryKey, serialized);
+    if (cid && cid !== "default") {
+      this.safeSetItem(`vb_local_staff_${cid}`, serialized);
+    }
+    this.safeSetItem("vb_local_staff", serialized);
+    return staffList;
+  }
+
+  getPagarBookSummary(companyId, month, year) {
+    if (typeof localStorage === "undefined") return null;
+    const cid = String(companyId || localStorage.getItem("companyId") || "default").trim();
+    const m = month || (new Date().getMonth() + 1);
+    const y = year || new Date().getFullYear();
+    const key = `vb_local_pagarbook_${cid}_${y}_${m}`;
+    try {
+      const stored = localStorage.getItem(key) || localStorage.getItem("vb_local_pagarbook_summary");
+      if (stored) return JSON.parse(stored);
+    } catch (e) {}
+    return null;
+  }
+
+  savePagarBookSummary(companyId, month, year, summaryData) {
+    if (typeof localStorage === "undefined" || !summaryData) return null;
+    const cid = String(companyId || localStorage.getItem("companyId") || "default").trim();
+    const m = month || (new Date().getMonth() + 1);
+    const y = year || new Date().getFullYear();
+    const key = `vb_local_pagarbook_${cid}_${y}_${m}`;
+    const serialized = JSON.stringify(summaryData);
+    this.safeSetItem(key, serialized);
+    this.safeSetItem("vb_local_pagarbook_summary", serialized);
+    return summaryData;
+  }
+
+  // ==========================================
+  // 8. PARTY STATEMENTS & PASSBOOK (Offline-First)
+  // ==========================================
+
+  getPartyStatement(companyId, partyId) {
+    if (typeof localStorage === "undefined" || !partyId) return null;
+    const cid = String(companyId || localStorage.getItem("companyId") || "default").trim();
+    const key = `vb_party_stmt_${cid}_${partyId}`;
+    try {
+      const stored = localStorage.getItem(key) || localStorage.getItem(`vb_party_stmt_${partyId}`);
+      if (stored) return JSON.parse(stored);
+    } catch (e) {}
+    return null;
+  }
+
+  savePartyStatement(companyId, partyId, statementData) {
+    if (typeof localStorage === "undefined" || !partyId || !statementData) return null;
+    const cid = String(companyId || localStorage.getItem("companyId") || "default").trim();
+    const key = `vb_party_stmt_${cid}_${partyId}`;
+    this.safeSetItem(key, JSON.stringify(statementData));
+    this.safeSetItem(`vb_party_stmt_${partyId}`, JSON.stringify(statementData));
+    return statementData;
+  }
+
+  // ==========================================
+  // 9. AUTOMATIC LEGACY MIGRATION ENGINE
   // ==========================================
 
   runAutoMigration(companyId) {

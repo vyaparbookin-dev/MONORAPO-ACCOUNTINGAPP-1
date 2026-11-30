@@ -881,7 +881,15 @@ export default function PartiesPage() {
 
   const fetchParties = async (isSilent = false) => {
     try {
-      if (!isSilent) setLoading(true);
+      const currentCoId = String(localStorage.getItem("companyId") || "").trim();
+      const localCachedParties = storageManager.getParties(currentCoId);
+      if (localCachedParties && localCachedParties.length > 0) {
+        setParties(localCachedParties);
+        if (!isSilent) setLoading(false);
+      } else if (!isSilent) {
+        setLoading(true);
+      }
+
       // Local-First: डेस्कटॉप ऐप के लिए लोकल SQLite से डेटा लें
       let partiesLoaded = false;
       if (window.electron && window.electron.db) {
@@ -1364,18 +1372,76 @@ export default function PartiesPage() {
     setStatementSearch('');
     setStatementSortOrder('desc');
     setShowStatementModal(true);
-    setStatementLoading(true);
-    setStatementData(null);
+
+    const pId = party._id || party.id;
+    const currentCoId = String(localStorage.getItem("companyId") || "").trim();
+
+    // 1. Check offline cached statement first
+    const cachedStmt = storageManager.getPartyStatement(currentCoId, pId);
+    if (cachedStmt) {
+      setStatementData(cachedStmt);
+      setStatementLoading(false);
+    } else {
+      // 2. Synthesize instant offline statement from local bills and local transactions
+      try {
+        const localBills = storageManager.getBills(currentCoId) || [];
+        const partyBills = localBills.filter(b => {
+          const bpId = b.partyId?._id || b.partyId?.id || b.partyId || b.party;
+          return String(bpId) === String(pId);
+        });
+
+        const storedTxs = JSON.parse(localStorage.getItem("vb_local_party_txs") || "[]");
+        const partyTxs = storedTxs.filter(t => String(t.partyId) === String(pId));
+
+        const synthesizedTxs = [
+          ...partyBills.map(b => ({
+            _id: b._id || b.id,
+            id: b._id || b.id,
+            date: b.date || b.createdAt,
+            createdAt: b.date || b.createdAt,
+            details: `बिल संख्या #${b.billNumber || b.invoiceNumber || 'Manual'}`,
+            billNumber: b.billNumber || b.invoiceNumber,
+            debit: (party.partyType || party.type) === 'supplier' ? 0 : Number(b.totalAmount || b.grandTotal || b.total || 0),
+            credit: (party.partyType || party.type) === 'supplier' ? Number(b.totalAmount || b.grandTotal || b.total || 0) : 0,
+            amount: Number(b.totalAmount || b.grandTotal || b.total || 0),
+            type: 'sale',
+            source: 'Billing',
+            paymentMethod: b.paymentMode || b.paymentMethod || 'Cash'
+          })),
+          ...partyTxs
+        ];
+
+        if (synthesizedTxs.length > 0 || party.openingBalance) {
+          const synthesizedData = {
+            party: {
+              ...party,
+              name: party.name,
+              openingBalance: party.openingBalance || 0,
+              currentBalance: party.currentBalance || party.balance || 0
+            },
+            openingBalance: party.openingBalance || 0,
+            closingBalance: party.currentBalance || party.balance || 0,
+            transactions: synthesizedTxs
+          };
+          setStatementData(synthesizedData);
+          setStatementLoading(false);
+        } else {
+          setStatementLoading(true);
+        }
+      } catch (synthErr) {
+        setStatementLoading(true);
+      }
+    }
+
     try {
-      const pId = party._id || party.id;
       const res = await api.get(`/api/party/${pId}/statement`);
       const data = res?.data || res;
       if (data) {
         setStatementData(data);
+        storageManager.savePartyStatement(currentCoId, pId, data);
       }
     } catch (err) {
-      console.error("Statement fetch error", err);
-      alert("लेजर लोड करने में समस्या आई: " + (err.response?.data?.error || err.message));
+      console.warn("Statement online fetch note (offline cache is active):", err.message);
     } finally {
       setStatementLoading(false);
     }

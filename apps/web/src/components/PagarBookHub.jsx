@@ -6,6 +6,7 @@ import {
   CreditCard, Landmark
 } from "lucide-react";
 import api from "../services/api";
+import storageManager from "../services/storageManager";
 import { readLocalJson, writeLocalJson } from "@repo/shared";
 import { useCompany } from "../contexts/CompanyContext";
 
@@ -106,16 +107,16 @@ export default function PagarBookHub({ onClose, initialStaffId = null }) {
   }, [currentMonth, currentYear]);
 
   const fetchData = async (m = currentMonth, y = currentYear) => {
-    // Only load cache on cold start when no staff data is in memory yet
-    if (!summaryData.staff || summaryData.staff.length === 0) {
-      const cached = readLocalJson(["vb_local_pagarbook_summary", "pagarbook_summary"], null);
-      if (cached && typeof cached === "object" && Array.isArray(cached.staff) && cached.staff.length > 0) {
-        setSummaryData({ ...defaultSummaryData, ...cached });
-      }
+    const coId = localStorage.getItem("companyId") || "default";
+    const cached = storageManager.getPagarBookSummary(coId, m, y) || readLocalJson(["vb_local_pagarbook_summary", "pagarbook_summary"], null);
+    if (cached && typeof cached === "object" && Array.isArray(cached.staff) && cached.staff.length > 0) {
+      setSummaryData({ ...defaultSummaryData, ...cached });
+      setLoading(false);
+    } else {
+      setLoading(true);
     }
 
     try {
-      setLoading(true);
       const res = await api.get(`/api/staff/pagarbook-summary?month=${m}&year=${y}`).catch(() => api.get(`/staff/pagarbook-summary?month=${m}&year=${y}`));
       const rawData = res?.data?.success ? res.data : (res?.success ? res : (res?.data || res));
       let finalStaff = Array.isArray(rawData?.staff) ? rawData.staff : [];
@@ -171,6 +172,8 @@ export default function PagarBookHub({ onClose, initialStaffId = null }) {
         };
         setSummaryData(nextData);
         writeLocalJson(["vb_local_pagarbook_summary", "pagarbook_summary"], nextData);
+        storageManager.savePagarBookSummary(coId, m, y, nextData);
+        if (finalStaff.length > 0) storageManager.saveStaff(coId, finalStaff);
       } else if (cached && typeof cached === "object") {
         setSummaryData({ ...defaultSummaryData, ...cached });
       }
@@ -268,6 +271,8 @@ export default function PagarBookHub({ onClose, initialStaffId = null }) {
         };
 
         writeLocalJson(["vb_local_pagarbook_summary", "pagarbook_summary"], nextSummary);
+        const coId = localStorage.getItem("companyId") || "default";
+        storageManager.savePagarBookSummary(coId, currentMonth, currentYear, nextSummary);
         return nextSummary;
       });
 
@@ -285,7 +290,7 @@ export default function PagarBookHub({ onClose, initialStaffId = null }) {
         day: dayNum,
         month: currentMonth,
         year: currentYear
-      }));
+      })).catch(err => console.warn("Offline attendance persisted locally:", err.message));
 
       fetchData(currentMonth, currentYear);
     } catch (err) {
@@ -568,18 +573,57 @@ export default function PagarBookHub({ onClose, initialStaffId = null }) {
         date: paymentDate ? new Date(paymentDate) : new Date()
       };
 
-      if (isBonus) {
-        await api.post("/api/staff/bonus", payload).catch(() => api.post("/staff/bonus", payload));
-      } else {
-        await api.post("/api/staff/advance", payload).catch(() => api.post("/staff/advance", payload));
+      try {
+        if (isBonus) {
+          await api.post("/api/staff/bonus", payload).catch(() => api.post("/staff/bonus", payload));
+        } else {
+          await api.post("/api/staff/advance", payload).catch(() => api.post("/staff/advance", payload));
+        }
+      } catch (postErr) {
+        console.warn("Online advance failed, saving offline locally:", postErr.message);
       }
 
+      // Optimistically update local staff advance balance
+      const coId = localStorage.getItem("companyId") || "default";
+      setSummaryData(prev => {
+        const amt = Number(advanceAmount) || 0;
+        const updatedStaff = (prev.staff || []).map(s => {
+          if (s._id === selectedStaffId || s.id === selectedStaffId) {
+            const curAdv = Number(s.totalAdvance || 0);
+            const curBonus = Number(s.totalBonus || 0);
+            const newAdv = (!isBonus && !isSettlement) ? curAdv + amt : curAdv;
+            const newBonus = isBonus ? curBonus + amt : curBonus;
+            const net = Number(s.earnedSalary || 0) - newAdv + newBonus;
+            const newTx = {
+              _id: "tx_" + Date.now(),
+              type: payload.type,
+              amount: amt,
+              date: payload.date,
+              notes: finalNotes,
+              isOfflineCreated: true
+            };
+            return {
+              ...s,
+              totalAdvance: newAdv,
+              totalBonus: newBonus,
+              netPayable: net,
+              advancesList: [newTx, ...(s.advancesList || [])],
+              transactions: [newTx, ...(s.transactions || [])]
+            };
+          }
+          return s;
+        });
+        const nextSummary = { ...prev, staff: updatedStaff };
+        writeLocalJson(["vb_local_pagarbook_summary", "pagarbook_summary"], nextSummary);
+        storageManager.savePagarBookSummary(coId, currentMonth, currentYear, nextSummary);
+        return nextSummary;
+      });
+
       const typeLabel = isSettlement ? "वेतन भुगतान (Salary Payment)" : isBonus ? "🎁 बोनस / इनाम (सैलरी से नहीं कटेगा)" : (isLoan ? "लोन" : "एडवांस");
-      alert(`✅ ${typeLabel} ₹${advanceAmount} सफलतापूर्वक दर्ज हो गया!`);
+      alert(`✅ ${typeLabel} ₹${advanceAmount} सुरक्षित दर्ज हो गया!`);
       setAdvanceAmount("");
       setAdvanceNotes("");
       setShowLoanAdvanceModal(false);
-      fetchData(currentMonth, currentYear);
     } catch (err) {
       console.error("Advance error:", err);
       alert(err.response?.data?.error || "दर्ज करने में त्रुटि आई।");

@@ -136,13 +136,23 @@ const ExpensesPage = () => {
   }, [expenses, searchTerm, categoryFilter, memberFilter, activeTypeTab, period, startDate, endDate]);
 
   const fetchExpenses = async () => {
-    try {
+    const coId = localStorage.getItem("companyId") || "default";
+    const cachedList = storageManager.getExpenses(coId) || [];
+    if (cachedList.length > 0) {
+      setExpenses(cachedList);
+      setLoading(false);
+    } else {
       setLoading(true);
-      let localList = [];
-      try {
-        const stored = localStorage.getItem("vb_local_expenses");
-        if (stored) localList = JSON.parse(stored);
-      } catch (e) {}
+    }
+
+    try {
+      let localList = cachedList;
+      if (localList.length === 0) {
+        try {
+          const stored = localStorage.getItem("vb_local_expenses");
+          if (stored) localList = JSON.parse(stored);
+        } catch (e) {}
+      }
 
       const response = await api.get("/api/expenses?limit=1000").catch(() => null);
       const serverList = response?.recentExpenses || response?.expenses || response?.data?.recentExpenses || response?.data?.expenses || (Array.isArray(response?.data) ? response.data : (Array.isArray(response) ? response : []));
@@ -151,7 +161,7 @@ const ExpensesPage = () => {
       // Only preserve offline/unsynced temporary items from local storage that aren't on server yet
       const unsyncedLocal = (Array.isArray(localList) ? localList : []).filter(item => {
         const idStr = String(item._id || item.id || "");
-        if (!idStr.startsWith("exp_") && !idStr.startsWith("temp_")) return false;
+        if (!idStr.startsWith("exp_") && !idStr.startsWith("temp_") && !item.isOfflineCreated) return false;
         const isSynced = validServerList.some(s => {
           if ((s._id || s.id) === (item._id || item.id)) return true;
           const sTitle = String(s.title || "").trim().toLowerCase();
@@ -163,9 +173,7 @@ const ExpensesPage = () => {
 
       const combined = deduplicateExpenses([...validServerList, ...unsyncedLocal]);
       setExpenses(combined);
-      try {
-        localStorage.setItem("vb_local_expenses", JSON.stringify(combined));
-      } catch (e) {}
+      storageManager.saveExpenses(coId, combined);
     } catch (err) {
       console.error("Failed to fetch expenses:", err);
     } finally {
@@ -299,26 +307,39 @@ const ExpensesPage = () => {
         }
         alert("✅ खर्च सफलतापूर्वक अपडेट हो गया!");
       } else {
-        const createRes = await api.post("/api/expenses", payload);
-        const newExp = createRes?.expense || createRes?.data?.expense;
-        if (newExp && (newExp._id || newExp.id)) {
-          try {
-            const stored = localStorage.getItem("vb_local_expenses");
-            const list = stored ? JSON.parse(stored) : [];
-            const clean = deduplicateExpenses([newExp, ...list]);
-            localStorage.setItem("vb_local_expenses", JSON.stringify(clean));
-          } catch (e) {}
+        const coId = localStorage.getItem("companyId") || "default";
+        let newExp = null;
+        try {
+          const createRes = await api.post("/api/expenses", payload);
+          newExp = createRes?.expense || createRes?.data?.expense;
+        } catch (postErr) {
+          console.warn("Backend expense save failed, saving offline:", postErr.message);
+          newExp = {
+            _id: "exp_" + Date.now(),
+            id: "exp_" + Date.now(),
+            ...payload,
+            isOfflineCreated: true,
+            synced: false,
+            createdAt: new Date().toISOString()
+          };
         }
+
+        if (newExp && (newExp._id || newExp.id)) {
+          const currentList = storageManager.getExpenses(coId) || [];
+          const clean = deduplicateExpenses([newExp, ...currentList]);
+          storageManager.saveExpenses(coId, clean);
+          setExpenses(clean);
+        }
+
         if (payload.expenseType === 'drawings') {
-          alert(`🏡 ${payload.familyMember || 'घर'} का खर्च ₹${payload.amount} दर्ज हो गया!`);
+          alert(`🏡 ${payload.familyMember || 'घर'} का खर्च ₹${payload.amount} सुरक्षित दर्ज हो गया!`);
         } else if (payload.staffId) {
           const stObj = staffList.find(s => s._id === payload.staffId);
           alert(`👥 स्टाफ ${stObj ? stObj.name : ''} को एडवांस ₹${payload.amount} दर्ज हुआ और PagarBook में ऑटो-एडजस्ट हो गया! ✅`);
         } else {
-          alert(`🏢 दुकान खर्च ₹${payload.amount} दर्ज हो गया! ✅`);
+          alert(`🏢 दुकान खर्च ₹${payload.amount} सुरक्षित दर्ज हो गया! ✅`);
         }
       }
-      fetchExpenses();
       resetForm();
     } catch (err) {
       console.error("Error saving expense:", err);
@@ -350,6 +371,8 @@ const ExpensesPage = () => {
             });
             const cleanList = deduplicateExpenses(updated);
             localStorage.setItem("vb_local_expenses", JSON.stringify(cleanList));
+            const coId = localStorage.getItem("companyId") || "default";
+            storageManager.saveExpenses(coId, cleanList);
           }
         } catch (e) {}
 

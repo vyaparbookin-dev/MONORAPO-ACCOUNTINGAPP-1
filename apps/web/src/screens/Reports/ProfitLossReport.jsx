@@ -36,6 +36,7 @@ import {
   Receipt
 } from "lucide-react";
 import api from "../../services/api";
+import storageManager from "../../services/storageManager";
 import { readLocalJson } from "@repo/shared";
 import Loader from "../../components/Loader";
 import { useCompany } from "../../contexts/CompanyContext";
@@ -219,16 +220,19 @@ const ProfitLossReportPage = () => {
       const fetchedExpenses = expRes?.data?.expenses || expRes?.expenses || expRes?.data || [];
       const fetchedPurchases = purchaseRes?.data?.purchases || purchaseRes?.purchases || purchaseRes?.data || [];
 
-      // Local Data
+      // Local Data from storageManager & LocalStorage
       let localBills = [];
       let localExpenses = [];
       let localPurchases = [];
       try {
         if (typeof localStorage !== "undefined") {
+          const coId = localStorage.getItem("companyId") || "default";
+          const smBills = storageManager.getBills(coId);
+          const smExpenses = storageManager.getExpenses(coId);
           const storedB = readLocalJson(["vb_local_manual_bills", "bills"], []);
-          if (Array.isArray(storedB)) localBills = storedB;
+          localBills = [...(Array.isArray(smBills) ? smBills : []), ...(Array.isArray(storedB) ? storedB : [])];
           const storedE = readLocalJson(["vb_local_expenses", "expenses"], []);
-          if (Array.isArray(storedE)) localExpenses = storedE;
+          localExpenses = [...(Array.isArray(smExpenses) ? smExpenses : []), ...(Array.isArray(storedE) ? storedE : [])];
           const storedP = readLocalJson(["vb_local_purchases", "purchases"], []);
           if (Array.isArray(storedP)) localPurchases = storedP;
         }
