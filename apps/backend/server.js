@@ -265,6 +265,7 @@ app.use("/api/lead", leadRoutes);
 app.use("/api/savings", savingsRoutes);
 app.use("/api/bank-accounts", bankAccountRoutes);
 app.use("/api/ai-gateway", aiGatewayRoutes); // AI Gateway को रजिस्टर करें
+app.use("/api/ai", aiGatewayRoutes);
 app.use("/api/reports", reportRoutes);
 app.use("/api/schemes", schemeRoutes);
 app.use("/api/credit-limit", creditLimitRoutes);
