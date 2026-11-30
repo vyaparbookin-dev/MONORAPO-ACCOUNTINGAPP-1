@@ -77,7 +77,7 @@ export default function LandingPage() {
   }, []);
 
   const GITHUB_RELEASES_PAGE = "https://github.com/vyaparbookin-dev/MONORAPO-ACCOUNTINGAPP-1/releases";
-  const DIRECT_APK_URL = "/downloads/vyaparbook-mobile.apk";
+  const DIRECT_APK_URL = "/VyaparBook.apk";
 
   const handleDownloadAndroidApk = () => {
     window.location.href = DIRECT_APK_URL;
