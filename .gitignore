@@ -90,3 +90,5 @@ release_artifacts/
 apps/web/public/downloads/
 
 supabase/.temp/
+
+*.traineddata

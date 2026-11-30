@@ -1126,7 +1126,14 @@ CRITICAL ZERO-HALLUCINATION RULES:
         - NEVER return debit=0 and credit=0 both if an amount is visibly printed on that row!
    - Extract openingBalance and closingBalance if printed.
    - Set totalAmount to the sum of debits or credits or closing balance.
-11. Return STRICTLY a valid JSON object without markdown fences:
+11. HANDWRITTEN QUOTATION / ESTIMATE SLIPS & KACCHI PARCHI (PLUMBING & HARDWARE):
+   - When the image is a handwritten slip, plumber estimate, notepad page, or kacchi parchi:
+     a) CUSTOMER NAME: Extract any person/plumber/contractor name written at the top (e.g. 'D.P. SAHU', 'श्री ...') as 'partyName' with partyType='customer' and billType='sale'.
+     b) HINDI PLUMBING TERMS: Recognize पाइप (Pipe), एल्बो (Elbow), बेन्ड / हाप बेन्ड (Bend / Half Bend), साकेट (Socket), टी / ब्रास टी (Tee / Brass Tee), ब्रास एल्बो (Brass Elbow), बुस (Bush / Reducer Bushing), काजू क्लीप (Kaju Clip / Saddle), P ट्रेप साइफन (P-Trap Siphon), नाहनी ट्रेप (Nahani Trap), सालवेंट सीमेंट (Solvent Cement), सेफलान टेप / टेफलोन टेप (Teflon Tape), स्टील खिल्ला (Steel Nails / Clamps), फ्लस वाल (Flush Valve), केप (End Cap), MTA (Male Threaded Adaptor), FTA (Female Threaded Adaptor).
+     c) MATERIAL PREFIX INHERITANCE: If a line starts with a material type (e.g. SWR, CPVC, UPVC, GI, PVC), inherit that prefix for subsequent lines until a new material is specified (e.g. 'SWR 4x पाइप' followed by '4 x बेन्ड' -> 'SWR 4" Bend').
+     d) SIZES & UNITS: 'x' denotes inches (e.g. 4x -> 4", 1 1/2 x -> 1 1/2", 1 x 1/2 x -> 1" x 1/2"). 'नग' denotes Pieces / NOS (quantity: number, unit: 'Pcs').
+     e) BLANK PRICES: On quotation slips, rates are often left blank for the retailer. Output price: null and total: null if no price is written on paper. Never discard items due to blank rates!
+12. Return STRICTLY a valid JSON object without markdown fences:
 {
   "documentType": "bill" | "statement",
   "partyName": string or null,
@@ -1365,6 +1372,7 @@ CRITICAL ZERO-HALLUCINATION RULES:
       let itemsFromOcr = [];
 
       const isStatementMode = req.body?.scannerType === 'statement' || req.body?.mode === 'statement';
+      const isQuotationMode = req.body?.scannerType === 'quotation' || req.body?.mode === 'quotation';
 
       const partyHint = partyNamesList.length > 0
         ? `\nREGISTERED PARTIES IN THIS BUSINESS:\n${partyNamesList.slice(0, 50).join(', ')}\nIf the statement or bill belongs to any of these parties (or a close name/alias), set 'partyName' to the EXACT name from this registered list!`
@@ -1389,10 +1397,47 @@ ${partyHint}
    - ZERO-ZERO PROHIBITION: If an amount is visible on that row, NEVER return both debit=0 and credit=0! Put the amount in debit or credit according to the column header.
    - CRITICAL RUPEE RULE: All numbers are Indian Rupees (₹). Commas are thousands separators (e.g. 21,341 is 21341 Rupees, 5,182 is 5182 Rupees). NEVER divide by 100! NEVER output paise or decimals where none exist.
 Return strictly valid JSON matching the schema.`
+        : isQuotationMode
+        ? `CRITICAL HANDWRITTEN QUOTATION / PLUMBER ESTIMATE SLIP INSTRUCTION:
+This image is a handwritten hardware/plumbing quotation slip, plumber requirement slip, or kacchi parchi.
+Set documentType: 'bill', billType: 'sale', partyType: 'customer'.
+${partyHint}
+1. CUSTOMER / PARTY NAME:
+   - Check the top of the slip for a customer, plumber, or contractor name (e.g. 'D.P. SAHU', 'श्री ...'). Extract it as 'partyName'.
+2. HINDI / HINGLISH PLUMBING & HARDWARE ITEMS:
+   - Plumbers commonly write items in Hindi Devanagari or Hinglish:
+     * पाइप / पाईप = Pipe
+     * एल्बो = Elbow, बेन्ड / बैंड = Bend, हाप बेन्ड = Half Bend (45° bend)
+     * साकेट / सॉकेट = Socket / Coupler
+     * टी = Tee, ब्रास टी = Brass Tee, ब्रास एल्बो = Brass Elbow
+     * बुस / बुश = Bush / Reducer Bushing
+     * काजू क्लीप / क्लिप = Kaju Clip / Saddle
+     * P ट्रेप साइफन = P-Trap Siphon, नाहनी ट्रेप = Nahani Trap
+     * सालवेंट / सालवेंट सीमेंट = Solvent Cement
+     * सेफलान टेप / टेफलोन टेप = Teflon Tape
+     * स्टील खिल्ला = Steel Nails / Clamps
+     * फ्लस वाल / वाल्व = Flush Valve
+     * केप / कैप = End Cap
+     * MTA = Male Threaded Adaptor, FTA = Female Threaded Adaptor
+3. MATERIAL PREFIX INHERITANCE:
+   - Slips often group items under material headers: SWR, CPVC, UPVC, PVC, GI.
+   - When an item line mentions a material (e.g. 'SWR 4x पाइप'), keep that material prefix for subsequent items (e.g. '4 x बेन्ड' -> 'SWR 4" Bend', '4 x साकेट' -> 'SWR 4" Socket') until a new material header appears (e.g. 'CPVC 1 x पाइप' -> switch to CPVC, 'UPVC 1 1/2 x पाइप' -> switch to UPVC).
+4. SIZES & QUANTITIES:
+   - The 'x' symbol indicates dimensions in inches: '4 x' -> 4", '3 x' -> 3", '1 1/2 x' -> 1 1/2", '1 x' -> 1", '1/2 x' -> 1/2", '1 x 1/2 x' -> 1" x 1/2", '1 1/2 x 1 x' -> 1 1/2" x 1".
+   - 'नग' means Pieces / NOS (e.g. '17 नग' -> quantity: 17, unit: 'Pcs').
+   - '500 ग्राम' -> quantity: 500, unit: 'Gram'. '1 पाव' -> quantity: 2, unit: 'Pcs' (name: 'SWR Solvent Cement 250g'). '237 ml 3 नग' -> quantity: 3, unit: 'Pcs' (name: 'UPVC Solvent Cement 237ml').
+5. RATES / TOTALS:
+   - On quotation slips, prices/rates are often left blank for the retailer. Leave price: null and total: null if no price is written on paper. Do NOT skip items!
+Return strictly valid JSON matching the schema.`
         : `Examine this Indian bill, tax invoice, purchase receipt, cash memo, or party account statement image carefully.
 ${partyHint}
 Read all visible text, line items, quantities, rates, amounts, totals, party names, bill numbers, and dates directly from the image.
 Detect documentType: 'bill' for purchase/sale bills or kacchi parchi, or 'statement' for party passbook/ledger sheets.
+If this is a handwritten hardware/plumbing quotation or estimate slip:
+- Extract customer name at top as 'partyName' with partyType='customer'.
+- Interpret Hindi plumbing terms: पाइप (Pipe), एल्बो (Elbow), बेन्ड (Bend), साकेट (Socket), टी (Tee), बुस (Bush), काजू क्लीप (Kaju Clip), P ट्रेप साइफन (P-Trap Siphon), नाहनी ट्रेप (Nahani Trap), सालवेंट सीमेंट (Solvent Cement), सेफलान टेप (Teflon Tape), स्टील खिल्ला (Steel Nails), फ्लस वाल (Flush Valve), केप (End Cap).
+- Inherit material prefixes (SWR, CPVC, UPVC) across lines.
+- Map 'x' to inches and 'नग' to Pcs.
 CRITICAL RUPEE RULE: All numbers are Indian Rupees (₹). Commas are thousands separators (e.g. 21,341 is 21341 Rupees, 5,182 is 5182 Rupees). NEVER divide amounts by 100 and NEVER insert a decimal point where none exists on paper!
 If this is a statement or ledger sheet, populate the 'transactions' array with all rows, dates, descriptions, and debit/credit amounts.
 Extract all visible fields according to the schema.`;
@@ -1843,6 +1888,17 @@ Extract all visible fields according to the schema.`;
       // STEP 3: SMART SYSTEM ENGINE FALLBACK (When AI Key not set or offline)
       if (!rawOcrText && pdfExtractedText) {
         rawOcrText = pdfExtractedText;
+      } else if (!rawOcrText && pureB64 && !isPdf) {
+        try {
+          const { createWorker } = await import("tesseract.js");
+          const worker = await createWorker("eng");
+          const imgBuf = Buffer.from(pureB64, "base64");
+          const { data } = await worker.recognize(imgBuf);
+          rawOcrText = data.text || "";
+          await worker.terminate();
+        } catch (tessErr) {
+          console.warn("[parseBillImage] Tesseract fallback note:", tessErr.message);
+        }
       }
 
       metaFromOcr = parseBillMetadata(rawOcrText);
@@ -1966,6 +2022,7 @@ Extract all visible fields according to the schema.`;
         additionalCharges: metaFromOcr.additionalCharges || [],
         parsedItems: fallbackItems, // STRICT: Empty array if unreadable! NO fake items!
         totalAmount: totalAmt,
+        aiKeyRequired: (!openAiKey && !geminiKey && fallbackItems.length === 0),
         rawText: rawOcrText
       };
 

@@ -37,7 +37,7 @@ export default function ParseBillFromImage() {
       const openAiKey = localStorage.getItem("OPENAI_API_KEY") || "";
       const geminiKey = localStorage.getItem("GEMINI_API_KEY") || "";
 
-      const res = await api.post("/billing/parse-image", {
+      const res = await api.post("/api/billing/parse-image", {
         images: base64List,
         openaiApiKey: openAiKey.trim() || undefined,
         geminiApiKey: geminiKey.trim() || undefined

@@ -400,16 +400,32 @@ export default function MobileQuotationModal({
 
       setOcrStatus("🤖 AI पर्ची से सामान व मात्रा पढ़ रहा है...");
 
-      const openAiKey = localStorage.getItem("OPENAI_API_KEY") || "";
-      const geminiKey = localStorage.getItem("GEMINI_API_KEY") || "";
+      let openAiKey = (localStorage.getItem("OPENAI_API_KEY") || "").trim();
+      let geminiKey = (localStorage.getItem("GEMINI_API_KEY") || "").trim();
+
+      if (!openAiKey && !geminiKey) {
+        const userKey = window.prompt(
+          "🔑 हस्तलिखित पर्ची AI द्वारा पढ़ने के लिए कृपया Google Gemini API Key दर्ज करें (100% नि:शुल्क):\n\n" +
+          "Google AI Studio (aistudio.google.com) से अपनी Free Key यहाँ पेस्ट करें:"
+        );
+        if (userKey && userKey.trim()) {
+          geminiKey = userKey.trim();
+          localStorage.setItem("GEMINI_API_KEY", geminiKey);
+        }
+      }
 
       const res = await api
         .post("/api/billing/parse-image", {
           images: [base64],
-          openaiApiKey: openAiKey.trim() || undefined,
-          geminiApiKey: geminiKey.trim() || undefined
+          scannerType: "quotation",
+          mode: "quotation",
+          openaiApiKey: openAiKey || undefined,
+          geminiApiKey: geminiKey || undefined
         })
-        .catch(() => null);
+        .catch(err => {
+          console.warn("AI quotation parse error:", err);
+          return null;
+        });
 
       let parsedItems = [];
       let detectedPartyName = "";

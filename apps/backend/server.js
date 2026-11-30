@@ -193,6 +193,7 @@ app.use("/api/auth", authRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/ai-advisor", aiAdvisorRoutes);
 app.use("/api/billing", billingRoutes);
+app.use("/billing", billingRoutes); // Backward compatibility alias
 app.use("/api/branch", branchRoutes);
 app.use("/api/company", companyRoutes);
 app.use("/api/aging", agingRoutes);
