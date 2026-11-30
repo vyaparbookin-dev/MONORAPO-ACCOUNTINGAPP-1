@@ -1168,7 +1168,22 @@ CRITICAL ZERO-HALLUCINATION RULES:
         - PACK SIZES vs COUNT: In 'CPVC सालवेंट 50 ग्राम 1', 50g is pack size, 1 is quantity. In '1 पाव सालवेंट 2', 1 पाव (250g) is pack size, 2 is quantity. In 'खिल्ला 500 ग्राम', if no separate count is given, set quantity: 500, unit: 'Gram' (or quantity: 1, unit: 'Pkt').
      h) BLANK PRICES:
         - On quotation demand slips, prices/rates are often left blank. Output price: null and total: null. NEVER discard items due to blank rates!
-12. Return STRICTLY a valid JSON object without markdown fences:
+12. PHYSICAL PRODUCTS PHOTO ON COUNTER / SHELF (काउंटर पर रखे सामानों की सीधी फोटो से बिलिंग):
+   - When the uploaded image is a photo of actual PHYSICAL PRODUCTS placed on a counter, table, or shelf (rather than a paper document):
+     a) Read visible brand name, product name, variant, and weight/volume directly from the product packaging or bottle/box labels (e.g. 'Berger Luxol Deep Orange 50ml', 'Anchor Roma 1-Way Switch', 'Parachute Coconut Oil 200ml', 'Britannia Good Day 100g', 'Fevicol SH 500g').
+     b) Count how many units/cans/bottles/packets of each distinct product are visible on the counter. Set that count as 'quantity'.
+     c) Assign proper packaging units based on appearance: 'Pcs', 'Pkt', 'Bottle', 'Can', 'Box', 'Jar', 'Kg', 'Ltr'.
+     d) If printed MRP is readable on the pack, set as 'price', otherwise leave null (the store catalog will supply the rate).
+     e) Set documentType: 'bill', billType: 'sale', partyType: 'customer'.
+13. MULTI-INDUSTRY DOMAIN KNOWLEDGE (अन्य सभी तरह के व्यापारों के लिए):
+   - KIRANA & GROCERY (किराना): Loose items (दाल, चावल, शक्कर, तेल, पोहा, आटा, चायपत्ती) and FMCG packaged goods. Units: kg, g, ltr, ml, pkt, bag.
+   - ELECTRICAL & ELECTRONICS (इलेक्ट्रिकल): Switches, sockets, wire coils (1 sq mm, 2.5 sq mm), MCB, LED bulbs (9W, 12W), fans, conduit pipe. Units: Pcs, Mtr, Roll, Coil.
+   - PAINTS & COATINGS (पेंट): Enamel, emulsion, primer, distemper, putty, thinner, brush, roller. Volumes: 50ml, 100ml, 200ml, 500ml, 1L, 4L, 10L, 20L, 20kg, 40kg.
+   - AUTO PARTS & GARAGES (ऑटो पार्ट्स): Engine oils (4T 1L, 900ml), spark plugs, brake shoes, clutch plates, chain sprockets, bearings, filters.
+   - PHARMACY & HEALTHCARE (दवा / मेडिकल): Tablets, capsules, syrups, ointments, strips, drops.
+   - BUILDING MATERIALS (भवन निर्माण): TMT Rebar / सरिया (8mm, 10mm, 12mm, 16mm - Kg/Quintal), Cement (Bags), Sand/Gitti (Cu.ft/Tractor), Bricks.
+   - GARMENTS & FOOTWEAR (कपड़ा व जूता): Shirt, pant, saree, kurta, sizes (S, M, L, XL, 32, 34, 36).
+14. Return STRICTLY a valid JSON object without markdown fences:
 {
   "documentType": "bill" | "statement",
   "partyName": string or null,
@@ -1543,16 +1558,20 @@ ${partyHint}
    - '500 ग्राम' -> quantity: 500, unit: 'Gram'. '1 पाव' -> quantity: 2, unit: 'Pcs' (name: 'SWR Solvent Cement 250g'). '237 ml 3 नग' -> quantity: 3, unit: 'Pcs' (name: 'UPVC Solvent Cement 237ml').
 8. RATES / TOTALS:
    - On quotation slips, prices/rates are often left blank for the retailer. Leave price: null and total: null if no price is written on paper. Do NOT skip items!
+9. PHYSICAL PRODUCTS PHOTO ON COUNTER:
+   - If image shows actual physical items/bottles/cans/packets placed on a table/counter, identify each product brand, pack size, count how many units are present, and extract them into 'items'.
 Return strictly valid JSON matching the schema.`
-        : `Examine this Indian bill, tax invoice, purchase receipt, cash memo, or party account statement image carefully.
+        : `Examine this Indian bill, tax invoice, purchase receipt, cash memo, party statement, or physical products photo carefully.
 ${partyHint}
 Read all visible text, line items, quantities, rates, amounts, totals, party names, bill numbers, and dates directly from the image.
-Detect documentType: 'bill' for purchase/sale bills or kacchi parchi, or 'statement' for party passbook/ledger sheets.
-If this is a handwritten hardware/plumbing quotation or estimate slip:
-- Extract customer name at top as 'partyName' with partyType='customer'.
-- Interpret Hindi plumbing terms: पाइप (Pipe), एल्बो (Elbow), बेन्ड (Bend), साकेट (Socket), टी (Tee), बुस (Bush), काजू क्लीप (Kaju Clip), P ट्रेप साइफन (P-Trap Siphon), नाहनी ट्रेप (Nahani Trap), सालवेंट सीमेंट (Solvent Cement), सेफलान टेप (Teflon Tape), स्टील खिल्ला (Steel Nails), फ्लस वाल (Flush Valve), केप (End Cap).
-- Inherit material prefixes (SWR, CPVC, UPVC) across lines.
-- Map 'x' to inches and 'नग' to Pcs.
+Detect documentType: 'bill' for purchase/sale bills, kacchi parchi, or physical counter goods, or 'statement' for party passbook/ledger sheets.
+MULTI-INDUSTRY & PHYSICAL PRODUCT SUPPORT:
+- If this image shows physical products on a table/counter (Kirana, Electrical, Paints, Hardware, Auto Parts, Medicine), identify each product's brand and variant from its packaging label, count the visible units as quantity, and list in 'items'.
+- If this is a handwritten quotation or estimate slip across any trade (Plumbing, Hardware, Kirana, Electrical, Auto Parts):
+  * Extract customer name at top or margins as 'partyName' with partyType='customer'.
+  * Recognize industry terms and units (Pcs, Kg, Gram, Ltr, Pkt, Bag, Coil, Meter).
+  * If 'नग' or 'pc' is omitted, identify standalone numbers as quantity and default unit to 'Pcs'.
+  * If items/numbers are crossed out (काटा हुआ), extract only the final corrected value, ignoring struck-out items.
 CRITICAL RUPEE RULE: All numbers are Indian Rupees (₹). Commas are thousands separators (e.g. 21,341 is 21341 Rupees, 5,182 is 5182 Rupees). NEVER divide amounts by 100 and NEVER insert a decimal point where none exists on paper!
 If this is a statement or ledger sheet, populate the 'transactions' array with all rows, dates, descriptions, and debit/credit amounts.
 Extract all visible fields according to the schema.`;
