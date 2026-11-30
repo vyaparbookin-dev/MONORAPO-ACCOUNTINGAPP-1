@@ -87,7 +87,7 @@ MOBILE_APP_TREE.txt
 .DS_Store
 Thumbs.db
 release_artifacts/
-apps/web/public/downloads/
+# apps/web/public/downloads/
 
 supabase/.temp/
 
