@@ -756,7 +756,125 @@ class StorageManager {
   }
 
   // ==========================================
-  // 4. AUTOMATIC LEGACY MIGRATION ENGINE
+  // 4. PRODUCTS & INVENTORY REPOSITORY (Offline-First)
+  // ==========================================
+
+  getProducts(companyId) {
+    if (typeof localStorage === "undefined") return [];
+    const cid = String(companyId || localStorage.getItem("companyId") || "default").trim();
+    const primaryKey = this.getKey("products", cid);
+
+    const cached = this.memoryCache.get(primaryKey);
+    if (cached && (Date.now() - cached.ts < 5000)) return cached.data;
+
+    const candidateKeys = [
+      primaryKey,
+      cid && cid !== "default" ? `vb_local_products_${cid}` : null,
+      "vb_local_products",
+      "products"
+    ].filter(Boolean);
+
+    for (const k of candidateKeys) {
+      try {
+        const stored = localStorage.getItem(k);
+        if (stored) {
+          const parsed = JSON.parse(stored);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            this.memoryCache.set(primaryKey, { data: parsed, ts: Date.now() });
+            return parsed;
+          }
+        }
+      } catch (e) {}
+    }
+    return [];
+  }
+
+  saveProducts(companyId, productsList = []) {
+    if (typeof localStorage === "undefined" || !Array.isArray(productsList)) return [];
+    const cid = String(companyId || localStorage.getItem("companyId") || "default").trim();
+    const primaryKey = this.getKey("products", cid);
+
+    const pruned = productsList.map(p => ({
+      _id: p._id || p.id,
+      id: p._id || p.id,
+      name: p.name || "",
+      category: p.category || "",
+      brand: p.brand || "",
+      sellingPrice: Number(p.sellingPrice || p.salePrice || 0),
+      wholesalePrice: Number(p.wholesalePrice || p.sellingPrice || 0),
+      dealerPrice: Number(p.dealerPrice || p.p3Rate || p.sellingPrice || 0),
+      costPrice: Number(p.costPrice || p.purchasePrice || 0),
+      currentStock: Number(p.currentStock || p.stock || 0),
+      unit: p.unit || "PC",
+      hsnCode: p.hsnCode || p.hsn || "",
+      gstRate: Number(p.gstRate || 0),
+      barcode: p.barcode || "",
+      sku: p.sku || "",
+      aliases: p.aliases || []
+    }));
+
+    const serialized = JSON.stringify(pruned);
+    this.safeSetItem(primaryKey, serialized);
+    if (cid && cid !== "default") {
+      this.safeSetItem(`vb_local_products_${cid}`, serialized);
+    }
+    this.safeSetItem("vb_local_products", serialized);
+    this.memoryCache.set(primaryKey, { data: pruned, ts: Date.now() });
+    return pruned;
+  }
+
+  // ==========================================
+  // 5. QUOTATIONS REPOSITORY (Offline-First)
+  // ==========================================
+
+  getQuotations(companyId) {
+    if (typeof localStorage === "undefined") return [];
+    const cid = String(companyId || localStorage.getItem("companyId") || "default").trim();
+    const primaryKey = this.getKey("quotations", cid);
+    try {
+      const stored = localStorage.getItem(primaryKey);
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch (e) {}
+    return [];
+  }
+
+  saveQuotations(companyId, quotationsList = []) {
+    if (typeof localStorage === "undefined" || !Array.isArray(quotationsList)) return [];
+    const cid = String(companyId || localStorage.getItem("companyId") || "default").trim();
+    const primaryKey = this.getKey("quotations", cid);
+    const serialized = JSON.stringify(quotationsList);
+    this.safeSetItem(primaryKey, serialized);
+    return quotationsList;
+  }
+
+  // ==========================================
+  // 6. COMPANY PROFILE REPOSITORY (Offline-First)
+  // ==========================================
+
+  getCompany(companyId) {
+    if (typeof localStorage === "undefined") return null;
+    const cid = String(companyId || localStorage.getItem("companyId") || "default").trim();
+    const primaryKey = this.getKey("company_profile", cid);
+    try {
+      const stored = localStorage.getItem(primaryKey);
+      if (stored) return JSON.parse(stored);
+    } catch (e) {}
+    return null;
+  }
+
+  saveCompany(companyId, companyData) {
+    if (typeof localStorage === "undefined" || !companyData) return null;
+    const cid = String(companyId || localStorage.getItem("companyId") || "default").trim();
+    const primaryKey = this.getKey("company_profile", cid);
+    this.safeSetItem(primaryKey, JSON.stringify(companyData));
+    return companyData;
+  }
+
+  // ==========================================
+  // 7. AUTOMATIC LEGACY MIGRATION ENGINE
   // ==========================================
 
   runAutoMigration(companyId) {

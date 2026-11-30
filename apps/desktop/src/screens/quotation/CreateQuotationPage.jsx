@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import api from '../../services/api';
 import Loader from '../../components/Loader';
+import storageManager from '../../services/storageManager';
 
 export default function CreateQuotationPage() {
   const navigate = useNavigate();
@@ -89,7 +90,21 @@ export default function CreateQuotationPage() {
   // Fetch initial data
   useEffect(() => {
     const fetchData = async () => {
-      setLoading(true);
+      const coId = localStorage.getItem('companyId') || 'default';
+      const cachedParties = storageManager.getParties(coId);
+      const cachedProducts = storageManager.getProducts(coId);
+      const cachedCompany = storageManager.getCompany(coId);
+
+      if (cachedParties && cachedParties.length > 0) setParties(cachedParties);
+      if (cachedProducts && cachedProducts.length > 0) setProducts(cachedProducts);
+      if (cachedCompany) setCurrentCompany(cachedCompany);
+
+      if (!id && (cachedParties.length > 0 || cachedProducts.length > 0)) {
+        setLoading(false);
+      } else {
+        setLoading(true);
+      }
+
       try {
         const [partiesRes, productsRes, companyRes] = await Promise.all([
           api.get('/api/parties').catch(() => ({ parties: [] })),
@@ -99,13 +114,21 @@ export default function CreateQuotationPage() {
 
         const loadedParties = partiesRes.parties || partiesRes.data?.parties || [];
         const loadedProducts = productsRes.products || productsRes.data?.products || [];
-        setParties(loadedParties);
-        setProducts(loadedProducts);
+        if (loadedParties.length > 0) {
+          setParties(loadedParties);
+          storageManager.saveParties(coId, loadedParties);
+        }
+        if (loadedProducts.length > 0) {
+          setProducts(loadedProducts);
+          storageManager.saveProducts(coId, loadedProducts);
+        }
 
         if (companyRes?.companies && companyRes.companies.length > 0) {
           setCurrentCompany(companyRes.companies[0]);
+          storageManager.saveCompany(coId, companyRes.companies[0]);
         } else if (companyRes?.company) {
           setCurrentCompany(companyRes.company);
+          storageManager.saveCompany(coId, companyRes.company);
         }
 
         if (id) {
@@ -662,10 +685,33 @@ export default function CreateQuotationPage() {
         alert('✅ नया कोटेशन सफलतापूर्वक सेव हो गया!');
       }
 
+      const coId = localStorage.getItem('companyId') || 'default';
+      if (savedQuotation) {
+        const localQuotations = storageManager.getQuotations(coId);
+        const qId = savedQuotation._id || savedQuotation.id || id;
+        const updated = [savedQuotation, ...localQuotations.filter(q => (q._id || q.id) !== qId)];
+        storageManager.saveQuotations(coId, updated);
+      }
+
       navigate('/quotations');
     } catch (err) {
-      console.error('Failed to save quotation:', err);
-      alert('कोटेशन सेव करने में त्रुटि: ' + (err.response?.data?.message || err.message));
+      console.error('Failed to save quotation online, saving offline:', err);
+      // Offline fallback: save locally so user work is NEVER lost!
+      const coId = localStorage.getItem('companyId') || 'default';
+      const localQuotations = storageManager.getQuotations(coId);
+      const offlineId = id || `offline_quot_${Date.now()}`;
+      const offlineQuotation = {
+        ...payload,
+        _id: offlineId,
+        id: offlineId,
+        isOfflineCreated: true,
+        synced: false,
+        createdAt: new Date().toISOString()
+      };
+      const updated = [offlineQuotation, ...localQuotations.filter(q => (q._id || q.id) !== offlineId)];
+      storageManager.saveQuotations(coId, updated);
+      alert('📶 इंटरनेट धीमा या बंद होने के कारण कोटेशन आपके डिवाइस पर सुरक्षित (Offline) सेव कर लिया गया है। इंटरनेट कनेक्ट होते ही यह अपने आप सिंक हो जाएगा!');
+      navigate('/quotations');
     } finally {
       setSaving(false);
     }

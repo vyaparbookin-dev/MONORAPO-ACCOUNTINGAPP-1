@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import api from '../../services/api';
 import Loader from '../../components/Loader';
+import storageManager from '../../services/storageManager';
 
 export default function QuotationListPage() {
   const navigate = useNavigate();
@@ -29,12 +30,27 @@ export default function QuotationListPage() {
   const [actionLoadingId, setActionLoadingId] = useState(null);
 
   const fetchQuotations = async () => {
-    setLoading(true);
+    const coId = localStorage.getItem('companyId') || 'default';
+    const cached = storageManager.getQuotations(coId);
+    if (cached && cached.length > 0) {
+      setQuotations(cached);
+      setLoading(false);
+    } else {
+      setLoading(true);
+    }
+
     try {
       const res = await api.get('/api/quotations');
-      setQuotations(res.data.data || []);
+      const list = res.data?.data || res.data || [];
+      if (Array.isArray(list)) {
+        // Merge offline created quotations that have not synced yet
+        const pendingOffline = (cached || []).filter(q => q.isOfflineCreated && !list.some(sq => (sq._id || sq.id) === (q._id || q.id)));
+        const combined = [...pendingOffline, ...list];
+        setQuotations(combined);
+        storageManager.saveQuotations(coId, combined);
+      }
     } catch (err) {
-      console.error("Failed to fetch quotations", err);
+      console.error("Failed to fetch quotations from server:", err);
     } finally {
       setLoading(false);
     }

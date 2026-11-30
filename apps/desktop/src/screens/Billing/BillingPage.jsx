@@ -31,6 +31,7 @@ import {
   CreditCard
 } from "lucide-react";
 import api from "../../services/api";
+import storageManager from "../../services/storageManager";
 import { useNavigate } from "react-router-dom";
 import BarcodeScanner from "../../components/BarcodeScanner";
 import SchemeApplyModel from "./SchemeApplyModel";
@@ -326,10 +327,18 @@ export default function BillingPage() {
   }, [newItem.name, formData.partyId, bills]);
 
   const loadParties = async () => {
+    const coId = localStorage.getItem('companyId') || 'default';
+    const cachedParties = storageManager.getParties(coId);
+    if (cachedParties && cachedParties.length > 0) {
+      setParties(cachedParties);
+    }
     try {
       const response = await api.get('/api/party');
       const data = response.parties || response.data?.parties || response;
-      setParties(Array.isArray(data) ? data : []);
+      if (Array.isArray(data)) {
+        setParties(data);
+        storageManager.saveParties(coId, data);
+      }
     } catch (err) {
       console.error("Error loading parties:", err);
     }
@@ -359,26 +368,44 @@ export default function BillingPage() {
   };
 
   const loadInventory = async () => {
+    const coId = localStorage.getItem('companyId') || 'default';
+    const cachedProducts = storageManager.getProducts(coId);
+    if (cachedProducts && cachedProducts.length > 0) {
+      setInventory(cachedProducts);
+    }
     try {
       const response = await api.get("/api/inventory");
-      const data = response.data?.products || response.data || [];
-      setInventory(Array.isArray(data) ? data : []);
+      const data = response.data?.products || response.products || response.data || [];
+      if (Array.isArray(data)) {
+        setInventory(data);
+        storageManager.saveProducts(coId, data);
+      }
     } catch (err) {
       console.error("Error loading inventory:", err);
     }
   };
 
   const loadBills = async (pageNumber = 1) => {
+    const coId = localStorage.getItem('companyId') || 'default';
+    if (pageNumber === 1) {
+      const cachedBills = storageManager.getBills(coId);
+      if (cachedBills && cachedBills.length > 0) {
+        setBills(cachedBills);
+      }
+    }
     try {
-      if (pageNumber === 1) setLoading(true);
-      else setLoadingMore(true);
+      if (pageNumber === 1 && (!bills || bills.length === 0)) setLoading(true);
+      else if (pageNumber > 1) setLoadingMore(true);
 
       const response = await api.get(`/api/billing?page=${pageNumber}&limit=500`);
       const fetchedBills = response?.bills || response?.data?.bills || (Array.isArray(response?.data) ? response.data : (Array.isArray(response) ? response : []));
       const totalPages = response?.pages || response?.pagination?.totalPages || 1;
 
       if (pageNumber === 1) {
-        setBills(Array.isArray(fetchedBills) ? fetchedBills : []);
+        if (Array.isArray(fetchedBills)) {
+          setBills(fetchedBills);
+          storageManager.saveBills(coId, fetchedBills);
+        }
       } else {
         setBills(prev => [...prev, ...(Array.isArray(fetchedBills) ? fetchedBills : [])]);
       }
@@ -488,6 +515,11 @@ export default function BillingPage() {
           payload.billImageUrl = handoverPhoto;
         }
         const res = await api.post("/api/billing", payload);
+        const savedBill = res.data?.bill || res.bill || res.data;
+        if (savedBill) {
+          const coId = localStorage.getItem('companyId') || 'default';
+          storageManager.saveBill(coId, savedBill);
+        }
         if (res.data?.bill && (res.data?.udharProtection?.isUdharProtected || formData.status === "issued")) {
           setUdharBillData({
             ...res.data.bill,
@@ -501,17 +533,34 @@ export default function BillingPage() {
       resetForm();
     } catch (err) {
       console.error("Error saving bill:", err);
+      const coId = localStorage.getItem('companyId') || 'default';
+      const offlineId = editingId || `offline_bill_${Date.now()}`;
+      const offlineBill = {
+        ...payload,
+        _id: offlineId,
+        id: offlineId,
+        billNumber: payload.billNumber || `OFFLINE-${Date.now().toString().slice(-4)}`,
+        isOfflineCreated: true,
+        synced: false,
+        createdAt: new Date().toISOString()
+      };
+      storageManager.saveBill(coId, offlineBill);
+      alert('📶 इंटरनेट धीमा या बंद होने के कारण बिल सुरक्षित (Offline) सेव कर लिया गया है!');
+      loadBills(1);
+      resetForm();
     }
   };
 
   const handleDelete = async (id) => {
     if (window.confirm("Are you sure you want to delete this bill?")) {
+      const coId = localStorage.getItem('companyId') || 'default';
       try {
         await api.delete(`/api/billing/${id}`);
-        loadBills(1);
       } catch (err) {
-        console.error("Error deleting bill:", err);
+        console.error("Error deleting bill from server:", err);
       }
+      storageManager.deleteBill(coId, id);
+      loadBills(1);
     }
   };
 
