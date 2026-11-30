@@ -540,18 +540,30 @@ export function parseLineItems(rawText) {
       }
     }
 
-    // Flexible Single Trailing/Leading Quantity (When 'नग' / 'pc' is omitted on slips)
-    // e.g. "4\" Pipe 17", "4\" एल्बो 16", "1 1/2\" x 1\" Bush 3", "Teflon Tape 8", "10 - 1\" Pipe"
-    const singleTrailingMatch = line.match(/^(.+?)(?:\s*[:\-–]\s*|\s+)(\d{1,4})(?:\s*(?:नग|pcs?|nos?|pkts?))?$/i);
+    // Flexible Single Trailing/Leading Quantity (When 'नग' / 'pc' is omitted on slips, or weights like '500 ग्राम')
+    // e.g. "4\" Pipe 17", "4\" एल्बो 16", "1 1/2\" x 1\" Bush 3", "Teflon Tape 8", "स्टील खिल्ला 500 ग्राम"
+    const singleTrailingMatch = line.match(/^(.+?)(?:\s*[:\-–]\s*|\s+)(\d{1,4}(?:\.\d+)?)\s*(नग|pcs?|nos?|pkts?|packets?|ग्राम|gm|g|किलो|kgs?|kg|लीटर|ltr|l|ml|मीटर|mtr|m|फिट|ft|feet|बंडल|bundle|रोल|roll|पेटी|box)?$/i);
     if (singleTrailingMatch) {
       const rawName = singleTrailingMatch[1].trim();
-      const q = parseInt(singleTrailingMatch[2], 10);
-      if (rawName.length >= 2 && !/^\d+$/.test(rawName) && q > 0 && q < 10000) {
+      const q = parseFloat(singleTrailingMatch[2]);
+      const matchedUnit = (singleTrailingMatch[3] || "").toLowerCase();
+      let normalizedUnit = "Pcs";
+      if (/ग्राम|gm|g\b/i.test(matchedUnit)) normalizedUnit = "Gram";
+      else if (/किलो|kg/i.test(matchedUnit)) normalizedUnit = "Kg";
+      else if (/लीटर|ltr|l\b/i.test(matchedUnit)) normalizedUnit = "Ltr";
+      else if (/ml/i.test(matchedUnit)) normalizedUnit = "ml";
+      else if (/मीटर|mtr|m\b/i.test(matchedUnit)) normalizedUnit = "Mtr";
+      else if (/फिट|ft|feet/i.test(matchedUnit)) normalizedUnit = "Ft";
+      else if (/बंडल|bundle/i.test(matchedUnit)) normalizedUnit = "Bundle";
+      else if (/रोल|roll/i.test(matchedUnit)) normalizedUnit = "Roll";
+      else if (/पेटी|box/i.test(matchedUnit)) normalizedUnit = "Box";
+
+      if (rawName.length >= 2 && !/^\d+$/.test(rawName) && q > 0 && q < 100000) {
         items.push({
           rawName,
           hsn: "",
           qty: q,
-          unit: "Pcs",
+          unit: normalizedUnit,
           rate: 0,
           amount: 0
         });
@@ -559,16 +571,28 @@ export function parseLineItems(rawText) {
       }
     }
 
-    const leadingQtyMatch = line.match(/^(\d{1,4})\s*(?:नग|pcs?|nos?|pkts?)?\s*[:\-–]\s*(.+)$/i);
+    const leadingQtyMatch = line.match(/^(\d{1,4}(?:\.\d+)?)\s*(नग|pcs?|nos?|pkts?|packets?|ग्राम|gm|g|किलो|kgs?|kg|लीटर|ltr|l|ml|मीटर|mtr|m|फिट|ft|feet|बंडल|bundle|रोल|roll|पेटी|box)?\s*[:\-–]\s*(.+)$/i);
     if (leadingQtyMatch) {
-      const q = parseInt(leadingQtyMatch[1], 10);
-      const rawName = leadingQtyMatch[2].trim();
-      if (rawName.length >= 2 && !/^\d+$/.test(rawName) && q > 0 && q < 10000) {
+      const q = parseFloat(leadingQtyMatch[1]);
+      const matchedUnit = (leadingQtyMatch[2] || "").toLowerCase();
+      let normalizedUnit = "Pcs";
+      if (/ग्राम|gm|g\b/i.test(matchedUnit)) normalizedUnit = "Gram";
+      else if (/किलो|kg/i.test(matchedUnit)) normalizedUnit = "Kg";
+      else if (/लीटर|ltr|l\b/i.test(matchedUnit)) normalizedUnit = "Ltr";
+      else if (/ml/i.test(matchedUnit)) normalizedUnit = "ml";
+      else if (/मीटर|mtr|m\b/i.test(matchedUnit)) normalizedUnit = "Mtr";
+      else if (/फिट|ft|feet/i.test(matchedUnit)) normalizedUnit = "Ft";
+      else if (/बंडल|bundle/i.test(matchedUnit)) normalizedUnit = "Bundle";
+      else if (/रोल|roll/i.test(matchedUnit)) normalizedUnit = "Roll";
+      else if (/पेटी|box/i.test(matchedUnit)) normalizedUnit = "Box";
+
+      const rawName = leadingQtyMatch[3].trim();
+      if (rawName.length >= 2 && !/^\d+$/.test(rawName) && q > 0 && q < 100000) {
         items.push({
           rawName,
           hsn: "",
           qty: q,
-          unit: "Pcs",
+          unit: normalizedUnit,
           rate: 0,
           amount: 0
         });
