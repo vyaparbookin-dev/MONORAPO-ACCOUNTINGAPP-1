@@ -31,6 +31,7 @@ import { supabase } from "../config/supabase.js";
 import { getBillsFromSupabase, getBillByIdFromSupabase } from "../services/supabaseReadService.js";
 import { scanBillToEntry } from "../bill-scanner/index.js";
 import { parseBillMetadata, parseLineItems, parseStatementRows, parseStatementReport } from "../bill-scanner/ocrExtractor.js";
+import { findSmartHardwareMatch as sharedFindHardwareMatch } from "../../../../packages/shared/src/utils/hardwareProductMatcher.js";
 
 export const createBill = async (req, res) => {
   try {
@@ -1073,6 +1074,7 @@ export const parseBillImage = async (req, res) => {
     // --- END LICENSING CHECK ---
 
     const openAiKey = req.body?.openaiApiKey || process.env.OPENAI_API_KEY;
+    const geminiKey = req.body?.geminiApiKey || process.env.GEMINI_API_KEY;
 
     // Helper to robustly clean & parse numeric currency amounts (handles "1,500.00", "₹1,500", "1500/-", "1500 Dr", objects, etc.)
     const parseAmountClean = (val) => {
@@ -1252,66 +1254,8 @@ CRITICAL ZERO-HALLUCINATION RULES:
       }
     }
 
-    // Enhanced Smart Hardware & Plumbing Product Matcher
-    const findSmartHardwareMatch = (rawItemName, catalog) => {
-      if (!rawItemName || !catalog || catalog.length === 0) return null;
-      const cleanRawName = String(rawItemName).toLowerCase().trim();
-
-      // 1. Exact match or alias
-      let matched = catalog.find(p => {
-        const pName = (p.name || '').toLowerCase().trim();
-        if (pName === cleanRawName) return true;
-        if (Array.isArray(p.aliases) && p.aliases.some(a => String(a).toLowerCase().trim() === cleanRawName)) return true;
-        return false;
-      });
-      if (matched) return matched;
-
-      // 2. Hindi Hardware Terms & Dimension Normalization
-      const normalized = cleanRawName
-        .replace(/पाइप|पाईप/g, 'pipe')
-        .replace(/एल्बो/g, 'elbow')
-        .replace(/बेन्ड|हाप बेन्ड|बैंड|हाफ बैंड/g, 'bend')
-        .replace(/साकेट|सॉकेट/g, 'socket')
-        .replace(/ब्रास टी/g, 'brass tee')
-        .replace(/ब्रास एल्बो/g, 'brass elbow')
-        .replace(/\bटी\b/g, 'tee')
-        .replace(/बुस|बुश/g, 'bush')
-        .replace(/काजू क्लीप|क्लिप/g, 'clip')
-        .replace(/साइफन|ट्रेप|नाहनी/g, 'trap')
-        .replace(/सालवेंट/g, 'solvent')
-        .replace(/सेफलान|टेफलोन/g, 'teflon')
-        .replace(/खिल्ला/g, 'nail')
-        .replace(/फ्लस वाल|फ्लश वाल्व/g, 'flush valve')
-        .replace(/केप|कैप/g, 'cap')
-        .replace(/डेढ़/g, '1 1/2')
-        .replace(/सवा/g, '1 1/4')
-        .replace(/ढाई/g, '2 1/2')
-        .replace(/पौना/g, '3/4')
-        .replace(/आधा/g, '1/2');
-
-      // 3. Token overlap matching against product name & category
-      const tokens = normalized.split(/[\s,._\-/x*"]+/).filter(t => t.length >= 2);
-      if (tokens.length > 0) {
-        let bestScore = 0;
-        let bestProd = null;
-        for (const p of catalog) {
-          const pName = (p.name || '').toLowerCase();
-          const pCat = (p.category || '').toLowerCase();
-          const fullText = `${pName} ${pCat}`;
-          let matches = 0;
-          for (const t of tokens) {
-            if (fullText.includes(t)) matches++;
-          }
-          const score = matches / tokens.length;
-          if (score >= 0.4 && score > bestScore) {
-            bestScore = score;
-            bestProd = p;
-          }
-        }
-        if (bestProd) return bestProd;
-      }
-      return null;
-    };
+    // Enhanced Size-Aware Hardware & Plumbing Product Matcher (from @repo/shared)
+    const findSmartHardwareMatch = (rawItemName, catalog) => sharedFindHardwareMatch(rawItemName, catalog);
 
     const parseSingleImage = async (b64) => {
       let mimeType = "image/jpeg";
@@ -1514,53 +1458,40 @@ Return strictly valid JSON matching the schema.`
 This image is a handwritten hardware/plumbing quotation slip, plumber requirement slip, or kacchi parchi.
 Set documentType: 'bill', billType: 'sale', partyType: 'customer'.
 ${partyHint}
+0. FOREGROUND SLIP ONLY (EXTREMELY IMPORTANT):
+   - The handwritten paper sheet may lie on top of a printed desk mat, brochure, price list, or fittings catalogue (for example a 'FLOREX / u-PVC BRASS FITTINGS' chart with Pro.Code UF005/UF008, Inch, Bag Packing, Rate/pcs).
+   - COMPLETELY IGNORE every printed table, chart, header, product code, or background photo OUTSIDE the handwritten paper slip! Extract ONLY the handwritten rows on the lined/ruled paper itself!
 1. CUSTOMER / PARTY NAME:
    - Check the top, margins, or title line of the slip for a customer, plumber, or contractor name (e.g. 'D.P. SAHU', 'श्री ...'). Extract it as 'partyName'.
-2. STRIKETHROUGHS & OVERWRITES (काट कर दोबारा लिखना - अत्यंत महत्वपूर्ण):
-   - In real slips, quantities, items, or whole lines are often crossed out / struck through (काटना) when revised.
-   - NEVER extract a crossed-out / struck-through (काटा हुआ) number or word.
-   - If a quantity is crossed out and a new quantity is written beside/above/below it (e.g. '~~15~~ 12' or '15' struck through and '12' written), EXTRACT ONLY THE REPLACEMENT NUMBER (12).
-   - If an entire row/line has a line through it or an 'X', DISCARD THAT ROW COMPLETELY; do NOT include it in 'items'.
-3. FREE-FORM & MULTI-COLUMN LAYOUTS (अलग-अलग लेआउट):
-   - Multi-Column Slips: If items are listed in 2 or 3 parallel vertical columns side-by-side on the page, read all columns (Column 1, then Column 2, etc.) top-to-bottom. Do NOT stop after column 1!
-   - Multiple Items on One Line: If a single line contains two items separated by commas, hyphens, slashes, or spacing (e.g. '4" पाइप 10 नग, 4" एल्बो 8 नग'), extract each as a SEPARATE item.
-   - Multi-Line Wraps: If a single item's size, fitting name, or quantity spans multiple lines, merge them into one item.
-4. ARBITRARY WORD & SIZE ORDER (साइज आगे, पीछे या बीच में):
-   - The word order varies freely:
-     * [Size] [Item] [Qty] (e.g. '4" एल्बो 10 नग')
-     * [Item] [Size] [Qty] (e.g. 'एल्बो 4" 10 नग')
-     * [Qty] [Item] [Size] (e.g. '10 नग 1" पाइप')
-     * [Qty] [Size] [Item] (e.g. '10 नग एल्बो 1"')
-   - Size can appear anywhere in the line.
-   - Fractional Hindi sizes: 'आधा इंच' (1/2"), 'पौना इंच' (3/4"), 'सवा इंच' (1 1/4"), 'डेढ़ इंच' (1 1/2"), 'ढाई इंच' (2 1/2").
-   - Always synthesize into clean standard name: '[Material] [Size] [Item Name]' (e.g. 'UPVC 1 1/2" Elbow', 'SWR 4" Pipe').
-5. HINDI / HINGLISH PLUMBING & HARDWARE ITEMS:
-   - Plumbers commonly write items in Hindi Devanagari or Hinglish:
-     * पाइप / पाईप = Pipe
-     * एल्बो = Elbow, बेन्ड / बैंड = Bend, हाप बेन्ड = Half Bend (45° bend)
-     * साकेट / सॉकेट = Socket / Coupler
-     * टी = Tee, ब्रास टी = Brass Tee, ब्रास एल्बो = Brass Elbow
-     * बुस / बुश = Bush / Reducer Bushing
-     * काजू क्लीप / क्लिप = Kaju Clip / Saddle
-     * P ट्रेप साइफन = P-Trap Siphon, नाहनी ट्रेप = Nahani Trap
-     * सालवेंट / सालवेंट सीमेंट = Solvent Cement
-     * सेफलान टेप / टेफलोन टेप = Teflon Tape
-     * स्टील खिल्ला = Steel Nails / Clamps
-     * फ्लस वाल / वाल्व = Flush Valve
-     * केप / कैप = End Cap
-     * MTA = Male Threaded Adaptor, FTA = Female Threaded Adaptor
-6. MATERIAL PREFIX INHERITANCE:
-   - Slips often group items under material headers: SWR, CPVC, UPVC, PVC, GI.
-   - When an item line mentions a material (e.g. 'SWR 4x पाइप'), keep that material prefix for subsequent items (e.g. '4 x बेन्ड' -> 'SWR 4" Bend', '4 x साकेट' -> 'SWR 4" Socket') until a new material header appears (e.g. 'CPVC 1 x पाइप' -> switch to CPVC, 'UPVC 1 1/2 x पाइप' -> switch to UPVC).
-7. SIZES & QUANTITIES (WHEN 'नग' / 'PC' IS OMITTED):
-   - Dimension: Numbers with '"', ''', 'x', 'X', fractions (1/2, 3/4), 'mm', 'inch', 'इंच' are the SIZE (e.g. 4", 1 1/2", 1 x 1/2).
-   - Standalone count: When 'नग' or 'pc' is NOT written (e.g. '4" Pipe 17', '4" एल्बो 16', '1 1/2" Tee 6', '10 - 1" Pipe', 'Teflon Tape 8'), extract the standalone number as 'quantity' and default unit to 'Pcs'!
-   - Implicit 1: When no count is written at all (e.g. 'सेफलान टेप'), default quantity: 1, unit: 'Pcs'.
-   - '500 ग्राम' -> quantity: 500, unit: 'Gram'. '1 पाव' -> quantity: 2, unit: 'Pcs' (name: 'SWR Solvent Cement 250g'). '237 ml 3 नग' -> quantity: 3, unit: 'Pcs' (name: 'UPVC Solvent Cement 237ml').
-8. RATES / TOTALS:
-   - On quotation slips, prices/rates are often left blank for the retailer. Leave price: null and total: null if no price is written on paper. Do NOT skip items!
-9. PHYSICAL PRODUCTS PHOTO ON COUNTER:
-   - If image shows actual physical items/bottles/cans/packets placed on a table/counter, identify each product brand, pack size, count how many units are present, and extract them into 'items'.
+2. STRIKETHROUGHS & OVERWRITES (काट कर दोबारा लिखना):
+   - NEVER extract a crossed-out / struck-through number or word.
+   - If a quantity is crossed out and a new quantity is written beside it, EXTRACT ONLY THE REPLACEMENT NUMBER.
+   - If an entire line is crossed out or marked 'X', DISCARD THAT ROW completely.
+3. PLUMBING 'x' MEANS INCH SIZE, NOT QUANTITY (अत्यंत महत्वपूर्ण):
+   - Plumbers write '4x पाइप 7 नग', '4 x बेन्ड 16 नग', '1 1/2 x एल्बो 10 नग', '1 x 1/2 x ब्रास एल्बो 6 नग', '3x4 नहनीटेप 8 नग', '1 x काजुक्लीप 8 नग'.
+   - Here '4x', '3x', '1x', '1 1/2 x' BEFORE the item is the PIPE SIZE IN INCHES (4", 3", 1", 1 1/2"), NEVER the quantity!
+   - '3x4' or '1 x 1/2' or '1 1/2 x 1' is a reducer size (3"x4", 1"x1/2", 1 1/2"x1").
+   - The ACTUAL QUANTITY is the number near the end of the line (often followed by 'नग', 'पिस', 'pc', 'gram', 'kg', e.g. '7 नग' -> quantity: 7).
+4. MATERIAL SECTION INHERITANCE (SWR / CPVC / UPVC):
+   - Slips group items under material headers like SWR, CPVC, UPVC, PVC, GI.
+   - Once a line starts with 'SWR 4x पाइप', keep 'SWR' for the following lines ('4 x बेन्ड' -> 'SWR 4" Bend', '4 x साकेट' -> 'SWR 4" Socket', '3 x हाप बेन्ड' -> 'SWR 3" Half Bend') until the material header changes (e.g. 'CPVC 1x पाइप' switches to CPVC, 'UPVC 1 1/2 x पाइप' switches to UPVC).
+5. HINDI / HINGLISH PLUMBING VOCABULARY:
+   - पाइप / पाईप = Pipe
+   - एल्बो = Elbow, बेन्ड = Bend, हाप बेन्ड / हाफ बेन्ड = Half Bend
+   - साकेट = Socket, टी = Tee, बुस = Bush, केप = End Cap
+   - ब्रास एल्बो = Brass Elbow, ब्रास टी = Brass Tee
+   - नहनीटेप / नहनी टेप = Nahani Trap
+   - P टेप साईफन / पी ट्रेप = P-Trap Siphon
+   - काजुक्लीप / काजू क्लिप = Kaju Clip / Saddle Clip
+   - सेफलान टेप = Teflon Tape, स्टील खिल्ला = Steel Nails
+   - फ्लसवाल = Flush Valve, MTA = MTA, FTA = FTA
+   - साल्वेंट 1 पाव 2 नग = Solvent Cement 250ml (qty: 2, unit: 'Pcs')
+   - साल्वेंट सिमेंट 50 ग्राम 1 नग = Solvent Cement 50g (qty: 1, unit: 'Pcs')
+   - साल्वेंट सिमेंट 237ml 3 नग = Solvent Cement 237ml (qty: 3, unit: 'Pcs')
+   - Always format each item's 'name' cleanly as '[Material] [Size] [English Fitting Name]' (for example: 'SWR 4" Pipe', 'SWR 3"x4" Nahani Trap', 'CPVC 1"x1/2" Brass Elbow', 'UPVC 1 1/2" Elbow', 'Teflon Tape').
+6. SIZES & QUANTITIES:
+   - Do NOT skip any line item! On quotation slips rates are usually blank, so leave price: null and total: null.
+   - If count is omitted (e.g. 'सेफलान टेप'), default quantity: 1, unit: 'Pcs'. If weight is written like 'स्टील खिल्ला 500 ग्राम', extract quantity: 500, unit: 'Gram' (or '1' with '500g' in name).
 Return strictly valid JSON matching the schema.`
         : `Examine this Indian bill, tax invoice, purchase receipt, cash memo, party statement, or physical products photo carefully.
 ${partyHint}
@@ -1589,8 +1520,196 @@ Extract all visible fields according to the schema.`;
         return num;
       };
 
-      // 1. Try OpenAI GPT-4o Mini First
-      if (openAiKey) {
+      // Shared helper to convert OpenAI / Gemini Vision JSON response into grounded VyaparBook items
+      const buildVisionItemsResult = (parsed, sourceLabel, rawVisionContent) => {
+        const isStatementResult = isStatementMode || parsed.documentType === 'statement' || (Array.isArray(parsed.transactions) && parsed.transactions.length > 0);
+
+        if (isStatementResult) {
+          let rawTxList = Array.isArray(parsed.transactions) && parsed.transactions.length > 0 ? parsed.transactions : [];
+          if (rawTxList.length === 0 && Array.isArray(parsed.items) && parsed.items.length > 0) {
+            rawTxList = parsed.items.map(it => ({
+              date: parsed.date || metaFromOcr.billDate || '',
+              details: it.name || 'खाता प्रविष्टि',
+              debit: it.total || it.price || 0,
+              credit: 0,
+              balance: 0
+            }));
+          }
+
+          const cleanedTxs = rawTxList.map((t, idx) => {
+            let d = parseAmountClean(
+              t.debit ?? t.dr ?? t.naam ?? t.withdrawal ?? t.withdraw ?? t.paid ?? t.payment ?? t.out ?? t.dr_amount ?? t.debit_amount ?? t.drAmount ?? t.debitAmount
+            );
+            let c = parseAmountClean(
+              t.credit ?? t.cr ?? t.jama ?? t.deposit ?? t.received ?? t.receipt ?? t.in ?? t.cr_amount ?? t.credit_amount ?? t.crAmount ?? t.creditAmount
+            );
+            let b = parseAmountClean(
+              t.balance ?? t.bal ?? t.shesh ?? t.baki ?? t.closing_balance ?? t.current_balance
+            );
+            let gAmt = parseAmountClean(
+              t.amount ?? t.value ?? t.total ?? t.amt ?? t.txn_amount ?? t.txnAmount ?? t.net_amount
+            );
+
+            if (d === 0 && c === 0) {
+              for (const [key, val] of Object.entries(t)) {
+                const k = key.toLowerCase();
+                if (k.includes('date') || k.includes('detail') || k.includes('desc') || k.includes('partic') || k.includes('id') || k.includes('bal')) continue;
+                const num = parseAmountClean(val);
+                if (num > 0) {
+                  if (k.includes('cr') || k.includes('cred') || k.includes('jam') || k.includes('dep') || k.includes('rec')) {
+                    c = num;
+                  } else if (k.includes('dr') || k.includes('deb') || k.includes('naam') || k.includes('with') || k.includes('paid')) {
+                    d = num;
+                  } else if (gAmt === 0) {
+                    gAmt = num;
+                  }
+                }
+              }
+            }
+
+            if (d === 0 && c === 0 && gAmt > 0) {
+              const typeStr = String(t.type || t.transactionType || t.crDr || t.mode || t.direction || '').toLowerCase();
+              const detStr = String(t.details || t.particulars || t.description || '').toLowerCase();
+              if (typeStr.includes('cr') || typeStr.includes('credit') || typeStr.includes('jama') || typeStr.includes('dep') || typeStr.includes('rec') ||
+                  detStr.includes('जमा') || detStr.includes('received') || detStr.includes('मिला') || detStr.includes('deposit') || detStr.includes('cr')) {
+                c = gAmt;
+              } else {
+                d = gAmt;
+              }
+            }
+
+            d = fixPossiblePaiseDivision(d);
+            c = fixPossiblePaiseDivision(c);
+            b = fixPossiblePaiseDivision(b);
+
+            return {
+              id: t.id || `tx_${Date.now()}_${idx}`,
+              date: t.date || metaFromOcr.billDate || '',
+              details: (t.details || t.particulars || t.description || 'खाता प्रविष्टि').trim(),
+              debit: d,
+              credit: c,
+              balance: b
+            };
+          });
+
+          if (cleanedTxs.length === 0 && (parsed.totalAmount || parsed.closingBalance)) {
+            cleanedTxs.push({
+              id: `tx_${Date.now()}_0`,
+              date: parsed.date || metaFromOcr.billDate || new Date().toISOString().split("T")[0],
+              details: 'खाता विवरण कुल राशि',
+              debit: parseAmountClean(parsed.totalAmount || parsed.closingBalance),
+              credit: 0,
+              balance: parseAmountClean(parsed.closingBalance)
+            });
+          }
+
+          const totalDebit = cleanedTxs.reduce((s, t) => s + (t.debit || 0), 0);
+          const totalCredit = cleanedTxs.reduce((s, t) => s + (t.credit || 0), 0);
+          const calcStatementTotal = parsed.totalAmount ? parseAmountClean(parsed.totalAmount) : (totalDebit || totalCredit || parseAmountClean(parsed.closingBalance));
+
+          return {
+            success: true,
+            documentType: 'statement',
+            source: sourceLabel,
+            partyName: (parsed.partyName || parsed.accountName || parsed.customerName || parsed.supplierName || metaFromOcr.partyName || '').trim(),
+            openingBalance: parseAmountClean(parsed.openingBalance),
+            closingBalance: parseAmountClean(parsed.closingBalance),
+            totalAmount: calcStatementTotal,
+            transactions: cleanedTxs,
+            rawText: rawOcrText || (parsed.rawText || rawVisionContent),
+            needsReview: true,
+            reviewReasons: ['खाता विवरण AI द्वारा पढ़ा गया। कृपया जांच कर लेज़र में आयात करें।']
+          };
+        }
+
+        const itemsList = (parsed.items || [])
+          .filter(it => it && it.name && typeof it.name === "string" && it.name.trim().length > 1)
+          .map(it => {
+            const qty = (it.quantity !== null && it.quantity !== undefined && !isNaN(it.quantity)) ? Number(it.quantity) : 1;
+            const price = (it.price !== null && it.price !== undefined && !isNaN(it.price)) ? Number(it.price) : 0;
+            const rawItemName = it.name.trim();
+
+            // Size & material guarded hardware match (NEVER matches wrong size/type!)
+            const matchedProd = findSmartHardwareMatch(rawItemName, productCatalog);
+
+            const finalPrice = (price > 0)
+              ? price
+              : (matchedProd ? Number(matchedProd.sellingPrice || matchedProd.salePrice || matchedProd.costPrice || 0) : 0);
+
+            const total = (it.total !== null && it.total !== undefined && !isNaN(it.total) && Number(it.total) > 0)
+              ? Number(it.total)
+              : +(qty * finalPrice).toFixed(2);
+
+            return {
+              productId: matchedProd?._id || undefined,
+              // For quotation/slip review keep transparent match: catalog name when safely matched, verbatim parchi name otherwise
+              name: matchedProd ? matchedProd.name : rawItemName,
+              rawName: rawItemName,
+              category: matchedProd?.category || "",
+              brand: matchedProd?.brand || "",
+              hsn: it.hsn ? String(it.hsn).trim() : (matchedProd?.hsnCode || metaFromOcr.hsn || ""),
+              quantity: qty,
+              unit: it.unit || matchedProd?.unit || "Pcs",
+              price: finalPrice,
+              rate: finalPrice,
+              total: total,
+              matchedCatalogItem: matchedProd ? {
+                id: matchedProd._id,
+                _id: matchedProd._id,
+                name: matchedProd.name,
+                category: matchedProd.category || "",
+                brand: matchedProd.brand || "",
+                sellingPrice: matchedProd.sellingPrice || 0,
+                wholesalePrice: matchedProd.wholesalePrice || 0,
+                unit: matchedProd.unit || "Pcs",
+                currentStock: matchedProd.currentStock || 0
+              } : null,
+              source: "extracted"
+            };
+          });
+
+        const mergedCharges = Array.isArray(parsed.additionalCharges) && parsed.additionalCharges.length > 0
+          ? parsed.additionalCharges
+          : (metaFromOcr.additionalCharges || []);
+
+        const extractedObj = {
+          success: true,
+          source: sourceLabel,
+          partyName: (parsed.partyName || metaFromOcr.partyName || "").trim(),
+          partyType: parsed.partyType || "customer",
+          billType: parsed.billType || "sale",
+          date: parsed.date || metaFromOcr.billDate || "",
+          billDate: parsed.date || metaFromOcr.billDate || "",
+          invoiceNumber: parsed.invoiceNumber || metaFromOcr.invoiceNumber || "",
+          gstin: parsed.gstin || metaFromOcr.gstin || "",
+          sellerGst: parsed.sellerGst || metaFromOcr.sellerGst || "",
+          buyerGst: parsed.buyerGst || metaFromOcr.buyerGst || "",
+          notes: parsed.notes || metaFromOcr.notes || "",
+          challanNo: metaFromOcr.challanNo || "",
+          biltyNo: metaFromOcr.biltyNo || "",
+          vehicleNo: metaFromOcr.vehicleNo || "",
+          roundOff: parsed.roundOff !== null && parsed.roundOff !== undefined ? Number(parsed.roundOff) : (metaFromOcr.roundOff || 0),
+          bankDetails: parsed.bankDetails && Object.keys(parsed.bankDetails).length > 0 ? parsed.bankDetails : (metaFromOcr.bankDetails || {}),
+          additionalCharges: mergedCharges,
+          parsedItems: itemsList,
+          totalAmount: parsed.totalAmount !== null && parsed.totalAmount !== undefined
+            ? Number(parsed.totalAmount)
+            : itemsList.reduce((s, it) => s + (Number(it.total) || 0), 0),
+          rawText: rawOcrText || (parsed.rawText || rawVisionContent)
+        };
+
+        const validation = validateExtractedBill(extractedObj);
+        return {
+          ...extractedObj,
+          fieldSources: validation.fieldSources,
+          validation,
+          needsReview: validation.needsReview,
+          reviewReasons: validation.reviewReasons
+        };
+      };
+
+      const runOpenAiVision = async () => {
+        if (!openAiKey) return null;
         try {
           const openAiRes = await axios.post(
             "https://api.openai.com/v1/chat/completions",
@@ -1619,204 +1738,16 @@ Extract all visible fields according to the schema.`;
             }
           );
           const content = openAiRes.data?.choices?.[0]?.message?.content;
-          if (content) {
-            const parsed = JSON.parse(content);
-            const isStatementResult = isStatementMode || parsed.documentType === 'statement' || (Array.isArray(parsed.transactions) && parsed.transactions.length > 0);
-
-            if (isStatementResult) {
-              let rawTxList = Array.isArray(parsed.transactions) && parsed.transactions.length > 0 ? parsed.transactions : [];
-
-              // Fallback: If AI put statement rows in items array instead of transactions
-              if (rawTxList.length === 0 && Array.isArray(parsed.items) && parsed.items.length > 0) {
-                rawTxList = parsed.items.map(it => ({
-                  date: parsed.date || metaFromOcr.billDate || '',
-                  details: it.name || 'खाता प्रविष्टि',
-                  debit: it.total || it.price || 0,
-                  credit: 0,
-                  balance: 0
-                }));
-              }
-
-              const cleanedTxs = rawTxList.map((t, idx) => {
-                let d = parseAmountClean(
-                  t.debit ?? t.dr ?? t.naam ?? t.withdrawal ?? t.withdraw ?? t.paid ?? t.payment ?? t.out ?? t.dr_amount ?? t.debit_amount ?? t.drAmount ?? t.debitAmount
-                );
-                let c = parseAmountClean(
-                  t.credit ?? t.cr ?? t.jama ?? t.deposit ?? t.received ?? t.receipt ?? t.in ?? t.cr_amount ?? t.credit_amount ?? t.crAmount ?? t.creditAmount
-                );
-                let b = parseAmountClean(
-                  t.balance ?? t.bal ?? t.shesh ?? t.baki ?? t.closing_balance ?? t.current_balance
-                );
-                let gAmt = parseAmountClean(
-                  t.amount ?? t.value ?? t.total ?? t.amt ?? t.txn_amount ?? t.txnAmount ?? t.net_amount
-                );
-
-                // Deep scan: If both d and c are 0, inspect any numeric keys on t
-                if (d === 0 && c === 0) {
-                  for (const [key, val] of Object.entries(t)) {
-                    const k = key.toLowerCase();
-                    if (k.includes('date') || k.includes('detail') || k.includes('desc') || k.includes('partic') || k.includes('id') || k.includes('bal')) continue;
-                    const num = parseAmountClean(val);
-                    if (num > 0) {
-                      if (k.includes('cr') || k.includes('cred') || k.includes('jam') || k.includes('dep') || k.includes('rec')) {
-                        c = num;
-                      } else if (k.includes('dr') || k.includes('deb') || k.includes('naam') || k.includes('with') || k.includes('paid')) {
-                        d = num;
-                      } else if (gAmt === 0) {
-                        gAmt = num;
-                      }
-                    }
-                  }
-                }
-
-                if (d === 0 && c === 0 && gAmt > 0) {
-                  const typeStr = String(t.type || t.transactionType || t.crDr || t.mode || t.direction || '').toLowerCase();
-                  const detStr = String(t.details || t.particulars || t.description || '').toLowerCase();
-                  if (typeStr.includes('cr') || typeStr.includes('credit') || typeStr.includes('jama') || typeStr.includes('dep') || typeStr.includes('rec') ||
-                      detStr.includes('जमा') || detStr.includes('received') || detStr.includes('मिला') || detStr.includes('deposit') || detStr.includes('cr')) {
-                    c = gAmt;
-                  } else {
-                    d = gAmt;
-                  }
-                }
-
-                d = fixPossiblePaiseDivision(d);
-                c = fixPossiblePaiseDivision(c);
-                b = fixPossiblePaiseDivision(b);
-
-                return {
-                  id: `tx_${Date.now()}_${idx}`,
-                  date: t.date || metaFromOcr.billDate || '',
-                  details: (t.details || t.particulars || t.description || 'खाता प्रविष्टि').trim(),
-                  debit: d,
-                  credit: c,
-                  balance: b
-                };
-              });
-
-              // If still no transaction rows found, but totalAmount exists, create 1 initial entry
-              if (cleanedTxs.length === 0 && (parsed.totalAmount || parsed.closingBalance)) {
-                cleanedTxs.push({
-                  id: `tx_${Date.now()}_0`,
-                  date: parsed.date || metaFromOcr.billDate || new Date().toISOString().split("T")[0],
-                  details: 'खाता विवरण कुल राशि',
-                  debit: parseAmountClean(parsed.totalAmount || parsed.closingBalance),
-                  credit: 0,
-                  balance: parseAmountClean(parsed.closingBalance)
-                });
-              }
-
-              const totalDebit = cleanedTxs.reduce((s, t) => s + (t.debit || 0), 0);
-              const totalCredit = cleanedTxs.reduce((s, t) => s + (t.credit || 0), 0);
-              const calcStatementTotal = parsed.totalAmount ? parseAmountClean(parsed.totalAmount) : (totalDebit || totalCredit || parseAmountClean(parsed.closingBalance));
-
-              return {
-                success: true,
-                documentType: 'statement',
-                source: 'openai-gpt-4o-mini',
-                partyName: (parsed.partyName || parsed.accountName || parsed.customerName || parsed.supplierName || metaFromOcr.partyName || '').trim(),
-                openingBalance: parseAmountClean(parsed.openingBalance),
-                closingBalance: parseAmountClean(parsed.closingBalance),
-                totalAmount: calcStatementTotal,
-                transactions: cleanedTxs,
-                rawText: rawOcrText || (parsed.rawText || content),
-                needsReview: true,
-                reviewReasons: ['खाता विवरण (Statement) AI द्वारा पढ़ा गया। कृपया जांच कर लेज़र में आयात करें।']
-              };
-            }
-            const itemsList = (parsed.items || [])
-              .filter(it => it && it.name && typeof it.name === "string" && it.name.trim().length > 1)
-              .map(it => {
-                const qty = (it.quantity !== null && it.quantity !== undefined && !isNaN(it.quantity)) ? Number(it.quantity) : 1;
-                const price = (it.price !== null && it.price !== undefined && !isNaN(it.price)) ? Number(it.price) : 0;
-                const rawItemName = it.name.trim();
-
-                // Match against store productCatalog with smart hardware/plumbing awareness
-                const matchedProd = findSmartHardwareMatch(rawItemName, productCatalog);
-
-                const finalPrice = (price > 0)
-                  ? price
-                  : (matchedProd ? Number(matchedProd.sellingPrice || matchedProd.salePrice || matchedProd.costPrice || 0) : 0);
-
-                const total = (it.total !== null && it.total !== undefined && !isNaN(it.total) && Number(it.total) > 0)
-                  ? Number(it.total)
-                  : +(qty * finalPrice).toFixed(2);
-
-                return {
-                  productId: matchedProd?._id || undefined,
-                  name: matchedProd ? matchedProd.name : rawItemName,
-                  rawName: rawItemName,
-                  category: matchedProd?.category || "",
-                  brand: matchedProd?.brand || "",
-                  hsn: it.hsn ? String(it.hsn).trim() : (matchedProd?.hsnCode || metaFromOcr.hsn || ""),
-                  quantity: qty,
-                  unit: it.unit || matchedProd?.unit || "Pcs",
-                  price: finalPrice,
-                  rate: finalPrice,
-                  total: total,
-                  matchedCatalogItem: matchedProd ? {
-                    id: matchedProd._id,
-                    _id: matchedProd._id,
-                    name: matchedProd.name,
-                    category: matchedProd.category || "",
-                    brand: matchedProd.brand || "",
-                    sellingPrice: matchedProd.sellingPrice || 0,
-                    wholesalePrice: matchedProd.wholesalePrice || 0,
-                    unit: matchedProd.unit || "Pcs",
-                    currentStock: matchedProd.currentStock || 0
-                  } : null,
-                  source: "extracted"
-                };
-              });
-
-            const mergedCharges = Array.isArray(parsed.additionalCharges) && parsed.additionalCharges.length > 0
-              ? parsed.additionalCharges
-              : (metaFromOcr.additionalCharges || []);
-
-            const extractedObj = {
-              success: true,
-              source: "openai-gpt-4o-mini",
-              partyName: (parsed.partyName || metaFromOcr.partyName || "").trim(),
-              partyType: parsed.partyType || "customer",
-              billType: parsed.billType || "sale",
-              date: parsed.date || metaFromOcr.billDate || "",
-              billDate: parsed.date || metaFromOcr.billDate || "",
-              invoiceNumber: parsed.invoiceNumber || metaFromOcr.invoiceNumber || "",
-              gstin: parsed.gstin || metaFromOcr.gstin || "",
-              sellerGst: parsed.sellerGst || metaFromOcr.sellerGst || "",
-              buyerGst: parsed.buyerGst || metaFromOcr.buyerGst || "",
-              notes: parsed.notes || metaFromOcr.notes || "",
-              challanNo: metaFromOcr.challanNo || "",
-              biltyNo: metaFromOcr.biltyNo || "",
-              vehicleNo: metaFromOcr.vehicleNo || "",
-              roundOff: parsed.roundOff !== null && parsed.roundOff !== undefined ? Number(parsed.roundOff) : (metaFromOcr.roundOff || 0),
-              bankDetails: parsed.bankDetails && Object.keys(parsed.bankDetails).length > 0 ? parsed.bankDetails : (metaFromOcr.bankDetails || {}),
-              additionalCharges: mergedCharges,
-              parsedItems: itemsList,
-              totalAmount: parsed.totalAmount !== null && parsed.totalAmount !== undefined
-                ? Number(parsed.totalAmount)
-                : itemsList.reduce((s, it) => s + (Number(it.total) || 0), 0),
-              rawText: rawOcrText || (parsed.rawText || content)
-            };
-
-            const validation = validateExtractedBill(extractedObj);
-            return {
-              ...extractedObj,
-              fieldSources: validation.fieldSources,
-              validation,
-              needsReview: validation.needsReview,
-              reviewReasons: validation.reviewReasons
-            };
-          }
+          if (!content) return null;
+          return buildVisionItemsResult(JSON.parse(content), "openai-gpt-4o-mini", content);
         } catch (oErr) {
-          const openAiErrMsg = oErr.response?.data?.error?.message || oErr.message;
-          console.warn("[parseBillImage] OpenAI GPT-4o-mini warning:", openAiErrMsg);
+          console.warn("[parseBillImage] OpenAI GPT-4o-mini warning:", oErr.response?.data?.error?.message || oErr.message);
+          return null;
         }
-      }
+      };
 
-      // 2. Try Google Gemini Vision Fallback (gemini-2.5-flash / gemini-2.0-flash / gemini-1.5-flash)
-      const geminiKey = req.body?.geminiApiKey || process.env.GEMINI_API_KEY;
-      if (geminiKey && pureB64) {
+      const runGeminiVision = async () => {
+        if (!geminiKey || !pureB64) return null;
         try {
           const genAI = new GoogleGenerativeAI(geminiKey);
           const candidateModels = ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash"];
@@ -1850,112 +1781,39 @@ Extract all visible fields according to the schema.`;
             }
           }
 
-          if (geminiResText) {
-            const parsed = JSON.parse(geminiResText);
-            const isStatementResult = isStatementMode || parsed.documentType === 'statement' || (Array.isArray(parsed.transactions) && parsed.transactions.length > 0);
-
-            if (isStatementResult) {
-              let rawTxList = Array.isArray(parsed.transactions) && parsed.transactions.length > 0 ? parsed.transactions : [];
-              const cleanedTxs = rawTxList.map((t, idx) => ({
-                id: t.id || `tx_${Date.now()}_${idx}`,
-                date: t.date || metaFromOcr.billDate || '',
-                details: (t.details || t.particulars || t.description || 'खाता प्रविष्टि').trim(),
-                debit: parseAmountClean(t.debit || t.dr || 0),
-                credit: parseAmountClean(t.credit || t.cr || 0),
-                balance: parseAmountClean(t.balance || t.bal || 0)
-              }));
-
-              const totalDebit = cleanedTxs.reduce((s, t) => s + (t.debit || 0), 0);
-              const totalCredit = cleanedTxs.reduce((s, t) => s + (t.credit || 0), 0);
-              const calcStatementTotal = parsed.totalAmount ? parseAmountClean(parsed.totalAmount) : (totalDebit || totalCredit || parseAmountClean(parsed.closingBalance));
-
-              return {
-                success: true,
-                documentType: 'statement',
-                source: 'google-gemini-vision',
-                partyName: (parsed.partyName || parsed.accountName || parsed.customerName || metaFromOcr.partyName || '').trim(),
-                openingBalance: parseAmountClean(parsed.openingBalance),
-                closingBalance: parseAmountClean(parsed.closingBalance),
-                totalAmount: calcStatementTotal,
-                transactions: cleanedTxs,
-                rawText: rawOcrText || geminiResText,
-                needsReview: true,
-                reviewReasons: ['खाता विवरण Gemini AI द्वारा पढ़ा गया।']
-              };
-            }
-
-            const itemsList = (parsed.items || [])
-              .filter(it => it && it.name && typeof it.name === "string" && it.name.trim().length > 1)
-              .map(it => {
-                const qty = Number(it.quantity || 1);
-                const price = Number(it.price || 0);
-                const rawItemName = it.name.trim();
-
-                // Match against store productCatalog with smart hardware/plumbing awareness
-                const matchedProd = findSmartHardwareMatch(rawItemName, productCatalog);
-
-                const finalPrice = price > 0 ? price : (matchedProd ? Number(matchedProd.sellingPrice || 0) : 0);
-                const total = (it.total && Number(it.total) > 0) ? Number(it.total) : +(qty * finalPrice).toFixed(2);
-
-                return {
-                  productId: matchedProd?._id || undefined,
-                  name: matchedProd ? matchedProd.name : rawItemName,
-                  rawName: rawItemName,
-                  category: matchedProd?.category || "",
-                  brand: matchedProd?.brand || "",
-                  hsn: it.hsn ? String(it.hsn).trim() : (matchedProd?.hsnCode || ""),
-                  quantity: qty,
-                  unit: it.unit || matchedProd?.unit || "Pcs",
-                  price: finalPrice,
-                  rate: finalPrice,
-                  total: total,
-                  matchedCatalogItem: matchedProd ? {
-                    id: matchedProd._id,
-                    _id: matchedProd._id,
-                    name: matchedProd.name,
-                    category: matchedProd.category || "",
-                    brand: matchedProd.brand || "",
-                    sellingPrice: matchedProd.sellingPrice || 0,
-                    wholesalePrice: matchedProd.wholesalePrice || 0,
-                    unit: matchedProd.unit || "Pcs"
-                  } : null,
-                  source: "extracted"
-                };
-              });
-
-            const extractedObj = {
-              success: true,
-              source: "google-gemini-vision",
-              partyName: (parsed.partyName || metaFromOcr.partyName || "").trim(),
-              partyType: parsed.partyType || "customer",
-              billType: parsed.billType || "sale",
-              date: parsed.date || metaFromOcr.billDate || "",
-              billDate: parsed.date || metaFromOcr.billDate || "",
-              invoiceNumber: parsed.invoiceNumber || metaFromOcr.invoiceNumber || "",
-              gstin: parsed.gstin || metaFromOcr.gstin || "",
-              sellerGst: parsed.sellerGst || metaFromOcr.sellerGst || "",
-              buyerGst: parsed.buyerGst || metaFromOcr.buyerGst || "",
-              notes: parsed.notes || metaFromOcr.notes || "",
-              roundOff: Number(parsed.roundOff || 0),
-              bankDetails: parsed.bankDetails || {},
-              additionalCharges: parsed.additionalCharges || [],
-              parsedItems: itemsList,
-              totalAmount: parsed.totalAmount ? Number(parsed.totalAmount) : itemsList.reduce((s, it) => s + it.total, 0),
-              rawText: rawOcrText || geminiResText
-            };
-
-            const validation = validateExtractedBill(extractedObj);
-            return {
-              ...extractedObj,
-              fieldSources: validation.fieldSources,
-              validation,
-              needsReview: validation.needsReview,
-              reviewReasons: validation.reviewReasons
-            };
-          }
+          if (!geminiResText) return null;
+          return buildVisionItemsResult(JSON.parse(geminiResText), "google-gemini-vision", geminiResText);
         } catch (gemErr) {
           console.warn("[parseBillImage] Google Gemini Vision warning:", gemErr.message);
+          return null;
         }
+      };
+
+      // Handwritten Hindi quotation slips perform best on Gemini Vision first, then OpenAI fallback
+      const visionResult = isQuotationMode
+        ? (await runGeminiVision()) || (await runOpenAiVision())
+        : (await runOpenAiVision()) || (await runGeminiVision());
+
+      if (visionResult) {
+        return visionResult;
+      }
+
+      // Guard: Do NOT feed handwritten Hindi quotation slips into English-only Tesseract garbage OCR
+      if (isQuotationMode) {
+        return {
+          success: false,
+          source: "ai-unavailable",
+          partyName: "",
+          parsedItems: [],
+          totalAmount: 0,
+          aiKeyRequired: (!openAiKey && !geminiKey),
+          needsReview: true,
+          reviewReasons: [
+            (!openAiKey && !geminiKey)
+              ? "Render सर्वर पर GEMINI_API_KEY या OPENAI_API_KEY सेट नहीं है।"
+              : "हस्तलिखित पर्ची AI विज़न द्वारा पढ़ी नहीं जा सकी। कृपया स्पष्ट व करीब से फोटो अपलोड करें।"
+          ]
+        };
       }
 
       // -------------------------------------------------------------

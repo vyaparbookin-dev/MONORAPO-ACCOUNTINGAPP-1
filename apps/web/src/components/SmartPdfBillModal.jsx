@@ -321,7 +321,7 @@ export default function SmartPdfBillModal({ isOpen, onClose, onBillsSaved, compa
       } catch (postErr) {
         // If error indicates key is missing, prompt user immediately
         const errMsg = postErr?.response?.data?.error || postErr?.message || "";
-        if (errMsg.includes("OpenAI API Key") || postErr?.response?.status === 400) {
+        if (errMsg.includes("API Key") || postErr?.response?.data?.aiKeyRequired) {
           const userKey = window.prompt("🔑 OpenAI API Key दर्ज करें (Render/Browser में सेव करने के लिए):\n\nआपके पास जो OpenAI Key है उसे यहाँ पेस्ट करें:");
           if (userKey && userKey.trim()) {
             openAiKey = userKey.trim();

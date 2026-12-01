@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
+import { findSmartHardwareMatch } from '@repo/shared';
 import {
   Plus,
   Trash2,
@@ -442,19 +443,8 @@ export default function CreateQuotationPage() {
 
       setOcrStatus('🤖 AI पर्ची से सामान व मात्रा निकाल रहा है...');
 
-      let openAiKey = (localStorage.getItem('OPENAI_API_KEY') || '').trim();
-      let geminiKey = (localStorage.getItem('GEMINI_API_KEY') || '').trim();
-
-      if (!openAiKey && !geminiKey) {
-        const userKey = window.prompt(
-          '🔑 हस्तलिखित पर्ची AI द्वारा पढ़ने के लिए कृपया Google Gemini API Key दर्ज करें (100% नि:शुल्क):\n\n' +
-          'Google AI Studio (aistudio.google.com) से अपनी Free Key यहाँ पेस्ट करें:'
-        );
-        if (userKey && userKey.trim()) {
-          geminiKey = userKey.trim();
-          localStorage.setItem('GEMINI_API_KEY', geminiKey);
-        }
-      }
+      const openAiKey = (localStorage.getItem('OPENAI_API_KEY') || '').trim();
+      const geminiKey = (localStorage.getItem('GEMINI_API_KEY') || '').trim();
 
       const res = await api.post('/api/billing/parse-image', {
         images: [base64],
@@ -479,61 +469,30 @@ export default function CreateQuotationPage() {
       }
 
       if (parsedItems.length === 0) {
-        alert('⚠️ पर्ची से सामान स्पष्ट नहीं हो सका। कृपया साफ़ फोटो लें या नीचे मैन्युअल जोड़ें।');
+        if (res?.data?.aiKeyRequired) {
+          alert('⚠️ सर्वर पर AI विज़न कुंजी सक्रिय नहीं मिली। कृपया Render में GEMINI_API_KEY या OPENAI_API_KEY सेट करें।');
+        } else {
+          alert('⚠️ पर्ची से सामान स्पष्ट नहीं हो सका। कृपया साफ़ फोटो लें या नीचे मैन्युअल जोड़ें।');
+        }
         return;
       }
 
-      setOcrStatus('📦 दुकान के सामानों व रेट्स से मिलान किया जा रहा है...');
+      setOcrStatus('📦 दुकान के सामानों व रेट्स से सटीक मिलान किया जा रहा है...');
 
-      // Match parsed items against store's product catalog
+      // Size & material guarded matching against store's product catalog
       let matchedCount = 0;
       let unknownCount = 0;
 
       const newScannedItems = parsedItems.map((p, idx) => {
-        const pName = (p.name || '').trim().toLowerCase();
+        const searchName = (p.rawName || p.name || '').trim();
         let matchedProd = (p.productId && products.find(prod => String(prod._id || prod.id) === String(p.productId))) ||
-          products.find(prod => {
-            const prodName = (prod.name || '').toLowerCase();
-            return prodName === pName || (Array.isArray(prod.aliases) && prod.aliases.some(a => String(a).toLowerCase() === pName));
-          });
+          findSmartHardwareMatch(searchName, products);
 
-        if (!matchedProd && pName) {
-          const normalized = pName
-            .replace(/पाइप|पाईप/g, 'pipe')
-            .replace(/एल्बो/g, 'elbow')
-            .replace(/बेन्ड|हाप बेन्ड|बैंड/g, 'bend')
-            .replace(/साकेट|सॉकेट/g, 'socket')
-            .replace(/ब्रास टी/g, 'brass tee')
-            .replace(/ब्रास एल्बो/g, 'brass elbow')
-            .replace(/\bटी\b/g, 'tee')
-            .replace(/बुस|बुश/g, 'bush')
-            .replace(/काजू क्लीप|क्लिप/g, 'clip')
-            .replace(/साइफन|ट्रेप|नाहनी/g, 'trap')
-            .replace(/सालवेंट/g, 'solvent')
-            .replace(/सेफलान|टेफलोन/g, 'teflon')
-            .replace(/डेढ़/g, '1 1/2')
-            .replace(/सवा/g, '1 1/4')
-            .replace(/ढाई/g, '2 1/2')
-            .replace(/पौना/g, '3/4')
-            .replace(/आधा/g, '1/2');
-
-          const tokens = normalized.split(/[\s,._\-/x*"]+/).filter(t => t.length >= 2);
-          if (tokens.length > 0) {
-            let bestScore = 0;
-            let bestMatch = null;
-            for (const prod of products) {
-              const fullProd = `${(prod.name || '').toLowerCase()} ${(prod.category || '').toLowerCase()}`;
-              let hits = 0;
-              for (const t of tokens) {
-                if (fullProd.includes(t)) hits++;
-              }
-              const score = hits / tokens.length;
-              if (score >= 0.4 && score > bestScore) {
-                bestScore = score;
-                bestMatch = prod;
-              }
-            }
-            if (bestMatch) matchedProd = bestMatch;
+        // Guard backend-matched productId too so wrong sizes don't slip through
+        if (matchedProd && p.rawName) {
+          const reVerified = findSmartHardwareMatch(p.rawName, [matchedProd]);
+          if (!reVerified) {
+            matchedProd = findSmartHardwareMatch(p.rawName, products);
           }
         }
 
@@ -568,7 +527,8 @@ export default function CreateQuotationPage() {
         return {
           id: `scanned_${Date.now()}_${idx}`,
           productId: matchedProd?._id || null,
-          name: matchedProd ? matchedProd.name : (p.name || `सामान ${idx + 1}`),
+          name: matchedProd ? matchedProd.name : (p.rawName || p.name || `सामान ${idx + 1}`),
+          rawName: p.rawName || p.name || '',
           category: matchedProd?.category || '',
           brand: matchedProd?.brand || '',
           quantity: qty,
@@ -1366,7 +1326,12 @@ export default function CreateQuotationPage() {
                         onChange={(e) => handleUpdateItemField(index, 'name', e.target.value)}
                         className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-bold focus:ring-2 focus:ring-blue-500 outline-none text-slate-900 bg-white"
                       />
-                      <div className="flex items-center gap-1.5 mt-1 text-[10px]">
+                      <div className="flex items-center gap-1.5 flex-wrap mt-1 text-[10px]">
+                        {item.rawName && item.rawName !== item.name && (
+                          <span className="bg-indigo-50 text-indigo-700 border border-indigo-200 px-1.5 py-0.5 rounded font-semibold">
+                            📝 पर्ची: {item.rawName}
+                          </span>
+                        )}
                         {item.category && <span className="bg-slate-100 text-slate-600 px-1.5 py-0.2 rounded">{item.category}</span>}
                         {item.brand && <span className="bg-slate-100 text-slate-600 px-1.5 py-0.2 rounded font-semibold">{item.brand}</span>}
                         {item.isUnknown && (

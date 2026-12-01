@@ -29,7 +29,7 @@ import {
   UserPlus
 } from "lucide-react";
 import api from "../../services/api";
-import { formatCompanyContactsWhatsApp } from "@repo/shared";
+import { formatCompanyContactsWhatsApp, findSmartHardwareMatch } from "@repo/shared";
 
 export default function MobileQuotationModal({
   isOpen,
@@ -401,19 +401,8 @@ export default function MobileQuotationModal({
 
       setOcrStatus("🤖 AI पर्ची से सामान व मात्रा पढ़ रहा है...");
 
-      let openAiKey = (localStorage.getItem("OPENAI_API_KEY") || "").trim();
-      let geminiKey = (localStorage.getItem("GEMINI_API_KEY") || "").trim();
-
-      if (!openAiKey && !geminiKey) {
-        const userKey = window.prompt(
-          "🔑 हस्तलिखित पर्ची AI द्वारा पढ़ने के लिए कृपया Google Gemini API Key दर्ज करें (100% नि:शुल्क):\n\n" +
-          "Google AI Studio (aistudio.google.com) से अपनी Free Key यहाँ पेस्ट करें:"
-        );
-        if (userKey && userKey.trim()) {
-          geminiKey = userKey.trim();
-          localStorage.setItem("GEMINI_API_KEY", geminiKey);
-        }
-      }
+      const openAiKey = (localStorage.getItem("OPENAI_API_KEY") || "").trim();
+      const geminiKey = (localStorage.getItem("GEMINI_API_KEY") || "").trim();
 
       const res = await api
         .post("/api/billing/parse-image", {
@@ -440,64 +429,29 @@ export default function MobileQuotationModal({
       }
 
       if (parsedItems.length === 0) {
-        alert("⚠️ पर्ची से सामान स्पष्ट नहीं हो सका। कृपया साफ़ फोटो लें या नीचे मैन्युअल जोड़ें।");
+        if (res?.data?.aiKeyRequired) {
+          alert("⚠️ सर्वर पर AI विज़न कुंजी सक्रिय नहीं मिली। कृपया Render में GEMINI_API_KEY या OPENAI_API_KEY सेट करें।");
+        } else {
+          alert("⚠️ पर्ची से सामान स्पष्ट नहीं हो सका। कृपया साफ़ फोटो लें या नीचे मैन्युअल जोड़ें।");
+        }
         return;
       }
 
-      setOcrStatus("🔍 दुकान के 1600+ सामानों से सटीक मिलान किया जा रहा है...");
+      setOcrStatus("🔍 दुकान के सामानों से सटीक मिलान किया जा रहा है...");
 
-      // Smart Product Matching against inventoryItems
+      // Size & material guarded Product Matching against inventoryItems
       let matchedCount = 0;
       let unknownCount = 0;
 
       const matched = parsedItems.map((p, idx) => {
-        const pName = (p.name || "").trim().toLowerCase();
-
-        // 1. Exact Name, Alias or Backend Matched Product
+        const searchName = (p.rawName || p.name || "").trim();
         let catItem = (p.productId && (inventoryItems || []).find(ci => String(ci._id || ci.id) === String(p.productId))) ||
-          (inventoryItems || []).find((ci) => {
-            const cName = (ci.name || "").toLowerCase().trim();
-            return cName === pName || (Array.isArray(ci.aliases) && ci.aliases.some((a) => String(a).toLowerCase().trim() === pName));
-          });
+          findSmartHardwareMatch(searchName, inventoryItems || []);
 
-        // 2. Smart Hardware & Hindi Plumbing Normalization Match
-        if (!catItem && pName) {
-          const normalized = pName
-            .replace(/पाइप|पाईप/g, "pipe")
-            .replace(/एल्बो/g, "elbow")
-            .replace(/बेन्ड|हाप बेन्ड|बैंड/g, "bend")
-            .replace(/साकेट|सॉकेट/g, "socket")
-            .replace(/ब्रास टी/g, "brass tee")
-            .replace(/ब्रास एल्बो/g, "brass elbow")
-            .replace(/\bटी\b/g, "tee")
-            .replace(/बुस|बुश/g, "bush")
-            .replace(/काजू क्लीप|क्लिप/g, "clip")
-            .replace(/साइफन|ट्रेप|नाहनी/g, "trap")
-            .replace(/सालवेंट/g, "solvent")
-            .replace(/सेफलान|टेफलोन/g, "teflon")
-            .replace(/डेढ़/g, "1 1/2")
-            .replace(/सवा/g, "1 1/4")
-            .replace(/ढाई/g, "2 1/2")
-            .replace(/पौना/g, "3/4")
-            .replace(/आधा/g, "1/2");
-
-          const tokens = normalized.split(/[\s,._\-/x*"]+/).filter((t) => t.length >= 2);
-          if (tokens.length > 0) {
-            let bestScore = 0;
-            let bestItem = null;
-            for (const ci of inventoryItems) {
-              const fullText = `${(ci.name || "").toLowerCase()} ${(ci.category || "").toLowerCase()}`;
-              let matches = 0;
-              for (const t of tokens) {
-                if (fullText.includes(t)) matches++;
-              }
-              const score = matches / tokens.length;
-              if (score >= 0.4 && score > bestScore) {
-                bestScore = score;
-                bestItem = ci;
-              }
-            }
-            if (bestItem) catItem = bestItem;
+        if (catItem && p.rawName) {
+          const reVerified = findSmartHardwareMatch(p.rawName, [catItem]);
+          if (!reVerified) {
+            catItem = findSmartHardwareMatch(p.rawName, inventoryItems || []);
           }
         }
 
@@ -531,7 +485,8 @@ export default function MobileQuotationModal({
         return {
           id: `scanned_${Date.now()}_${idx}`,
           productId: catItem?._id || catItem?.id || null,
-          name: catItem ? catItem.name : p.name || `सामान ${idx + 1}`,
+          name: catItem ? catItem.name : (p.rawName || p.name || `सामान ${idx + 1}`),
+          rawName: p.rawName || p.name || "",
           category: catItem?.category || "",
           brand: catItem?.brand || "",
           quantity: qty,
@@ -1278,6 +1233,11 @@ export default function MobileQuotationModal({
                             onChange={(e) => handleUpdateItemField(idx, "name", e.target.value)}
                             className="w-full p-1 bg-transparent border-b border-dashed border-slate-300 text-xs font-bold text-slate-900 outline-none"
                           />
+                          {it.rawName && it.rawName !== it.name && (
+                            <span className="inline-block mt-0.5 mr-1 text-[9px] font-bold text-indigo-700 bg-indigo-50 border border-indigo-200 px-1.5 py-0.5 rounded">
+                              📝 पर्ची: {it.rawName}
+                            </span>
+                          )}
                           {it.isUnknown && (
                             <span className="inline-block mt-0.5 text-[9px] font-black text-amber-900 bg-amber-200 px-1.5 py-0.2 rounded-full">
                               ⚠️ नया / रेट जांचें
