@@ -78,7 +78,7 @@ export default function LoginScreen() {
       const token = response?.token || response?.data?.token;
       const userObj = response?.user || response?.data?.user;
       if (token) {
-        handleSuccessfulAuth(token, userObj, companies);
+        handleSuccessfulAuth(token, userObj);
       } else {
         setError("Google लॉगिन पूरा नहीं हो सका। कृपया '⚡ 1-Click डायरेक्ट लॉगिन' का उपयोग करें।");
       }
