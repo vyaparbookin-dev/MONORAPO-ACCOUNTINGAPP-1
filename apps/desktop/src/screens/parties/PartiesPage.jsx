@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { useNavigate } from 'react-router-dom';
 import * as XLSX from 'xlsx';
 import api from '../../services/api';
-import { Plus, Search, User, Phone, Edit, Trash2, Calendar, DollarSign, X, CreditCard, FileText, Printer, Share2, Image as ImageIcon, Eye, UploadCloud, CheckCircle2, Download, FileSpreadsheet, Upload, AlertCircle, MapPin, RotateCcw, Filter, ArrowLeft, Copy, Check, MessageSquare, RefreshCw, ChevronLeft, ChevronRight, DownloadCloud, Layers, Camera, QrCode, Send, Clock } from 'lucide-react';
+import { Plus, Search, User, Phone, Edit, Trash2, Calendar, DollarSign, X, CreditCard, FileText, Printer, Share2, Image as ImageIcon, Eye, UploadCloud, CheckCircle2, Download, FileSpreadsheet, Upload, AlertCircle, MapPin, RotateCcw, Filter, ArrowLeft, Copy, Check, MessageSquare, RefreshCw, ChevronLeft, ChevronRight, DownloadCloud, Layers, Camera, QrCode, Send, Clock, Mic } from 'lucide-react';
 import { syncQueue, formatCompanyContactsWhatsApp } from "@repo/shared";
 import CreditLimitHubModal from '../../components/modals/CreditLimitHubModal';
 import { getWebSafeImageUrl, compressImageFile, isPdfUrl } from '../../utils/photoStorage';
@@ -182,6 +183,7 @@ export const generatePartyDetailedWhatsAppText = (party, statementData, options 
 export const generatePartyQuickBalanceText = generatePartyDetailedWhatsAppText;
 
 export default function PartiesPage() {
+  const navigate = useNavigate();
   const { selectedCompany, updateCompany } = useCompany() || {};
   const [showQuickSettings, setShowQuickSettings] = useState(false);
   const [quickUpiInput, setQuickUpiInput] = useState('');
@@ -3545,6 +3547,13 @@ export default function PartiesPage() {
             >
               <MessageSquare size={17} />
               <span>{waStatus.isConnected ? `📲 WhatsApp (${waStatus.userPhone ? waStatus.userPhone.slice(-4) : 'सक्रिय'})` : '📲 WhatsApp QR लिंक'}</span>
+            </button>
+            <button
+              onClick={() => navigate('/voice-assistant?mode=party_ledger')}
+              className="bg-sky-600 hover:bg-sky-700 text-white px-3.5 py-2.5 rounded-xl font-bold flex items-center gap-1.5 cursor-pointer shadow-md transition text-xs sm:text-sm"
+              title="बोलकर नई पार्टी बनाएं व तारीख-वार बिल जोड़ें"
+            >
+              <Mic size={17} /> 🎤 बोलकर पार्टी व बिल
             </button>
             <button onClick={() => setShowModal(true)} className="bg-[#4338CA] hover:bg-indigo-700 text-white px-4 py-2.5 rounded-xl font-bold flex items-center gap-2 cursor-pointer shadow-md transition text-xs sm:text-sm">
               <Plus size={18} /> + नया खाता जोड़ें

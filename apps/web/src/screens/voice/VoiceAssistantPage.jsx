@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useRef } from "react";
 import {
   Mic,
-  MicOff,
   Sparkles,
   Receipt,
   PackagePlus,
@@ -9,29 +8,50 @@ import {
   Plus,
   Minus,
   CheckCircle,
-  AlertCircle,
   ShieldCheck,
-  RotateCcw,
   ArrowLeft,
   Volume2,
-  Check,
-  ChevronRight,
-  ExternalLink,
-  Store,
-  RefreshCw
+  RefreshCw,
+  FileText,
+  Users,
+  Calendar,
+  MapPin,
+  Phone,
+  IndianRupee
 } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { syncQueue, parseVoicePartyLedger, formatLocalIsoDate } from "@repo/shared";
 import api from "../../services/api";
-import { parseSpeechToItems, parseSingleItemText } from "../../utils/voiceOrderParser";
+import { storageManager } from "../../services/storageManager";
+import { parseSpeechToItems } from "../../utils/voiceOrderParser";
 import UdharOtpVerificationModal from "../../components/modals/UdharOtpVerificationModal";
 import { useCompany } from "../../contexts/CompanyContext";
 
+const VALID_MODES = ["billing", "quotation", "party_ledger", "inventory"];
+
 export default function VoiceAssistantPage() {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { selectedCompany } = useCompany() || {};
 
-  // Mode: "billing" (बोलकर बिल बनाएं) or "inventory" (बोलकर स्टॉक जोड़ें)
-  const [activeMode, setActiveMode] = useState("billing");
+  const initialModeParam = searchParams.get("mode");
+  const [activeMode, setActiveMode] = useState(
+    VALID_MODES.includes(initialModeParam) ? initialModeParam : "billing"
+  );
+
+  // Sync mode when query param changes externally (e.g. from /m or /parties shortcut)
+  useEffect(() => {
+    const m = searchParams.get("mode");
+    if (m && VALID_MODES.includes(m) && m !== activeMode) {
+      setActiveMode(m);
+    }
+  }, [searchParams]);
+
+  const handleSelectMode = (mode) => {
+    setActiveMode(mode);
+    setSuccessMessage(null);
+    setSearchParams(mode === "billing" ? {} : { mode }, { replace: true });
+  };
 
   // Speech Recognition States
   const [isListening, setIsListening] = useState(false);
@@ -44,16 +64,17 @@ export default function VoiceAssistantPage() {
   // Manual text input fallback
   const [manualText, setManualText] = useState("");
 
-  // Loaded inventory for fuzzy matching
+  // Loaded inventory & parties for fuzzy matching
   const [inventoryList, setInventoryList] = useState([]);
-  const [loadingInventory, setLoadingInventory] = useState(false);
+  const [partiesList, setPartiesList] = useState([]);
 
-  // Parsed Items List for Review
+  // Parsed Items List for Billing / Quotation / Inventory modes
   const [parsedItems, setParsedItems] = useState([]);
 
-  // Billing Form Details
+  // Billing & Quotation Customer Details
   const [customerName, setCustomerName] = useState("नकद ग्राहक (Walk-in)");
   const [customerPhone, setCustomerPhone] = useState("");
+  const [customerAddress, setCustomerAddress] = useState("");
   const [paymentMode, setPaymentMode] = useState("CASH"); // CASH, UPI, UDHAR
   const [dueDate, setDueDate] = useState(() => {
     const d = new Date();
@@ -62,8 +83,22 @@ export default function VoiceAssistantPage() {
   });
   const [lateInterestPercent, setLateInterestPercent] = useState(2);
 
+  // Quotation-specific fields
+  const [quotationValidDays, setQuotationValidDays] = useState(15);
+  const [quotationNotes, setQuotationNotes] = useState("");
+
   // Inventory default category
   const [defaultCategory, setDefaultCategory] = useState("General");
+
+  // Party + Multi-Date Bills Mode States (Clean & Isolated from Item Cart)
+  const [selectedExistingPartyId, setSelectedExistingPartyId] = useState("");
+  const [partyForm, setPartyForm] = useState({
+    name: "",
+    phone: "",
+    address: "",
+    partyType: "customer" // 'customer' | 'supplier'
+  });
+  const [ledgerEntries, setLedgerEntries] = useState([]); // [{ id, date, entryType, amount, billNumber, details }]
 
   // Udhar OTP modal state
   const [showUdharModal, setShowUdharModal] = useState(false);
@@ -75,27 +110,72 @@ export default function VoiceAssistantPage() {
   const [submitting, setSubmitting] = useState(false);
   const [successMessage, setSuccessMessage] = useState(null);
 
-  // Load Inventory Products for Fuzzy Matching
+  // Refs for stable SpeechRecognition callback without restarts
+  const activeModeRef = useRef(activeMode);
+  const inventoryListRef = useRef(inventoryList);
+  const partiesListRef = useRef(partiesList);
+  const transcriptRef = useRef(transcript);
+
+  useEffect(() => {
+    activeModeRef.current = activeMode;
+  }, [activeMode]);
+
+  useEffect(() => {
+    inventoryListRef.current = inventoryList;
+  }, [inventoryList]);
+
+  useEffect(() => {
+    partiesListRef.current = partiesList;
+  }, [partiesList]);
+
+  useEffect(() => {
+    transcriptRef.current = transcript;
+  }, [transcript]);
+
+  // Load Inventory & Parties on mount
   useEffect(() => {
     loadInventory();
-  }, []);
+    loadParties();
+  }, [selectedCompany?._id]);
+
+  const getActiveCoId = () =>
+    String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "default").trim();
 
   const loadInventory = async () => {
     try {
-      setLoadingInventory(true);
+      const coId = getActiveCoId();
+      const cached = storageManager.getProducts?.(coId);
+      if (Array.isArray(cached) && cached.length > 0) {
+        setInventoryList(cached);
+      }
       const res = await api.get("/api/inventory?limit=2000").catch(() => null);
       const items = res?.data?.products || res?.data || [];
-      if (Array.isArray(items)) {
+      if (Array.isArray(items) && items.length > 0) {
         setInventoryList(items);
       }
     } catch (err) {
       console.warn("Failed to load inventory for voice matching:", err);
-    } finally {
-      setLoadingInventory(false);
     }
   };
 
-  // Setup Web Speech API
+  const loadParties = async () => {
+    try {
+      const coId = getActiveCoId();
+      const cached = storageManager.getParties?.(coId);
+      if (Array.isArray(cached) && cached.length > 0) {
+        setPartiesList(cached);
+      }
+      const res = await api.get("/api/party").catch(() => null);
+      const list = res?.data?.parties || res?.data?.data || (Array.isArray(res?.data) ? res.data : null);
+      if (Array.isArray(list)) {
+        setPartiesList(list);
+      }
+    } catch (err) {
+      console.warn("Failed to load parties for voice ledger matching:", err);
+    }
+  };
+
+  // Setup Web Speech API cleanly
   useEffect(() => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
@@ -123,9 +203,11 @@ export default function VoiceAssistantPage() {
       setInterimText(currentInterim);
 
       if (finalSpeech.trim()) {
-        const full = (transcript + " " + finalSpeech).trim();
+        const chunk = finalSpeech.trim();
+        const full = (transcriptRef.current + " " + chunk).trim();
+        transcriptRef.current = full;
         setTranscript(full);
-        handleSpeechParsed(finalSpeech.trim());
+        handleSpeechChunk(chunk);
       }
     };
 
@@ -151,7 +233,7 @@ export default function VoiceAssistantPage() {
         } catch (e) {}
       }
     };
-  }, [recognitionLanguage, inventoryList, transcript]);
+  }, [recognitionLanguage]);
 
   // Toggle Mic
   const toggleListening = () => {
@@ -176,19 +258,73 @@ export default function VoiceAssistantPage() {
     }
   };
 
-  // When speech is recognized, parse and append to items
-  const handleSpeechParsed = (speechChunk) => {
-    const newItems = parseSpeechToItems(speechChunk, inventoryList);
-    if (newItems.length > 0) {
-      setParsedItems((prev) => [...prev, ...newItems]);
+  // Parse incoming speech chunk according to active tab mode
+  const handleSpeechChunk = (speechChunk) => {
+    if (!speechChunk || !speechChunk.trim()) return;
+    if (activeModeRef.current === "party_ledger") {
+      applyParsedPartyLedger(speechChunk.trim());
+    } else {
+      const newItems = parseSpeechToItems(speechChunk, inventoryListRef.current);
+      if (newItems.length > 0) {
+        setParsedItems((prev) => [...prev, ...newItems]);
+      }
     }
+  };
+
+  // Apply parsed party + date-wise ledger entries (supports incremental speaking too!)
+  const applyParsedPartyLedger = (text) => {
+    const result = parseVoicePartyLedger(text, partiesListRef.current);
+    const { party, entries } = result;
+
+    if (party) {
+      if (party.matchedParty && !selectedExistingPartyId) {
+        const mp = party.matchedParty;
+        setSelectedExistingPartyId(String(mp._id || mp.id || ""));
+        setPartyForm({
+          name: mp.name || party.name || "",
+          phone: mp.mobileNumber || mp.phone || party.phone || "",
+          address: mp.address || party.address || "",
+          partyType: mp.partyType || mp.type || party.partyType || "customer"
+        });
+      } else {
+        setPartyForm((prev) => ({
+          name: party.name ? party.name : prev.name,
+          phone: party.phone ? party.phone : prev.phone,
+          address: party.address ? party.address : prev.address,
+          partyType: party.partyType || prev.partyType
+        }));
+      }
+    }
+
+    if (entries && entries.length > 0) {
+      setLedgerEntries((prev) => [...prev, ...entries]);
+      return true;
+    }
+
+    return Boolean(party && (party.name || party.phone || party.address));
   };
 
   // Manual Text Submit
   const handleManualParse = (e) => {
     if (e) e.preventDefault();
-    if (!manualText.trim()) return;
-    const newItems = parseSpeechToItems(manualText.trim(), inventoryList);
+    const cleaned = manualText.trim();
+    if (!cleaned) return;
+
+    const full = (transcriptRef.current + " " + cleaned).trim();
+    transcriptRef.current = full;
+    setTranscript(full);
+
+    if (activeMode === "party_ledger") {
+      const parsedAny = applyParsedPartyLedger(cleaned);
+      if (parsedAny) {
+        setManualText("");
+      } else {
+        alert("पार्टी या तारीख़-वार राशि स्पष्ट लिखें, जैसे: 'रमेश शर्मा, सारंगढ़, 9876543210, 15 मार्च बिल 4500, 5 मई 2000 जमा'");
+      }
+      return;
+    }
+
+    const newItems = parseSpeechToItems(cleaned, inventoryList);
     if (newItems.length > 0) {
       setParsedItems((prev) => [...prev, ...newItems]);
       setManualText("");
@@ -197,7 +333,9 @@ export default function VoiceAssistantPage() {
     }
   };
 
-  // Stepper handlers
+  // ==========================================================================
+  // ITEM LIST HELPERS (Billing / Quotation / Inventory)
+  // ==========================================================================
   const updateItemQty = (id, delta) => {
     setParsedItems((prev) =>
       prev.map((it) => {
@@ -236,40 +374,93 @@ export default function VoiceAssistantPage() {
   };
 
   const addNewBlankItem = () => {
-    const blank = {
-      id: `manual_${Date.now()}`,
-      name: "",
-      spokenName: "",
-      quantity: 1,
-      unit: "pcs",
-      rate: 0,
-      costPrice: 0,
-      total: 0,
-      category: defaultCategory || "General",
-      productId: null,
-      isMatched: false,
-      matchScore: 0,
-      isNewItem: true,
-      autoCreateInInventory: true
-    };
-    setParsedItems((prev) => [...prev, blank]);
+    setParsedItems((prev) => [
+      ...prev,
+      {
+        id: `manual_${Date.now()}`,
+        name: "",
+        spokenName: "",
+        quantity: 1,
+        unit: "pcs",
+        rate: 0,
+        costPrice: 0,
+        total: 0,
+        category: defaultCategory || "General",
+        productId: null,
+        isMatched: false,
+        matchScore: 0,
+        isNewItem: true,
+        autoCreateInInventory: true
+      }
+    ]);
   };
 
-  // Grand Total Calculation
   const grandTotal = parsedItems.reduce((sum, item) => sum + (Number(item.total) || 0), 0);
   const totalStockToAdd = parsedItems.reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
 
-  // Auto-sync Udhar protection toggle based on small-bill threshold
   useEffect(() => {
     setIsUdharProtected(grandTotal > udharThreshold);
   }, [grandTotal, udharThreshold]);
 
-  // Submit Voice Bill
+  // ==========================================================================
+  // LEDGER ENTRY HELPERS (Party + Date-wise Bills Mode)
+  // ==========================================================================
+  const addBlankLedgerEntry = (entryType = "bill") => {
+    setLedgerEntries((prev) => [
+      ...prev,
+      {
+        id: `manual_entry_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        date: formatLocalIsoDate(new Date()),
+        entryType,
+        amount: "",
+        billNumber: "",
+        details: entryType === "bill" ? "बकाया बिल" : "नकद / ऑनलाइन जमा",
+        rawText: ""
+      }
+    ]);
+  };
+
+  const updateLedgerEntry = (id, field, value) => {
+    setLedgerEntries((prev) =>
+      prev.map((row) => (row.id === id ? { ...row, [field]: value } : row))
+    );
+  };
+
+  const removeLedgerEntry = (id) => {
+    setLedgerEntries((prev) => prev.filter((row) => row.id !== id));
+  };
+
+  const handleSelectExistingParty = (partyIdVal) => {
+    setSelectedExistingPartyId(partyIdVal);
+    if (!partyIdVal) return;
+    const found = partiesList.find((p) => String(p._id || p.id) === String(partyIdVal));
+    if (found) {
+      setPartyForm({
+        name: found.name || "",
+        phone: found.mobileNumber || found.phone || "",
+        address: found.address || "",
+        partyType: found.partyType || found.type || "customer"
+      });
+    }
+  };
+
+  const totalLedgerBills = ledgerEntries.reduce(
+    (sum, r) => (r.entryType === "bill" ? sum + (Number(r.amount) || 0) : sum),
+    0
+  );
+  const totalLedgerPayments = ledgerEntries.reduce(
+    (sum, r) => (r.entryType === "payment" ? sum + (Number(r.amount) || 0) : sum),
+    0
+  );
+  const netLedgerEntryDelta = totalLedgerBills - totalLedgerPayments;
+
+  // ==========================================================================
+  // SUBMIT HANDLERS
+  // ==========================================================================
   const handleCreateVoiceBill = async () => {
     if (parsedItems.length === 0) {
       return alert("कृपया पहले बोलकर या लिखकर कम से कम 1 सामान जोड़ें!");
     }
-
     const invalidItems = parsedItems.filter((i) => !i.name || !i.name.trim());
     if (invalidItems.length > 0) {
       return alert("कृपया सभी सामानों के नाम भरें!");
@@ -287,14 +478,14 @@ export default function VoiceAssistantPage() {
         partyName: finalCustName,
         customerMobile: finalPhone || undefined,
         customerPhone: finalPhone || undefined,
-        paymentMode: paymentMode,
+        paymentMode,
         paymentMethod: paymentMode === "UDHAR" ? "credit" : paymentMode === "UPI" ? "online" : "cash",
         status: paymentMode === "UDHAR" ? "issued" : "paid",
         dueDate: paymentMode === "UDHAR" ? dueDate : undefined,
-        lateInterestPercent: paymentMode === "UDHAR" ? (Number(lateInterestPercent) || 2) : 0,
+        lateInterestPercent: paymentMode === "UDHAR" ? Number(lateInterestPercent) || 2 : 0,
         isUdharProtected: paymentMode === "UDHAR" ? isUdharProtected : false,
         udharOtpThreshold: udharThreshold,
-        autoCreateNewProducts: true, // Auto register in inventory!
+        autoCreateNewProducts: true,
         items: parsedItems.map((item) => ({
           productId: item.productId || undefined,
           name: item.name.trim(),
@@ -318,7 +509,6 @@ export default function VoiceAssistantPage() {
 
       setSuccessMessage(`🎉 बिल #${createdBill.billNumber || genBillNo} सफलतापूर्वक तैयार हो गया! कुल राशि: ₹${grandTotal}`);
 
-      // If legal udhar protection is returned, open verification modal
       if (res?.data?.udharProtection) {
         setActiveUdharBill({
           ...createdBill,
@@ -328,7 +518,6 @@ export default function VoiceAssistantPage() {
         setShowUdharModal(true);
       }
 
-      // Reset items
       setParsedItems([]);
       setTranscript("");
     } catch (err) {
@@ -339,12 +528,75 @@ export default function VoiceAssistantPage() {
     }
   };
 
-  // Submit Voice Inventory Entry
+  const handleSaveVoiceQuotation = async () => {
+    if (parsedItems.length === 0) {
+      return alert("कृपया पहले बोलकर या लिखकर कम से कम 1 सामान जोड़ें!");
+    }
+    const invalidItems = parsedItems.filter((i) => !i.name || !i.name.trim());
+    if (invalidItems.length > 0) {
+      return alert("कृपया सभी सामानों के नाम भरें!");
+    }
+
+    try {
+      setSubmitting(true);
+      const coId = getActiveCoId();
+      const validTillDate = new Date();
+      validTillDate.setDate(validTillDate.getDate() + (Number(quotationValidDays) || 15));
+
+      const finalName = customerName.trim() && customerName.trim() !== "नकद ग्राहक (Walk-in)"
+        ? customerName.trim()
+        : "संभावित ग्राहक (Voice Quote)";
+
+      const payload = {
+        customerName: finalName,
+        customerPhone: customerPhone.trim() || undefined,
+        customerAddress: customerAddress.trim() || undefined,
+        date: formatLocalIsoDate(new Date()),
+        validUntil: formatLocalIsoDate(validTillDate),
+        notes: quotationNotes.trim() || `बोलकर बनाया गया कोटेशन (${parsedItems.length} आइटम्स)`,
+        items: parsedItems.map((item) => ({
+          productId: item.productId || undefined,
+          name: item.name.trim(),
+          category: item.category || defaultCategory || "General",
+          quantity: Number(item.quantity) || 1,
+          unit: item.unit || "Pcs",
+          rate: Number(item.rate) || 0,
+          taxRate: 0,
+          total: Number(item.total) || 0,
+          isUnknown: Boolean(item.isNewItem || !item.productId)
+        })),
+        subTotal: grandTotal,
+        taxAmount: 0,
+        discount: 0,
+        totalAmount: grandTotal,
+        finalAmount: grandTotal
+      };
+
+      const res = await api.post("/api/quotations", payload);
+      const savedQuo = res?.data?.data || res?.data || payload;
+
+      try {
+        const localQuos = storageManager.getQuotations?.(coId) || [];
+        const qId = savedQuo._id || savedQuo.id || `voice_quo_${Date.now()}`;
+        storageManager.saveQuotations?.(coId, [savedQuo, ...localQuos.filter((q) => (q._id || q.id) !== qId)]);
+      } catch (cacheErr) {}
+
+      setSuccessMessage(`📋 कोटेशन #${savedQuo.quotationNumber || "NEW"} सफलतापूर्वक सेव हो गया! कुल राशि: ₹${grandTotal}`);
+      setParsedItems([]);
+      setTranscript("");
+      setQuotationNotes("");
+    } catch (err) {
+      console.error("Create voice quotation error:", err);
+      alert("कोटेशन सेव करने में त्रुटि: " + (err.response?.data?.message || err.message));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleSaveVoiceInventory = async () => {
     if (parsedItems.length === 0) {
       return alert("कृपया पहले बोलकर सामान जोड़ें!");
     }
-
     const invalid = parsedItems.filter((i) => !i.name || !i.name.trim());
     if (invalid.length > 0) {
       return alert("कृपया सभी सामानों के नाम दर्ज करें!");
@@ -367,7 +619,6 @@ export default function VoiceAssistantPage() {
       const res = await api.post("/api/inventory/voice-batch-add", payload);
       setSuccessMessage(`📦 ${res.data.message || "इन्वेंटरी सफलतापूर्वक अपडेट हो गई!"}`);
 
-      // Reload inventory so new products become matched next time
       loadInventory();
       setParsedItems([]);
       setTranscript("");
@@ -378,6 +629,187 @@ export default function VoiceAssistantPage() {
       setSubmitting(false);
     }
   };
+
+  const handleSavePartyAndLedger = async () => {
+    const trimmedName = partyForm.name.trim();
+    if (!trimmedName) {
+      return alert("कृपया पार्टी का नाम दर्ज करें!");
+    }
+
+    const validEntries = ledgerEntries.filter((e) => Number(e.amount) > 0);
+    if (ledgerEntries.length > 0 && validEntries.length === 0) {
+      return alert("कृपया तारीख़-वार बिल या जमा की सही राशि (₹) दर्ज करें!");
+    }
+
+    const coId = getActiveCoId();
+    const isSupplier = partyForm.partyType === "supplier";
+
+    try {
+      setSubmitting(true);
+
+      let targetPartyId = selectedExistingPartyId;
+      let targetPartyObj = partiesList.find((p) => String(p._id || p.id) === String(targetPartyId)) || null;
+
+      // Also avoid duplicates if user typed same name + phone manually without picking dropdown
+      if (!targetPartyObj) {
+        const cleanPhone = partyForm.phone.replace(/\D/g, "").slice(-10);
+        const dup = partiesList.find((p) => {
+          const sameName = (p.name || "").trim().toLowerCase() === trimmedName.toLowerCase();
+          const pPhone = String(p.mobileNumber || p.phone || "").replace(/\D/g, "").slice(-10);
+          return sameName && (!cleanPhone || !pPhone || cleanPhone === pPhone);
+        });
+        if (dup) {
+          targetPartyObj = dup;
+          targetPartyId = String(dup._id || dup.id || "");
+        }
+      }
+
+      let savedOffline = false;
+
+      // Step 1: Create New Party if not matched/selected
+      if (!targetPartyId) {
+        const partyPayload = {
+          name: trimmedName,
+          mobileNumber: partyForm.phone.trim() || "0000000000",
+          address: partyForm.address.trim() || "Local",
+          partyType: isSupplier ? "supplier" : "customer",
+          openingBalance: 0,
+          currentBalance: 0,
+          balanceType: isSupplier ? "PAY" : "RECEIVE"
+        };
+
+        try {
+          const partyRes = await api.post("/api/party", partyPayload);
+          const created = partyRes?.data?.party || partyRes?.data?.data || partyRes?.data;
+          if (created && (created._id || created.id)) {
+            targetPartyObj = created;
+            targetPartyId = String(created._id || created.id);
+            storageManager.saveParty?.(coId, created);
+          }
+        } catch (partyErr) {
+          if (!navigator.onLine || partyErr.message === "Network Error") {
+            savedOffline = true;
+            targetPartyId = `offline_party_${Date.now()}`;
+            targetPartyObj = { ...partyPayload, _id: targetPartyId, id: targetPartyId, isOfflineCreated: true };
+            storageManager.saveParty?.(coId, targetPartyObj);
+            syncQueue.enqueue({ method: "POST", url: "/api/party", data: partyPayload });
+          } else {
+            throw partyErr;
+          }
+        }
+      }
+
+      // Step 2: Post Date-wise Bills & Payments cleanly to `/api/payment/bulk-entry`
+      if (validEntries.length > 0) {
+        const transactionsPayload = validEntries.map((row) => {
+          const amt = Number(row.amount) || 0;
+          // Customer: bill = debit (+), payment = credit (-)
+          // Supplier: purchase bill = credit (-payable), payment paid = debit (+reduces payable)
+          const debit = isSupplier
+            ? (row.entryType === "payment" ? amt : 0)
+            : (row.entryType === "bill" ? amt : 0);
+          const credit = isSupplier
+            ? (row.entryType === "bill" ? amt : 0)
+            : (row.entryType === "payment" ? amt : 0);
+
+          const billTag = row.billNumber && !String(row.details || "").includes(row.billNumber)
+            ? `बिल #${row.billNumber} - `
+            : "";
+
+          return {
+            date: row.date || formatLocalIsoDate(new Date()),
+            debit,
+            credit,
+            details: `${billTag}${(row.details || "").trim() || (row.entryType === "bill" ? "बिल" : "जमा / भुगतान")}`
+          };
+        });
+
+        const bulkPayload = {
+          partyId: targetPartyId,
+          partyName: targetPartyObj?.name || trimmedName,
+          partyType: isSupplier ? "supplier" : "customer",
+          mobileNumber: partyForm.phone.trim() || undefined,
+          address: partyForm.address.trim() || undefined,
+          transactions: transactionsPayload
+        };
+
+        try {
+          if (savedOffline || String(targetPartyId).startsWith("offline_party_")) {
+            throw new Error("Offline Mode");
+          }
+          const bulkRes = await api.post("/api/payment/bulk-entry", bulkPayload);
+          if (bulkRes?.data?.currentBalance !== undefined && targetPartyObj) {
+            storageManager.saveParty?.(coId, {
+              ...targetPartyObj,
+              _id: bulkRes.data.partyId || targetPartyId,
+              currentBalance: bulkRes.data.currentBalance,
+              balance: bulkRes.data.currentBalance
+            });
+          }
+        } catch (bulkErr) {
+          if (savedOffline || !navigator.onLine || bulkErr.message === "Network Error" || bulkErr.message === "Offline Mode") {
+            savedOffline = true;
+            const signedDelta = isSupplier ? -netLedgerEntryDelta : netLedgerEntryDelta;
+            const prevBal = Number(targetPartyObj?.currentBalance ?? targetPartyObj?.balance ?? 0);
+            if (targetPartyObj) {
+              storageManager.saveParty?.(coId, {
+                ...targetPartyObj,
+                currentBalance: prevBal + signedDelta,
+                balance: prevBal + signedDelta
+              });
+            }
+            syncQueue.enqueue({
+              method: "POST",
+              url: "/api/payment/bulk-entry",
+              data: { ...bulkPayload, partyId: undefined }
+            });
+          } else {
+            throw bulkErr;
+          }
+        }
+      }
+
+      const offlineTag = savedOffline ? " (ऑफ़लाइन सेव — इंटरनेट आते ही सिंक होगा)" : "";
+      setSuccessMessage(
+        `✅ पार्टी '${trimmedName}' व ${validEntries.length} तारीख़-वार प्रविष्टियां सफलतापूर्वक सेव हो गईं!${offlineTag}`
+      );
+
+      // Refresh local parties cache & reset form cleanly
+      loadParties();
+      setSelectedExistingPartyId("");
+      setPartyForm({ name: "", phone: "", address: "", partyType: "customer" });
+      setLedgerEntries([]);
+      setTranscript("");
+    } catch (err) {
+      console.error("Voice party ledger save error:", err);
+      alert("पार्टी व बिल सेव करने में त्रुटि: " + (err.response?.data?.message || err.message));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  // Helper text per active mode
+  const getModeMicHint = () => {
+    switch (activeMode) {
+      case "party_ledger":
+        return "उदा: 'रमेश शर्मा, सारंगढ़, मोबाइल 9876543210, 15 मार्च का बिल 4500 रुपये, 22 अप्रैल का बिल 3200, 5 मई को 2000 जमा'";
+      case "quotation":
+        return "उदा: '10 बोरी अल्ट्राटेक सीमेंट 380 और 50 किलो सरिया 68'";
+      case "inventory":
+        return "उदा: 'दस पैकेट अमूल दूध 30 रुपए' या 'बीस पैकेट फॉर्च्यून तेल 145 रुपए'";
+      default:
+        return "उदा: 'दो प्लेट पनीर बटर मसाला 250 और 4 बटर नान 40' या '5 किलो बासमती चावल 60'";
+    }
+  };
+
+  const getManualPlaceholder = () => {
+    if (activeMode === "party_ledger") {
+      return "बोलें या लिखें (उदा. रमेश शर्मा, सारंगढ़, 15 मार्च बिल 4500, 5 मई 2000 जमा)...";
+    }
+    return "या यहाँ बोलकर/टाइप करें (उदा. 3 पीस पारले जी 10 वाला)...";
+  };
+
+  const isItemCartMode = activeMode === "billing" || activeMode === "quotation" || activeMode === "inventory";
 
   return (
     <div className="min-h-screen bg-slate-900 text-slate-100 flex flex-col font-sans">
@@ -398,18 +830,18 @@ export default function VoiceAssistantPage() {
             <div>
               <h1 className="font-black text-sm text-white tracking-wide flex items-center gap-1.5">
                 <span>AI स्मार्ट वॉइस असिस्टेंट</span>
-                <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-purple-500/20 text-purple-300 border border-purple-500/40 font-mono font-bold">
-                  Voice POS & Stock
+                <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-purple-500/20 text-purple-300 border border-purple-500/40 font-mono font-bold hidden sm:inline">
+                  All-in-One Voice Hub
                 </span>
               </h1>
               <p className="text-[10px] text-slate-400">
-                बोलकर 1-क्लिक में बिल बनाएं व इन्वेंटरी स्टॉक दर्ज करें
+                1 ही जगह बोलकर बिल, कोटेशन, पार्टी + तारीख़-वार खाता व स्टॉक जोड़ें
               </p>
             </div>
           </div>
         </div>
 
-        {/* Language & Action */}
+        {/* Language Selector */}
         <div className="flex items-center gap-2">
           <select
             value={recognitionLanguage}
@@ -422,40 +854,66 @@ export default function VoiceAssistantPage() {
         </div>
       </header>
 
-      {/* 🔀 MODE SELECTOR TABS */}
+      {/* 🔀 CLEAN 4-MODE SEGMENTED TABS (Zero Mixup, Zero Clutter) */}
       <div className="max-w-4xl w-full mx-auto p-3 sm:p-4">
-        <div className="grid grid-cols-2 gap-2 bg-slate-950/80 p-1.5 rounded-2xl border border-slate-800">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 bg-slate-950/90 p-1.5 rounded-2xl border border-slate-800">
           <button
             type="button"
-            onClick={() => setActiveMode("billing")}
-            className={`py-2.5 rounded-xl text-xs sm:text-sm font-extrabold transition flex items-center justify-center gap-2 cursor-pointer ${
+            onClick={() => handleSelectMode("billing")}
+            className={`py-2.5 px-2 rounded-xl text-xs font-extrabold transition flex items-center justify-center gap-1.5 cursor-pointer ${
               activeMode === "billing"
                 ? "bg-gradient-to-r from-emerald-500 to-teal-600 text-slate-950 shadow-md font-black"
-                : "text-slate-400 hover:text-white"
+                : "text-slate-400 hover:text-white hover:bg-slate-900"
             }`}
           >
-            <Receipt size={16} />
-            <span>बोलकर बिल बनाएं (Voice Billing)</span>
+            <Receipt size={15} />
+            <span>🧾 बोलकर बिल</span>
           </button>
+
           <button
             type="button"
-            onClick={() => setActiveMode("inventory")}
-            className={`py-2.5 rounded-xl text-xs sm:text-sm font-extrabold transition flex items-center justify-center gap-2 cursor-pointer ${
-              activeMode === "inventory"
-                ? "bg-gradient-to-r from-purple-500 to-indigo-600 text-white shadow-md font-black"
-                : "text-slate-400 hover:text-white"
+            onClick={() => handleSelectMode("quotation")}
+            className={`py-2.5 px-2 rounded-xl text-xs font-extrabold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+              activeMode === "quotation"
+                ? "bg-gradient-to-r from-amber-400 to-orange-500 text-slate-950 shadow-md font-black"
+                : "text-slate-400 hover:text-white hover:bg-slate-900"
             }`}
           >
-            <PackagePlus size={16} />
-            <span>बोलकर इन्वेंटरी जोड़ें (Rapid Stock)</span>
+            <FileText size={15} />
+            <span>📋 कोटेशन बनाएं</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSelectMode("party_ledger")}
+            className={`py-2.5 px-2 rounded-xl text-xs font-extrabold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+              activeMode === "party_ledger"
+                ? "bg-gradient-to-r from-sky-500 to-blue-600 text-white shadow-md font-black"
+                : "text-slate-400 hover:text-white hover:bg-slate-900"
+            }`}
+          >
+            <Users size={15} />
+            <span>👥 पार्टी + तारीख़ बिल</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => handleSelectMode("inventory")}
+            className={`py-2.5 px-2 rounded-xl text-xs font-extrabold transition flex items-center justify-center gap-1.5 cursor-pointer ${
+              activeMode === "inventory"
+                ? "bg-gradient-to-r from-purple-500 to-indigo-600 text-white shadow-md font-black"
+                : "text-slate-400 hover:text-white hover:bg-slate-900"
+            }`}
+          >
+            <PackagePlus size={15} />
+            <span>📦 स्टॉक जोड़ें</span>
           </button>
         </div>
       </div>
 
       {/* 🎙️ CENTRAL VOICE CAPTURE HUB */}
-      <div className="max-w-4xl w-full mx-auto px-3 sm:px-4 flex-1 flex flex-col space-y-4">
+      <div className="max-w-4xl w-full mx-auto px-3 sm:px-4 flex-1 flex flex-col space-y-4 pb-10">
         <div className="bg-slate-950 rounded-3xl border border-slate-800/80 p-4 sm:p-6 flex flex-col items-center justify-center text-center shadow-2xl relative overflow-hidden">
-          {/* Audio Wave Pulsing Effect */}
           {isListening && (
             <div className="absolute inset-0 flex items-center justify-center pointer-events-none opacity-20">
               <div className="w-64 h-64 rounded-full bg-purple-500 animate-ping" />
@@ -468,6 +926,10 @@ export default function VoiceAssistantPage() {
             className={`w-20 h-20 sm:w-24 sm:h-24 rounded-full flex items-center justify-center shadow-2xl transition-all duration-300 cursor-pointer active:scale-90 ${
               isListening
                 ? "bg-gradient-to-r from-rose-500 via-red-500 to-rose-600 ring-8 ring-rose-500/30 text-white animate-pulse"
+                : activeMode === "party_ledger"
+                ? "bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 text-white ring-4 ring-sky-500/20"
+                : activeMode === "quotation"
+                ? "bg-gradient-to-r from-amber-500 to-orange-600 hover:from-amber-400 hover:to-orange-500 text-white ring-4 ring-amber-500/20"
                 : "bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-500 hover:to-indigo-500 text-white ring-4 ring-purple-500/20"
             }`}
             title={isListening ? "आवाज़ सुनना रोकें" : "बोलना शुरू करें"}
@@ -480,10 +942,8 @@ export default function VoiceAssistantPage() {
             <h3 className="font-black text-sm sm:text-base text-white">
               {isListening ? "🔴 सुन रहे हैं... कृपया बोलें" : "🎙️ बोलने के लिए माइक पर क्लिक करें"}
             </h3>
-            <p className="text-[11px] text-slate-400 max-w-md">
-              {activeMode === "billing"
-                ? "उदा: 'दो प्लेट पनीर बटर मसाला 250 और 4 बटर नान 40' या '5 किलो बासमती चावल 60'"
-                : "उदा: 'दस पैकेट अमूल दूध 30 रुपए' या 'बीस पैकेट फॉर्च्यून तेल 145 रुपए'"}
+            <p className="text-[11px] text-slate-400 max-w-lg leading-relaxed">
+              {getModeMicHint()}
             </p>
           </div>
 
@@ -494,7 +954,9 @@ export default function VoiceAssistantPage() {
                 <span>🔊 आवाज़ रिकॉर्डिंग:</span>
                 {transcript && (
                   <button
+                    type="button"
                     onClick={() => {
+                      transcriptRef.current = "";
                       setTranscript("");
                       setInterimText("");
                     }}
@@ -513,17 +975,37 @@ export default function VoiceAssistantPage() {
 
           {/* Success Notification */}
           {successMessage && (
-            <div className="mt-4 p-3 bg-emerald-950/60 border border-emerald-500/50 rounded-2xl text-emerald-200 text-xs font-bold flex items-center gap-2 animate-in zoom-in-95">
-              <CheckCircle size={16} className="text-emerald-400 shrink-0" />
-              <span>{successMessage}</span>
+            <div className="mt-4 p-3 bg-emerald-950/70 border border-emerald-500/50 rounded-2xl text-emerald-200 text-xs font-bold flex flex-wrap items-center justify-between gap-2 w-full max-w-xl">
+              <div className="flex items-center gap-2 text-left">
+                <CheckCircle size={16} className="text-emerald-400 shrink-0" />
+                <span>{successMessage}</span>
+              </div>
+              {activeMode === "party_ledger" && (
+                <button
+                  type="button"
+                  onClick={() => navigate("/parties")}
+                  className="px-2.5 py-1 bg-emerald-500 text-slate-950 rounded-lg font-black text-[11px] hover:bg-emerald-400 transition cursor-pointer shrink-0"
+                >
+                  📒 पार्टियां देखें
+                </button>
+              )}
+              {activeMode === "quotation" && (
+                <button
+                  type="button"
+                  onClick={() => navigate("/quotations")}
+                  className="px-2.5 py-1 bg-amber-400 text-slate-950 rounded-lg font-black text-[11px] hover:bg-amber-300 transition cursor-pointer shrink-0"
+                >
+                  📋 कोटेशन देखें
+                </button>
+              )}
             </div>
           )}
 
-          {/* Text input fallback */}
+          {/* Text / Phone Keyboard Mic Fallback */}
           <form onSubmit={handleManualParse} className="mt-4 w-full max-w-xl flex gap-2">
             <input
               type="text"
-              placeholder="या यहाँ बोलकर/टाइप करें (उदा. 3 पीस पारले जी 10 वाला)..."
+              placeholder={getManualPlaceholder()}
               value={manualText}
               onChange={(e) => setManualText(e.target.value)}
               className="flex-1 px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white placeholder-slate-500 outline-none focus:border-purple-500"
@@ -537,181 +1019,473 @@ export default function VoiceAssistantPage() {
           </form>
         </div>
 
-        {/* 📋 REVIEW & EDIT SECTION (बनने के बाद यूजर को दिखाना व बदलाव करना) */}
-        <div className="bg-slate-950 rounded-3xl border border-slate-800 p-4 space-y-3">
-          <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
-            <div className="flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-emerald-500" />
-              <h4 className="font-black text-sm text-white">
-                सत्यापन व बदलाव ({parsedItems.length} आइटम्स)
-              </h4>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={addNewBlankItem}
-                className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold rounded-lg border border-slate-700 transition cursor-pointer flex items-center gap-1"
-              >
-                <Plus size={12} /> नया आइटम
-              </button>
-              {parsedItems.length > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setParsedItems([])}
-                  className="px-2 py-1 text-slate-400 hover:text-rose-400 text-xs transition cursor-pointer"
-                >
-                  सभी हटाएं
-                </button>
+        {/* ==================================================================== */}
+        {/* 👥 MODE 3: PARTY + MULTI-DATE BILLS & JAMA (COMPLETELY CLEAN VIEW)   */}
+        {/* ==================================================================== */}
+        {activeMode === "party_ledger" && (
+          <div className="space-y-4 animate-in fade-in">
+            {/* CARD A: Party Details & Existing Party Match */}
+            <div className="bg-slate-950 rounded-3xl border border-slate-800 p-4 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
+                <div className="flex items-center gap-2">
+                  <span className="w-2 h-2 rounded-full bg-sky-400" />
+                  <h4 className="font-black text-sm text-white">
+                    1. पार्टी की जानकारी (नयी बनाएं या पुरानी चुनें)
+                  </h4>
+                </div>
+                {partiesList.length > 0 && (
+                  <select
+                    value={selectedExistingPartyId}
+                    onChange={(e) => handleSelectExistingParty(e.target.value)}
+                    className="bg-slate-900 border border-slate-700 rounded-xl px-2.5 py-1.5 text-xs font-bold text-sky-300 outline-none focus:border-sky-500 max-w-xs cursor-pointer"
+                  >
+                    <option value="">✨ नयी पार्टी बनाएं (New Party)</option>
+                    {partiesList.map((p) => {
+                      const pId = String(p._id || p.id || "");
+                      return (
+                        <option key={pId} value={pId}>
+                          📒 {p.name} {p.address ? `(${p.address})` : ""}
+                        </option>
+                      );
+                    })}
+                  </select>
+                )}
+              </div>
+
+              {selectedExistingPartyId && (
+                <div className="px-3 py-2 bg-sky-950/60 border border-sky-500/40 rounded-xl text-[11px] font-bold text-sky-200 flex items-center justify-between">
+                  <span>✓ पहले से मौजूद पार्टी चुनी गई — तारीख़-वार एंट्री सीधे इसी खाते में जुड़ेंगी</span>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedExistingPartyId("")}
+                    className="text-sky-400 hover:underline cursor-pointer ml-2 shrink-0"
+                  >
+                    नयी बनाएं
+                  </button>
+                </div>
               )}
-            </div>
-          </div>
 
-          {parsedItems.length === 0 ? (
-            <div className="py-8 text-center text-slate-500 text-xs space-y-2">
-              <Volume2 size={32} className="mx-auto opacity-30 text-purple-400" />
-              <p className="font-bold">अभी कोई सामान नहीं जुड़ा है</p>
-              <p className="text-[11px] text-slate-400 max-w-sm mx-auto">
-                माइक बटन दबाएं और बोलें। आपके बोलने के अनुसार सिस्टम तुरंत सामान पहचानेगा और यहाँ दिखाएगा।
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
-              {parsedItems.map((item, idx) => (
-                <div
-                  key={item.id}
-                  className="p-3 bg-slate-900 rounded-2xl border border-slate-800 hover:border-slate-700 transition space-y-2 text-xs"
-                >
-                  {/* Item Row Top: Name + Match Badge + Delete */}
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex-1 space-y-1">
-                      <div className="flex items-center gap-1.5 flex-wrap">
-                        <span className="font-bold text-slate-400 font-mono text-[11px]">#{idx + 1}</span>
-                        <input
-                          type="text"
-                          value={item.name}
-                          onChange={(e) => updateItemField(item.id, "name", e.target.value)}
-                          placeholder="सामान का नाम..."
-                          className="px-2 py-1 bg-slate-800 border border-slate-700 rounded-lg font-bold text-xs text-white outline-none focus:border-purple-400 flex-1 min-w-[150px]"
-                        />
-                      </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-[11px] text-slate-400 font-bold flex items-center gap-1 mb-1">
+                    <Users size={12} className="text-sky-400" />
+                    <span>पार्टी का नाम * (Party Name)</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={partyForm.name}
+                    onChange={(e) => setPartyForm((prev) => ({ ...prev, name: e.target.value }))}
+                    placeholder="उदा. रमेश शर्मा / श्री गणेश ट्रेडर्स"
+                    className="w-full p-2.5 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white font-bold outline-none focus:border-sky-500"
+                  />
+                </div>
 
-                      {/* Fuzzy Match Status Badge */}
-                      <div className="flex items-center gap-1.5 flex-wrap text-[10px]">
-                        {item.isMatched && item.matchedInventoryItem ? (
-                          <span className="px-2 py-0.5 rounded-md bg-emerald-950/80 border border-emerald-500/40 text-emerald-300 font-bold flex items-center gap-1">
-                            ✓ {item.matchScore}% मैच: {item.matchedInventoryItem.name} (स्टॉक: {item.matchedInventoryItem.currentStock || 0})
-                          </span>
-                        ) : (
-                          <span className="px-2 py-0.5 rounded-md bg-amber-950/80 border border-amber-500/40 text-amber-300 font-bold flex items-center gap-1">
-                            ✨ नया सामान (ऑटो इन्वेंटरी में जुड़ेगा)
-                          </span>
-                        )}
-                        {item.spokenName && item.spokenName !== item.name && (
-                          <span className="text-slate-500">बोला गया: "{item.spokenName}"</span>
-                        )}
-                      </div>
-                    </div>
+                <div>
+                  <label className="text-[11px] text-slate-400 font-bold flex items-center gap-1 mb-1">
+                    <Phone size={12} className="text-emerald-400" />
+                    <span>मोबाइल नंबर (Mobile)</span>
+                  </label>
+                  <input
+                    type="tel"
+                    value={partyForm.phone}
+                    onChange={(e) => setPartyForm((prev) => ({ ...prev, phone: e.target.value }))}
+                    placeholder="10 अंकों का मोबाइल नंबर"
+                    className="w-full p-2.5 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white font-mono outline-none focus:border-sky-500"
+                  />
+                </div>
 
+                <div>
+                  <label className="text-[11px] text-slate-400 font-bold flex items-center gap-1 mb-1">
+                    <MapPin size={12} className="text-amber-400" />
+                    <span>पता / गाँव / शहर (Address)</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={partyForm.address}
+                    onChange={(e) => setPartyForm((prev) => ({ ...prev, address: e.target.value }))}
+                    placeholder="उदा. सारंगढ़ / मेन मार्केट"
+                    className="w-full p-2.5 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white font-medium outline-none focus:border-sky-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-[11px] text-slate-400 font-bold block mb-1">
+                    खाते का प्रकार (Party Type)
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
                     <button
-                      onClick={() => removeItem(item.id)}
-                      className="p-1.5 text-slate-500 hover:text-rose-400 hover:bg-rose-950/40 rounded-lg transition cursor-pointer"
-                      title="हटाएं"
+                      type="button"
+                      onClick={() => setPartyForm((prev) => ({ ...prev, partyType: "customer" }))}
+                      className={`py-2 px-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                        partyForm.partyType === "customer"
+                          ? "bg-emerald-600 text-white border-emerald-500 shadow"
+                          : "bg-slate-900 text-slate-400 border-slate-700"
+                      }`}
                     >
-                      <Trash2 size={15} />
+                      👤 ग्राहक (लेना है)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPartyForm((prev) => ({ ...prev, partyType: "supplier" }))}
+                      className={`py-2 px-2 rounded-xl text-xs font-extrabold border transition cursor-pointer ${
+                        partyForm.partyType === "supplier"
+                          ? "bg-rose-600 text-white border-rose-500 shadow"
+                          : "bg-slate-900 text-slate-400 border-slate-700"
+                      }`}
+                    >
+                      🏭 सप्लायर (देना है)
                     </button>
                   </div>
+                </div>
+              </div>
+            </div>
 
-                  {/* Item Controls Row: Qty Stepper, Unit, Rate, Total */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 border-t border-slate-800/60">
-                    {/* Qty Stepper */}
-                    <div>
-                      <label className="text-[10px] text-slate-400 block mb-0.5">मात्रा (Qty):</label>
-                      <div className="flex items-center bg-slate-800 rounded-lg border border-slate-700 p-0.5">
+            {/* CARD B: Date-wise Bills & Payments List */}
+            <div className="bg-slate-950 rounded-3xl border border-slate-800 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2.5">
+                <div className="flex items-center gap-2">
+                  <Calendar size={16} className="text-sky-400" />
+                  <h4 className="font-black text-sm text-white">
+                    2. तारीख़-वार बिल व जमा प्रविष्टियां ({ledgerEntries.length})
+                  </h4>
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    type="button"
+                    onClick={() => addBlankLedgerEntry("bill")}
+                    className="px-2.5 py-1 bg-rose-950/70 hover:bg-rose-900 text-rose-200 text-xs font-bold rounded-lg border border-rose-500/40 transition cursor-pointer flex items-center gap-1"
+                  >
+                    <Plus size={12} /> + तारीख़ बिल
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => addBlankLedgerEntry("payment")}
+                    className="px-2.5 py-1 bg-emerald-950/70 hover:bg-emerald-900 text-emerald-200 text-xs font-bold rounded-lg border border-emerald-500/40 transition cursor-pointer flex items-center gap-1"
+                  >
+                    <Plus size={12} /> + जमा / भुगतान
+                  </button>
+                  {ledgerEntries.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setLedgerEntries([])}
+                      className="px-2 py-1 text-slate-400 hover:text-rose-400 text-xs transition cursor-pointer"
+                    >
+                      सभी हटाएं
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {ledgerEntries.length === 0 ? (
+                <div className="py-6 text-center text-slate-500 text-xs space-y-1.5">
+                  <Calendar size={28} className="mx-auto opacity-30 text-sky-400" />
+                  <p className="font-bold text-slate-300">अभी कोई तारीख़-वार बिल नहीं जुड़ा है</p>
+                  <p className="text-[11px] text-slate-400 max-w-md mx-auto">
+                    माइक पर बोलें: &quot;15 मार्च का बिल 4500 रुपये, 22 अप्रैल का बिल 3200, 5 मई को 2000 जमा&quot; — या ऊपर बटन से लाइन जोड़ें।
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2.5 max-h-[420px] overflow-y-auto pr-1">
+                  {ledgerEntries.map((entry, idx) => (
+                    <div
+                      key={entry.id}
+                      className="p-3 bg-slate-900 rounded-2xl border border-slate-800 space-y-2.5 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-mono font-bold text-slate-400">#{idx + 1}</span>
+                          <div className="inline-flex rounded-lg bg-slate-800 p-0.5 border border-slate-700">
+                            <button
+                              type="button"
+                              onClick={() => updateLedgerEntry(entry.id, "entryType", "bill")}
+                              className={`px-2.5 py-1 rounded-md text-[11px] font-extrabold transition cursor-pointer ${
+                                entry.entryType === "bill"
+                                  ? "bg-rose-600 text-white"
+                                  : "text-slate-400 hover:text-white"
+                              }`}
+                            >
+                              {partyForm.partyType === "supplier" ? "📦 खरीद बिल" : "🧾 उधार बिल"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => updateLedgerEntry(entry.id, "entryType", "payment")}
+                              className={`px-2.5 py-1 rounded-md text-[11px] font-extrabold transition cursor-pointer ${
+                                entry.entryType === "payment"
+                                  ? "bg-emerald-600 text-white"
+                                  : "text-slate-400 hover:text-white"
+                              }`}
+                            >
+                              {partyForm.partyType === "supplier" ? "💸 भुगतान दिया" : "💰 जमा मिला"}
+                            </button>
+                          </div>
+                        </div>
+
                         <button
                           type="button"
-                          onClick={() => updateItemQty(item.id, -1)}
-                          className="w-6 h-6 flex items-center justify-center text-slate-300 hover:bg-slate-700 rounded transition cursor-pointer"
+                          onClick={() => removeLedgerEntry(entry.id)}
+                          className="p-1.5 text-slate-500 hover:text-rose-400 hover:bg-rose-950/40 rounded-lg transition cursor-pointer"
+                          title="हटाएं"
                         >
-                          <Minus size={11} />
-                        </button>
-                        <input
-                          type="number"
-                          step="any"
-                          value={item.quantity}
-                          onChange={(e) => updateItemField(item.id, "quantity", parseFloat(e.target.value) || 1)}
-                          className="w-full text-center bg-transparent text-xs font-bold text-white outline-none font-mono"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => updateItemQty(item.id, 1)}
-                          className="w-6 h-6 flex items-center justify-center text-slate-300 hover:bg-slate-700 rounded transition cursor-pointer"
-                        >
-                          <Plus size={11} />
+                          <Trash2 size={14} />
                         </button>
                       </div>
-                    </div>
 
-                    {/* Unit Selector */}
-                    <div>
-                      <label className="text-[10px] text-slate-400 block mb-0.5">यूनिट (Unit):</label>
-                      <select
-                        value={item.unit}
-                        onChange={(e) => updateItemField(item.id, "unit", e.target.value)}
-                        className="w-full px-2 py-1.5 bg-slate-800 border border-slate-700 rounded-lg text-xs font-medium text-white outline-none focus:border-purple-400 cursor-pointer"
-                      >
-                        {["pcs", "kg", "gm", "ltr", "plate", "packet", "box", "meter", "bag", "dozen"].map((u) => (
-                          <option key={u} value={u}>
-                            {u}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    {/* Rate / Price */}
-                    <div>
-                      <label className="text-[10px] text-slate-400 block mb-0.5">
-                        {activeMode === "inventory" ? "बिक्री दर (Sale Price ₹):" : "दर (Rate ₹):"}
-                      </label>
-                      <input
-                        type="number"
-                        value={item.rate}
-                        onChange={(e) => updateItemField(item.id, "rate", parseFloat(e.target.value) || 0)}
-                        className="w-full px-2 py-1.5 bg-slate-800 border border-slate-700 rounded-lg text-xs font-bold text-white outline-none focus:border-purple-400 font-mono text-right"
-                      />
-                    </div>
-
-                    {/* Subtotal or Cost Price */}
-                    <div>
-                      <label className="text-[10px] text-slate-400 block mb-0.5">
-                        {activeMode === "inventory" ? "खरीद दर (Cost ₹):" : "कुल (Total ₹):"}
-                      </label>
-                      {activeMode === "inventory" ? (
-                        <input
-                          type="number"
-                          value={item.costPrice}
-                          onChange={(e) => updateItemField(item.id, "costPrice", parseFloat(e.target.value) || 0)}
-                          className="w-full px-2 py-1.5 bg-slate-800 border border-slate-700 rounded-lg text-xs font-bold text-white outline-none focus:border-purple-400 font-mono text-right"
-                          placeholder="0"
-                        />
-                      ) : (
-                        <div className="px-2 py-1.5 bg-slate-800/60 border border-slate-700/60 rounded-lg text-xs font-black text-amber-400 font-mono text-right">
-                          ₹{item.total}
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        <div>
+                          <label className="text-[10px] text-slate-400 block mb-0.5">📅 तारीख़ (Date):</label>
+                          <input
+                            type="date"
+                            value={entry.date}
+                            onChange={(e) => updateLedgerEntry(entry.id, "date", e.target.value)}
+                            className="w-full px-2 py-1.5 bg-slate-800 border border-slate-700 rounded-lg text-xs text-white font-bold outline-none focus:border-sky-400"
+                          />
                         </div>
-                      )}
+
+                        <div>
+                          <label className="text-[10px] text-slate-400 block mb-0.5">💵 राशि (Amount ₹):</label>
+                          <div className="relative">
+                            <IndianRupee size={11} className="absolute left-2 top-2.5 text-amber-400" />
+                            <input
+                              type="number"
+                              min="0"
+                              step="any"
+                              value={entry.amount}
+                              onChange={(e) => updateLedgerEntry(entry.id, "amount", e.target.value)}
+                              placeholder="0"
+                              className="w-full pl-6 pr-2 py-1.5 bg-slate-800 border border-slate-700 rounded-lg text-xs text-amber-300 font-black font-mono text-right outline-none focus:border-sky-400"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="col-span-2">
+                          <label className="text-[10px] text-slate-400 block mb-0.5">📝 बिल नं. / विवरण (Details):</label>
+                          <input
+                            type="text"
+                            value={entry.details}
+                            onChange={(e) => updateLedgerEntry(entry.id, "details", e.target.value)}
+                            placeholder="उदा. बिल #45 - सरिया सीमेंट"
+                            className="w-full px-2.5 py-1.5 bg-slate-800 border border-slate-700 rounded-lg text-xs text-white font-medium outline-none focus:border-sky-400"
+                          />
+                        </div>
+                      </div>
                     </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Totals & Save Action */}
+              <div className="pt-3 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-3 text-xs">
+                  <div className="px-3 py-1.5 bg-rose-950/50 border border-rose-500/30 rounded-xl">
+                    <span className="text-slate-400 block text-[10px]">कुल बिल:</span>
+                    <span className="font-black font-mono text-rose-300">₹{totalLedgerBills}</span>
+                  </div>
+                  <div className="px-3 py-1.5 bg-emerald-950/50 border border-emerald-500/30 rounded-xl">
+                    <span className="text-slate-400 block text-[10px]">कुल जमा / भुगतान:</span>
+                    <span className="font-black font-mono text-emerald-300">₹{totalLedgerPayments}</span>
+                  </div>
+                  <div className="px-3 py-1.5 bg-sky-950/60 border border-sky-500/40 rounded-xl">
+                    <span className="text-slate-400 block text-[10px]">शुद्ध बाकी हिसाब:</span>
+                    <span className="font-black font-mono text-amber-300">
+                      ₹{Math.abs(netLedgerEntryDelta)} ({netLedgerEntryDelta >= 0 ? (partyForm.partyType === "supplier" ? "देना है" : "लेना है") : "अतिरिक्त जमा"})
+                    </span>
                   </div>
                 </div>
-              ))}
-            </div>
-          )}
-        </div>
 
-        {/* 💳 ACTION & SUBMIT PANEL */}
-        {parsedItems.length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleSavePartyAndLedger}
+                  disabled={submitting || !partyForm.name.trim()}
+                  className="w-full sm:w-auto px-7 py-3 bg-gradient-to-r from-sky-500 to-blue-600 hover:from-sky-400 hover:to-blue-500 disabled:opacity-50 text-white font-black text-sm rounded-2xl shadow-xl transition flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  {submitting ? <RefreshCw size={18} className="animate-spin" /> : <CheckCircle size={18} />}
+                  <span>
+                    {submitting
+                      ? "सेव हो रहा है..."
+                      : ledgerEntries.length > 0
+                      ? `💾 पार्टी व ${ledgerEntries.length} बिल सेव करें`
+                      : "💾 पार्टी सेव करें"}
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ==================================================================== */}
+        {/* 📋 REVIEW & EDIT ITEMS SECTION (Billing / Quotation / Inventory)     */}
+        {/* ==================================================================== */}
+        {isItemCartMode && (
+          <div className="bg-slate-950 rounded-3xl border border-slate-800 p-4 space-y-3">
+            <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+              <div className="flex items-center gap-2">
+                <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                <h4 className="font-black text-sm text-white">
+                  सत्यापन व बदलाव ({parsedItems.length} आइटम्स)
+                </h4>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={addNewBlankItem}
+                  className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold rounded-lg border border-slate-700 transition cursor-pointer flex items-center gap-1"
+                >
+                  <Plus size={12} /> नया आइटम
+                </button>
+                {parsedItems.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setParsedItems([])}
+                    className="px-2 py-1 text-slate-400 hover:text-rose-400 text-xs transition cursor-pointer"
+                  >
+                    सभी हटाएं
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {parsedItems.length === 0 ? (
+              <div className="py-8 text-center text-slate-500 text-xs space-y-2">
+                <Volume2 size={32} className="mx-auto opacity-30 text-purple-400" />
+                <p className="font-bold">अभी कोई सामान नहीं जुड़ा है</p>
+                <p className="text-[11px] text-slate-400 max-w-sm mx-auto">
+                  माइक बटन दबाएं और बोलें। आपके बोलने के अनुसार सिस्टम तुरंत सामान पहचानेगा और यहाँ दिखाएगा।
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
+                {parsedItems.map((item, idx) => (
+                  <div
+                    key={item.id}
+                    className="p-3 bg-slate-900 rounded-2xl border border-slate-800 hover:border-slate-700 transition space-y-2 text-xs"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex-1 space-y-1">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-bold text-slate-400 font-mono text-[11px]">#{idx + 1}</span>
+                          <input
+                            type="text"
+                            value={item.name}
+                            onChange={(e) => updateItemField(item.id, "name", e.target.value)}
+                            placeholder="सामान का नाम..."
+                            className="px-2 py-1 bg-slate-800 border border-slate-700 rounded-lg font-bold text-xs text-white outline-none focus:border-purple-400 flex-1 min-w-[150px]"
+                          />
+                        </div>
+
+                        <div className="flex items-center gap-1.5 flex-wrap text-[10px]">
+                          {item.isMatched && item.matchedInventoryItem ? (
+                            <span className="px-2 py-0.5 rounded-md bg-emerald-950/80 border border-emerald-500/40 text-emerald-300 font-bold flex items-center gap-1">
+                              ✓ {item.matchScore}% मैच: {item.matchedInventoryItem.name} (स्टॉक: {item.matchedInventoryItem.currentStock || 0})
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-md bg-amber-950/80 border border-amber-500/40 text-amber-300 font-bold flex items-center gap-1">
+                              ✨ नया सामान (ऑटो इन्वेंटरी में जुड़ेगा)
+                            </span>
+                          )}
+                          {item.spokenName && item.spokenName !== item.name && (
+                            <span className="text-slate-500">बोला गया: &quot;{item.spokenName}&quot;</span>
+                          )}
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => removeItem(item.id)}
+                        className="p-1.5 text-slate-500 hover:text-rose-400 hover:bg-rose-950/40 rounded-lg transition cursor-pointer"
+                        title="हटाएं"
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-1 border-t border-slate-800/60">
+                      <div>
+                        <label className="text-[10px] text-slate-400 block mb-0.5">मात्रा (Qty):</label>
+                        <div className="flex items-center bg-slate-800 rounded-lg border border-slate-700 p-0.5">
+                          <button
+                            type="button"
+                            onClick={() => updateItemQty(item.id, -1)}
+                            className="w-6 h-6 flex items-center justify-center text-slate-300 hover:bg-slate-700 rounded transition cursor-pointer"
+                          >
+                            <Minus size={11} />
+                          </button>
+                          <input
+                            type="number"
+                            step="any"
+                            value={item.quantity}
+                            onChange={(e) => updateItemField(item.id, "quantity", parseFloat(e.target.value) || 1)}
+                            className="w-full text-center bg-transparent text-xs font-bold text-white outline-none font-mono"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => updateItemQty(item.id, 1)}
+                            className="w-6 h-6 flex items-center justify-center text-slate-300 hover:bg-slate-700 rounded transition cursor-pointer"
+                          >
+                            <Plus size={11} />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div>
+                        <label className="text-[10px] text-slate-400 block mb-0.5">यूनिट (Unit):</label>
+                        <select
+                          value={item.unit}
+                          onChange={(e) => updateItemField(item.id, "unit", e.target.value)}
+                          className="w-full px-2 py-1.5 bg-slate-800 border border-slate-700 rounded-lg text-xs font-medium text-white outline-none focus:border-purple-400 cursor-pointer"
+                        >
+                          {["pcs", "kg", "gm", "ltr", "plate", "packet", "box", "meter", "bag", "dozen"].map((u) => (
+                            <option key={u} value={u}>
+                              {u}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="text-[10px] text-slate-400 block mb-0.5">
+                          {activeMode === "inventory" ? "बिक्री दर (Sale Price ₹):" : "दर (Rate ₹):"}
+                        </label>
+                        <input
+                          type="number"
+                          value={item.rate}
+                          onChange={(e) => updateItemField(item.id, "rate", parseFloat(e.target.value) || 0)}
+                          className="w-full px-2 py-1.5 bg-slate-800 border border-slate-700 rounded-lg text-xs font-bold text-white outline-none focus:border-purple-400 font-mono text-right"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="text-[10px] text-slate-400 block mb-0.5">
+                          {activeMode === "inventory" ? "खरीद दर (Cost ₹):" : "कुल (Total ₹):"}
+                        </label>
+                        {activeMode === "inventory" ? (
+                          <input
+                            type="number"
+                            value={item.costPrice}
+                            onChange={(e) => updateItemField(item.id, "costPrice", parseFloat(e.target.value) || 0)}
+                            className="w-full px-2 py-1.5 bg-slate-800 border border-slate-700 rounded-lg text-xs font-bold text-white outline-none focus:border-purple-400 font-mono text-right"
+                            placeholder="0"
+                          />
+                        ) : (
+                          <div className="px-2 py-1.5 bg-slate-800/60 border border-slate-700/60 rounded-lg text-xs font-black text-amber-400 font-mono text-right">
+                            ₹{item.total}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ==================================================================== */}
+        {/* 💳 ACTION & SUBMIT PANEL (Billing / Quotation / Inventory)           */}
+        {/* ==================================================================== */}
+        {isItemCartMode && parsedItems.length > 0 && (
           <div className="bg-slate-950 rounded-3xl border border-slate-800 p-4 space-y-3 mb-6">
-            {activeMode === "billing" ? (
+            {activeMode === "billing" && (
               <>
-                {/* Billing Customer & Payment Details */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
                     <label className="text-[10px] text-slate-400 font-bold block mb-1">
@@ -739,7 +1513,6 @@ export default function VoiceAssistantPage() {
                   </div>
                 </div>
 
-                {/* Payment Mode Selector */}
                 <div>
                   <div className="text-[10px] text-slate-400 font-bold mb-1">भुगतान माध्यम (Payment Mode):</div>
                   <div className="grid grid-cols-3 gap-2">
@@ -766,20 +1539,20 @@ export default function VoiceAssistantPage() {
                   </div>
                 </div>
 
-                {/* Legal Udhar Card - Smart Threshold & Toggle */}
                 {paymentMode === "UDHAR" && (
                   <div className="p-3 bg-rose-950/40 border border-rose-500/40 rounded-2xl space-y-2.5 animate-in fade-in">
-                    {/* Threshold Badge */}
-                    <div className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold flex items-center justify-between gap-2 ${
-                      grandTotal <= udharThreshold 
-                        ? "bg-amber-950/60 text-amber-300 border border-amber-600/40" 
-                        : "bg-emerald-950/60 text-emerald-300 border border-emerald-600/40"
-                    }`}>
+                    <div
+                      className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold flex items-center justify-between gap-2 ${
+                        grandTotal <= udharThreshold
+                          ? "bg-amber-950/60 text-amber-300 border border-amber-600/40"
+                          : "bg-emerald-950/60 text-emerald-300 border border-emerald-600/40"
+                      }`}
+                    >
                       <div className="flex items-center gap-1.5">
                         <span>{grandTotal <= udharThreshold ? "⚡" : "🛡️"}</span>
                         <span>
-                          {grandTotal <= udharThreshold 
-                            ? `छोटा बिल (₹${grandTotal} ≤ ₹${udharThreshold}) - ऑटो-अप्रूव्ड` 
+                          {grandTotal <= udharThreshold
+                            ? `छोटा बिल (₹${grandTotal} ≤ ₹${udharThreshold}) - ऑटो-अप्रूव्ड`
                             : `बड़ा बिल (₹${grandTotal} > ₹${udharThreshold}) - OTP सुरक्षा अनुशंसित`}
                         </span>
                       </div>
@@ -788,7 +1561,6 @@ export default function VoiceAssistantPage() {
                       </span>
                     </div>
 
-                    {/* Toggle Row */}
                     <div className="flex items-center justify-between gap-3 p-2 bg-slate-900/90 rounded-xl border border-slate-700/70">
                       <div className="flex-1">
                         <div className="flex items-center gap-1.5 text-xs font-bold text-rose-200">
@@ -849,7 +1621,6 @@ export default function VoiceAssistantPage() {
                   </div>
                 )}
 
-                {/* Total & Submit Button */}
                 <div className="pt-2 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3">
                   <div>
                     <span className="text-xs text-slate-400 block">कुल देय राशि (Grand Total):</span>
@@ -857,6 +1628,7 @@ export default function VoiceAssistantPage() {
                   </div>
 
                   <button
+                    type="button"
                     onClick={handleCreateVoiceBill}
                     disabled={submitting}
                     className={`w-full sm:w-auto px-8 py-3 rounded-2xl font-black text-sm shadow-xl transition flex items-center justify-center gap-2 cursor-pointer ${
@@ -876,9 +1648,86 @@ export default function VoiceAssistantPage() {
                   </button>
                 </div>
               </>
-            ) : (
+            )}
+
+            {activeMode === "quotation" && (
               <>
-                {/* Inventory Mode Panel */}
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="text-[10px] text-slate-400 font-bold block mb-1">
+                      👤 पार्टी / ग्राहक का नाम:
+                    </label>
+                    <input
+                      type="text"
+                      value={customerName}
+                      onChange={(e) => setCustomerName(e.target.value)}
+                      placeholder="ग्राहक का नाम..."
+                      className="w-full p-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white font-bold outline-none focus:border-amber-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] text-slate-400 font-bold block mb-1">
+                      📱 मोबाइल नंबर:
+                    </label>
+                    <input
+                      type="tel"
+                      value={customerPhone}
+                      onChange={(e) => setCustomerPhone(e.target.value)}
+                      placeholder="10-अंकों का मोबाइल नंबर"
+                      className="w-full p-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white font-mono outline-none focus:border-amber-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] text-slate-400 font-bold block mb-1">
+                      ⏳ वैधता (दिनों में):
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      value={quotationValidDays}
+                      onChange={(e) => setQuotationValidDays(e.target.value)}
+                      className="w-full p-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white font-mono outline-none focus:border-amber-500"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-[10px] text-slate-400 font-bold block mb-1">
+                    📍 पता / कोटेशन नोट्स (वैकल्पिक):
+                  </label>
+                  <input
+                    type="text"
+                    value={quotationNotes || customerAddress}
+                    onChange={(e) => {
+                      setQuotationNotes(e.target.value);
+                      setCustomerAddress(e.target.value);
+                    }}
+                    placeholder="शर्तें, डिलीवरी पता या नोट..."
+                    className="w-full p-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white outline-none focus:border-amber-500"
+                  />
+                </div>
+
+                <div className="pt-2 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3">
+                  <div>
+                    <span className="text-xs text-slate-400 block">कोटेशन कुल राशि (Estimate Total):</span>
+                    <span className="text-2xl font-black text-amber-400 font-mono">₹{grandTotal}</span>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleSaveVoiceQuotation}
+                    disabled={submitting}
+                    className="w-full sm:w-auto px-8 py-3 bg-gradient-to-r from-amber-400 to-orange-500 hover:from-amber-300 hover:to-orange-400 text-slate-950 font-black text-sm rounded-2xl shadow-xl transition flex items-center justify-center gap-2 cursor-pointer"
+                  >
+                    {submitting ? <RefreshCw size={18} className="animate-spin" /> : <FileText size={18} />}
+                    <span>{submitting ? "कोटेशन सेव हो रहा है..." : "📋 कोटेशन सेव करें"}</span>
+                  </button>
+                </div>
+              </>
+            )}
+
+            {activeMode === "inventory" && (
+              <>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
                     <label className="text-[10px] text-slate-400 font-bold block mb-1">
@@ -904,6 +1753,7 @@ export default function VoiceAssistantPage() {
 
                 <div className="pt-2 border-t border-slate-800 flex justify-end">
                   <button
+                    type="button"
                     onClick={handleSaveVoiceInventory}
                     disabled={submitting}
                     className="w-full sm:w-auto px-8 py-3 bg-gradient-to-r from-purple-500 to-indigo-600 hover:from-purple-600 hover:to-indigo-700 text-white font-black text-sm rounded-2xl shadow-xl transition flex items-center justify-center gap-2 cursor-pointer"

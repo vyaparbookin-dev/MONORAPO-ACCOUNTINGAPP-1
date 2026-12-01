@@ -38,3 +38,4 @@ export * from './utils/logger';
 export * from './utils/sessionVault';
 export * from './utils/useOfflineMode';
 export * from './utils/validators';
+export * from './utils/voicePartyLedgerParser';

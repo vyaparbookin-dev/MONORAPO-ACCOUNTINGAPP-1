@@ -9449,6 +9449,14 @@ function MobileVyaparAppContent() {
                     <RefreshCw size={14} className={loading ? "animate-spin text-indigo-600" : ""} />
                   </button>
                   <button 
+                    onClick={() => navigate("/voice-assistant?mode=party_ledger")}
+                    className="px-2.5 py-1.5 bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 font-extrabold text-[11px] rounded-xl shadow-xs cursor-pointer flex items-center gap-1"
+                    title="बोलकर नई पार्टी बनाएं व तारीख-वार बिल जोड़ें"
+                  >
+                    <Mic size={12} className="text-sky-600" />
+                    <span>बोलकर पार्टी/बिल</span>
+                  </button>
+                  <button 
                     onClick={() => {
                       if (partyFilterTab === "to_pay" || partyFilterTab === "supplier") {
                         setNewPartyType("supplier");

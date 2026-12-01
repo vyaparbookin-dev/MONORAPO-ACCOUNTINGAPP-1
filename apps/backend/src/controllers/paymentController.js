@@ -531,8 +531,8 @@ export const addBulkPaymentEntry = async (req, res) => {
       mongoParty = new Party({
         companyId: req.companyId,
         name: effectiveName || "अज्ञात पार्टी",
-        mobileNumber: party?.mobile_number || party?.mobileNumber || "0000000000",
-        address: party?.billing_address || party?.address || "Local",
+        mobileNumber: req.body.mobileNumber || party?.mobile_number || party?.mobileNumber || "0000000000",
+        address: req.body.address || party?.billing_address || party?.address || "Local",
         partyType: party?.party_type || party?.partyType || partyType || 'customer',
         openingBalance: Number(party?.opening_balance || party?.openingBalance || 0),
         currentBalance: Number(party?.current_balance || party?.currentBalance || 0)
@@ -565,17 +565,15 @@ export const addBulkPaymentEntry = async (req, res) => {
       return new Date();
     };
 
-    const isSupplier = (mongoParty.partyType === 'supplier' || mongoParty.type === 'supplier' || party?.party_type === 'supplier');
     let netBalanceChange = 0;
 
     const docsToInsert = transactions.map(t => {
       const deb = parseFloat(t.debit) || 0;
       const cred = parseFloat(t.credit) || 0;
-      if (isSupplier) {
-        netBalanceChange += (cred - deb);
-      } else {
-        netBalanceChange += (deb - cred);
-      }
+      // Canonical balance sign matches getPartyStatement: runningBal += (debit - credit)
+      // Customer: bill = debit (+), payment received = credit (-)
+      // Supplier: purchase bill = credit (-payable), payment paid = debit (+reduces payable)
+      netBalanceChange += (deb - cred);
       return {
         partyId: mongoParty._id,
         companyId: req.companyId,
