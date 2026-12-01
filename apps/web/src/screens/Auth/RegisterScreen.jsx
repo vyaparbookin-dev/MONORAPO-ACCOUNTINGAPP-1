@@ -2,6 +2,7 @@ import React, { useState, useEffect } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { Eye, EyeOff, Smartphone, Mail, Building2, Lock, User } from "lucide-react";
 import api from "../../services/api";
+import { persistAuthSession } from "@repo/shared";
 
 export default function RegisterScreen() {
   const [step, setStep] = useState(1); // 1: Register, 2: OTP
@@ -40,10 +41,13 @@ export default function RegisterScreen() {
     if (userObj) {
       const rawCoId = userObj.companyId || userObj.company;
       localStorage.setItem("user", JSON.stringify({ ...userObj, _id: userObj._id || userObj.id, companyId: rawCoId }));
+      persistAuthSession({ token, user: { ...userObj, _id: userObj._id || userObj.id, companyId: rawCoId }, companyId: rawCoId });
       if (rawCoId) {
         localStorage.setItem("companyId", String(rawCoId));
         localStorage.setItem("selectedCompany", String(rawCoId));
       }
+    } else {
+      persistAuthSession({ token });
     }
 
     const isMobile = window.innerWidth < 768 || localStorage.getItem("preferred_app_mode") === "mobile";

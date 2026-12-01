@@ -42,7 +42,7 @@ import MobileSavingsModal from "./mobile/MobileSavingsModal";
 import { useNavigate, Outlet, useLocation } from "react-router-dom";
 import { useCompany } from "../contexts/CompanyContext";
 import { useLanguage } from "../contexts/LanguageContext";
-import { SecurityTracker } from "@repo/shared";
+import { SecurityTracker, restoreAuthSessionSync, restoreAuthSessionAsync, clearAuthSession } from "@repo/shared";
 import CloudSyncToggel from "./CloudSyncToggel";
 import LanguageSwitchButton from "./LanguageSwitchButton";
 import { getBusinessMode, getCompanyModuleList, BUSINESS_MODULE_OPTIONS } from "../utils/businessMode";
@@ -114,19 +114,32 @@ export default function DashboardLayout() {
   const { t, isEnglish } = useLanguage();
 
   useEffect(() => {
-    // 🔒 STRICT SECURITY AUTH CHECK: An unauthenticated user must NEVER enter the dashboard or see data!
-    const token = localStorage.getItem("token") || localStorage.getItem("authToken");
-    const storedUser = localStorage.getItem("user");
-    if (!token || token === "null" || token === "undefined" || token.includes("demo_guest") || token.includes("guest") || !storedUser) {
-      navigate("/login", { replace: true });
-      return;
-    }
-    try {
-      setUser(JSON.parse(storedUser));
-    } catch (e) {
-      console.warn("Invalid stored user", e);
-      navigate("/login", { replace: true });
-    }
+    let active = true;
+    const checkSession = async () => {
+      restoreAuthSessionSync();
+      let token = localStorage.getItem("token") || localStorage.getItem("authToken");
+      let storedUser = localStorage.getItem("user");
+
+      if (!token || token === "null" || token === "undefined" || token.includes("demo_guest") || token.includes("guest") || !storedUser) {
+        await restoreAuthSessionAsync();
+        if (!active) return;
+        token = localStorage.getItem("token") || localStorage.getItem("authToken");
+        storedUser = localStorage.getItem("user");
+      }
+
+      if (!token || token === "null" || token === "undefined" || token.includes("demo_guest") || token.includes("guest") || !storedUser) {
+        navigate("/login", { replace: true });
+        return;
+      }
+      try {
+        setUser(JSON.parse(storedUser));
+      } catch (e) {
+        console.warn("Invalid stored user", e);
+        navigate("/login", { replace: true });
+      }
+    };
+    checkSession();
+    return () => { active = false; };
   }, [navigate]);
 
   // Keep user on dashboard; only suggest adding company if empty without forced navigation
@@ -160,8 +173,7 @@ export default function DashboardLayout() {
     try {
       SecurityTracker.track('USER_LOGOUT', { userId: user?._id, email: user?.email });
     } catch (e) {}
-    localStorage.clear();
-    sessionStorage.clear();
+    clearAuthSession();
     window.location.href = "/login";
   };
 

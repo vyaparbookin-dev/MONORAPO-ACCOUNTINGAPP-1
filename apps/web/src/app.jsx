@@ -5,6 +5,8 @@ import { GoogleOAuthProvider } from "@react-oauth/google";
 import { SettingsProvider } from "./contexts/SettingsContext"; // Import SettingsProvider
 import { LanguageProvider } from "./contexts/LanguageContext"; // Import LanguageProvider
 import { SecurityTracker } from "./components/SecurityTracker";
+import { restoreAuthSessionSync, restoreAuthSessionAsync } from "@repo/shared";
+restoreAuthSessionSync();
 import DashboardLayout from "./components/DashboardLayout";
 import Loader from "./components/Loader";
 
@@ -296,6 +298,7 @@ class ErrorBoundary extends React.Component {
 
 const App = () => {
   useEffect(() => {
+    restoreAuthSessionAsync();
     // App start hote hi security tracker active ho jayega
     SecurityTracker.track("APP_STARTED", { platform: "web", timestamp: new Date() });
   }, []);

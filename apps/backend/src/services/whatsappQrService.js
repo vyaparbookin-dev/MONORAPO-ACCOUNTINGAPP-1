@@ -1,4 +1,26 @@
-import makeWASocket, { useMultiFileAuthState, DisconnectReason, Browsers } from "@whiskeysockets/baileys";
+import makeWASocket, { useMultiFileAuthState, DisconnectReason, Browsers, fetchLatestWaWebVersion } from "@whiskeysockets/baileys";
+
+let cachedWaWebVersion = null;
+let cachedWaWebVersionAt = 0;
+
+async function getLatestWaVersionSafe() {
+  const now = Date.now();
+  if (cachedWaWebVersion && now - cachedWaWebVersionAt < 6 * 60 * 60 * 1000) {
+    return cachedWaWebVersion;
+  }
+  try {
+    const res = await fetchLatestWaWebVersion({});
+    if (res?.version && Array.isArray(res.version)) {
+      cachedWaWebVersion = res.version;
+      cachedWaWebVersionAt = now;
+      console.log(`🌐 [WhatsApp Engine] Resolved latest WA Web version: ${cachedWaWebVersion.join(".")}`);
+      return cachedWaWebVersion;
+    }
+  } catch (err) {
+    console.warn("[WhatsApp Engine] fetchLatestWaWebVersion fallback notice:", err.message);
+  }
+  return cachedWaWebVersion || undefined;
+}
 import WhatsAppSessionAuth from "../model/whatsappSessionAuth.js";
 import WhatsAppMessageLog from "../model/whatsappMessageLog.js";
 import pino from "pino";
@@ -326,19 +348,25 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
     userPhone: null,
     userName: null,
     isRegistered: hasRegisteredCreds,
-    reconnectTimer: null
+    reconnectTimer: null,
+    retryCount: forceNew ? 0 : (existing?.retryCount || 0),
+    lastError: null
   };
   sessions.set(sessKey, sessionObj);
 
   try {
-    const { state, saveCreds } = await useMultiFileAuthState(authDir);
+    const [{ state, saveCreds }, waVersion] = await Promise.all([
+      useMultiFileAuthState(authDir),
+      getLatestWaVersionSafe()
+    ]);
 
     const sock = makeWASocket({
       auth: state,
+      ...(waVersion ? { version: waVersion } : {}),
       logger: pino({ level: "silent" }),
       printQRInTerminal: false,
-      connectTimeoutMs: 60000,
-      defaultQueryTimeoutMs: 60000,
+      connectTimeoutMs: 45000,
+      defaultQueryTimeoutMs: 45000,
       keepAliveIntervalMs: 25000,
       emitOwnEvents: false,
       browser: Browsers.ubuntu("Chrome"),
@@ -347,6 +375,18 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
     });
 
     sessionObj.sock = sock;
+
+    let resolveInitialEvent;
+    const initialEventPromise = new Promise((resolve) => {
+      resolveInitialEvent = resolve;
+    });
+    const safeResolveInitial = () => {
+      if (resolveInitialEvent) {
+        const fn = resolveInitialEvent;
+        resolveInitialEvent = null;
+        fn();
+      }
+    };
 
     sock.ev.on("creds.update", async () => {
       await saveCreds();
@@ -365,6 +405,8 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
       if (qr) {
         sessionObj.status = "QR_READY";
         sessionObj.qr = qr;
+        sessionObj.retryCount = 0;
+        sessionObj.lastError = null;
         try {
           sessionObj.qrDataUrl = await qrcode.toDataURL(qr, {
             margin: 2,
@@ -375,6 +417,7 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
           console.warn(`[WhatsApp Engine][${normChan}] QR to DataURL error:`, qrErr.message);
         }
         console.log(`📲 [WhatsApp Engine][${normChan}] Active QR code refreshed for ${sessKey}`);
+        safeResolveInitial();
       }
 
       if (connection === "open") {
@@ -382,6 +425,8 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
         sessionObj.qr = null;
         sessionObj.qrDataUrl = null;
         sessionObj.isRegistered = true;
+        sessionObj.retryCount = 0;
+        sessionObj.lastError = null;
         if (sessionObj.reconnectTimer) {
           clearTimeout(sessionObj.reconnectTimer);
           sessionObj.reconnectTimer = null;
@@ -395,6 +440,7 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
         console.log(`✅ [WhatsApp Engine][${normChan}] Connected successfully for ${sessKey}! Phone: ${uPhone}`);
         // ☁️ Backup connected auth credentials to MongoDB
         syncAuthDirToDb(companyId, normChan, authDir).catch(() => {});
+        safeResolveInitial();
       }
 
       if (connection === "close") {
@@ -404,10 +450,11 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
         }
 
         const statusCode = lastDisconnect?.error?.output?.statusCode;
+        const errMsg = lastDisconnect?.error?.message || `Connection closed (${statusCode || 'unknown'})`;
         const isLoggedOut = statusCode === DisconnectReason.loggedOut;
         const isRestartRequired = statusCode === DisconnectReason.restartRequired || statusCode === 515;
 
-        console.log(`⚠️ [WhatsApp Engine][${normChan}] Connection closed for ${sessKey}. Code: ${statusCode}, LoggedOut: ${isLoggedOut}, RestartRequired: ${isRestartRequired}`);
+        console.log(`⚠️ [WhatsApp Engine][${normChan}] Connection closed for ${sessKey}. Code: ${statusCode}, Err: ${errMsg}, LoggedOut: ${isLoggedOut}, RestartRequired: ${isRestartRequired}`);
 
         // Mark socket as closed
         sessionObj.sock = null;
@@ -418,10 +465,12 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
           sessionObj.qrDataUrl = null;
           sessionObj.userPhone = null;
           sessionObj.isRegistered = false;
+          sessionObj.lastError = "WhatsApp से लॉगआउट हुआ। कृपया नया QR कोड स्कैन करें।";
           try {
             fs.rmSync(authDir, { recursive: true, force: true });
           } catch (e) {}
           wipeAuthDb(companyId, normChan).catch(() => {});
+          safeResolveInitial();
         } else if (isRestartRequired) {
           // 🔄 CRITICAL FIX: Baileys emits 515 (restartRequired) right after the phone scans the QR code!
           console.log(`🔄 [WhatsApp Engine][${normChan}] Code 515 (restartRequired): Phone scanned QR! Finalizing handshake for ${sessKey}...`);
@@ -433,9 +482,18 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
             });
           }, 400);
         } else if (statusCode !== DisconnectReason.connectionReplaced) {
+          sessionObj.retryCount = (sessionObj.retryCount || 0) + 1;
+
+          // Stop infinite reconnect loops on hard protocol rejection (e.g. 405 / 403)
+          if (sessionObj.retryCount >= 3 && !sessionObj.qrDataUrl && !sessionObj.isRegistered) {
+            sessionObj.status = "FAILED";
+            sessionObj.lastError = `WhatsApp सर्वर से कनेक्शन जुड़ नहीं पा रहा (${errMsg})। आप सीधे 'WhatsApp में खोलें' बटन से भेज सकते हैं।`;
+            safeResolveInitial();
+            return;
+          }
+
           // 🛡️ CRITICAL FIX FOR 408 & TRANSIENT TIMEOUTS:
           // If session is already registered/authenticated, DO NOT revert status to QR_READY!
-          // Keep status as "INITIALIZING" (Reconnecting...) so user is NOT prompted to re-scan QR.
           const hasSaved = sessionObj.isRegistered || hasRegisteredCreds;
           sessionObj.status = hasSaved ? "INITIALIZING" : (sessionObj.qrDataUrl ? "QR_READY" : "INITIALIZING");
           if (hasSaved) {
@@ -445,7 +503,6 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
 
           if (sessionObj.reconnectTimer) clearTimeout(sessionObj.reconnectTimer);
           sessionObj.reconnectTimer = setTimeout(() => {
-            // Re-initialize cleanly without clashing
             initWhatsAppSession(companyId, normChan, false).catch((err) => {
               console.warn(`[WhatsApp Engine][${normChan}] Auto-reconnect notice:`, err.message);
             });
@@ -454,13 +511,20 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
       }
     });
 
+    // Wait up to 4.5s for the initial QR code / connected status so start-session returns it immediately
+    await Promise.race([
+      initialEventPromise,
+      new Promise((resolve) => setTimeout(resolve, 4500))
+    ]);
+
     return {
       channel: normChan,
       status: sessionObj.status,
       qrDataUrl: sessionObj.qrDataUrl,
       userPhone: sessionObj.userPhone,
       userName: sessionObj.userName,
-      isConnected: sessionObj.status === "CONNECTED"
+      isConnected: sessionObj.status === "CONNECTED",
+      error: sessionObj.lastError || null
     };
   } catch (initErr) {
     console.error(`[WhatsApp Engine][${normChan}] Init error for ${sessKey}:`, initErr.message);
@@ -508,7 +572,8 @@ export function getWhatsAppStatus(companyId, requestedChannel = null) {
       userPhone: sess.userPhone,
       userName: sess.userName,
       isConnected: sess.status === "CONNECTED",
-      hasSavedSession: hasCreds
+      hasSavedSession: hasCreds,
+      error: sess.lastError || null
     };
   };
 
@@ -564,6 +629,7 @@ export function getWhatsAppStatus(companyId, requestedChannel = null) {
     isInherited: Boolean(target.isInherited || (!target.isConnected && anyConnected)),
     activeConnectedChannel: anyActive ? anyActive.channel : null,
     hasSavedSession: Boolean(target.hasSavedSession || anySavedSession),
+    error: target.error || channels.billing?.error || channels.recovery?.error || null,
     channels
   };
 }

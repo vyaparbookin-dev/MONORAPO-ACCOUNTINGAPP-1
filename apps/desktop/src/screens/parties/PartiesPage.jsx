@@ -13,15 +13,32 @@ export const openWhatsAppDirectly = (phoneNumber, text) => {
   const cleanPhone = (phoneNumber || '').replace(/[^0-9]/g, '');
   const hasPhone = cleanPhone && cleanPhone !== '9999999999' && cleanPhone.length >= 10;
   const phoneParam = hasPhone ? (cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone) : '';
-  
+
+  const fullText = String(text || '');
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(fullText).catch(() => {});
+    }
+  } catch (e) {}
+
+  let safeText = fullText;
+  if (encodeURIComponent(safeText).length > 3500) {
+    safeText = fullText.slice(0, 1200) + "\n...\n_(पूरा विस्तृत विवरण क्लिपबोर्ड पर कॉपी हो गया है — जरूरत पड़ने पर Paste करें)_";
+  }
+
   const url = phoneParam
-    ? `https://api.whatsapp.com/send?phone=${phoneParam}&text=${encodeURIComponent(text)}`
-    : `https://api.whatsapp.com/send?text=${encodeURIComponent(text)}`;
+    ? `https://api.whatsapp.com/send?phone=${phoneParam}&text=${encodeURIComponent(safeText)}`
+    : `https://api.whatsapp.com/send?text=${encodeURIComponent(safeText)}`;
 
   if (window.electron && typeof window.electron.openExternal === 'function') {
     window.electron.openExternal(url);
     return true;
   }
+
+  try {
+    const win = window.open(url, '_blank', 'noopener,noreferrer');
+    if (win) return true;
+  } catch (e) {}
 
   try {
     const link = document.createElement('a');
@@ -33,7 +50,7 @@ export const openWhatsAppDirectly = (phoneNumber, text) => {
     document.body.removeChild(link);
     return true;
   } catch (e) {
-    window.open(url, '_blank');
+    window.location.href = url;
     return true;
   }
 };
@@ -276,10 +293,11 @@ export default function PartiesPage() {
         setWaStatus(prev => ({
           isConnected: effectiveConn,
           status: effectiveConn ? 'CONNECTED' : (res.data.status || 'DISCONNECTED'),
-          qrDataUrl: res.data.qrDataUrl || res.data.channels?.billing?.qrDataUrl || prev.qrDataUrl || null,
+          qrDataUrl: res.data.qrDataUrl || res.data.channels?.recovery?.qrDataUrl || res.data.channels?.billing?.qrDataUrl || prev.qrDataUrl || null,
           userPhone: effectivePhone || prev.userPhone || null,
           isDedicated: recoveryConn,
-          isInherited: !recoveryConn && billingConn
+          isInherited: !recoveryConn && billingConn,
+          error: res.data.error || null
         }));
       }
     } catch (e) {}
@@ -308,17 +326,26 @@ export default function PartiesPage() {
 
   const handleStartWhatsAppSession = async (forceNew = false) => {
     setLoadingWaAction(true);
+    setWaStatus(prev => ({
+      ...prev,
+      error: null,
+      ...(forceNew ? { qrDataUrl: null, status: 'INITIALIZING' } : {})
+    }));
     try {
-      const res = await api.post('/api/whatsapp/start-session', { forceNew });
+      const res = await api.post('/api/whatsapp/start-session', { channel: 'recovery', forceNew });
       if (res?.data?.success) {
         setWaStatus(prev => ({
           ...prev,
-          qrDataUrl: res.data.qrDataUrl || prev.qrDataUrl,
-          status: res.data.status || prev.status
+          isConnected: Boolean(res.data.isConnected),
+          qrDataUrl: res.data.qrDataUrl || (forceNew ? null : prev.qrDataUrl),
+          status: res.data.status || prev.status,
+          userPhone: res.data.userPhone || prev.userPhone,
+          error: res.data.error || null
         }));
       }
     } catch (err) {
       console.warn("WhatsApp session start warning:", err.message);
+      setWaStatus(prev => ({ ...prev, status: 'FAILED', error: err.message || 'QR लोड नहीं हो सका' }));
     } finally {
       setLoadingWaAction(false);
     }
@@ -5065,11 +5092,18 @@ export default function PartiesPage() {
                         {waStatus.status === 'INITIALIZING' ? '⏳ लॉगिन हो रहा है... फ़ोन चालू रखें' : 'स्कैन होने की प्रतीक्षा कर रहा है...'}
                       </div>
                     </div>
+                  ) : waStatus.status === 'FAILED' || waStatus.error ? (
+                    <div className="py-5 px-3 space-y-2.5 bg-amber-50 border border-amber-200 rounded-2xl">
+                      <p className="text-xs font-extrabold text-amber-900">⚠️ {waStatus.error || 'QR कोड बनने में समस्या आई'}</p>
+                      <p className="text-[11px] text-amber-800">
+                        आप नीचे "🔄 नया QR कोड बनाएं" दबा सकते हैं या सीधे "WhatsApp में भेजें" बटन का उपयोग कर सकते हैं।
+                      </p>
+                    </div>
                   ) : (
                     <div className="py-8 space-y-2">
                       <div className="w-10 h-10 border-3 border-emerald-500 border-t-transparent rounded-full animate-spin mx-auto" />
                       <p className="text-xs font-bold text-slate-700">QR कोड लोड हो रहा है...</p>
-                      <p className="text-[11px] text-slate-400">कृपया कुछ सेकंड प्रतीक्षा करें</p>
+                      <p className="text-[11px] text-slate-400">कृपया 4-5 सेकंड प्रतीक्षा करें</p>
                     </div>
                   )}
 
@@ -5378,32 +5412,30 @@ export default function PartiesPage() {
                     <button
                       type="button"
                       onClick={() => {
+                        openWhatsAppDirectly(quickSharePhone, quickShareMessageText);
                         setShowQuickSharePhoneModal(false);
-                        handleOpenWhatsAppModal();
+                        setQuickShareToast(`✅ WhatsApp (${quickSharePhone || 'App/Web'}) पर भेजा जा रहा है!`);
+                        setTimeout(() => setQuickShareToast(''), 4000);
+                        setQuickShareParty(null);
                       }}
-                      className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs rounded-xl flex items-center justify-center gap-1.5 shadow-md active:scale-95 cursor-pointer"
-                      title="ऑटोमैटिक बैकग्राउंड सेंडिंग चालू करने हेतु QR स्कैन करें"
+                      className="flex-1 py-2.5 bg-[#25D366] hover:bg-green-600 text-white font-black text-xs rounded-xl flex items-center justify-center gap-1.5 shadow-md active:scale-95 cursor-pointer"
+                      title="सीधे WhatsApp App / Web में खोलकर भेजें"
                     >
-                      <QrCode size={14} />
-                      <span>📲 WhatsApp QR लिंक करें (ऑटो-सेंड)</span>
+                      <Send size={14} />
+                      <span>🟢 WhatsApp पर भेजें</span>
                     </button>
 
                     <button
                       type="button"
-                      disabled={!quickSharePhone || quickSharePhone.length < 10}
                       onClick={() => {
-                        if (window.confirm("⚠️ दुकान का WhatsApp QR अभी कनेक्ट नहीं है!\n\nक्या आप Chrome ब्राउज़र में खोलना चाहते हैं? (ध्यान दें: Chrome में जो भी WhatsApp लॉगिन होगा उससे संदेश जाएगा)")) {
-                          openWhatsAppDirectly(quickSharePhone, quickShareMessageText);
-                          setShowQuickSharePhoneModal(false);
-                          setQuickShareToast(`✅ WhatsApp (${quickSharePhone}) पर भेजा जा रहा है!`);
-                          setTimeout(() => setQuickShareToast(''), 4000);
-                          setQuickShareParty(null);
-                        }
+                        setShowQuickSharePhoneModal(false);
+                        handleOpenWhatsAppModal();
                       }}
-                      className="py-2.5 px-3 bg-white border border-[#25D366] text-[#25D366] hover:bg-green-50 font-bold text-xs rounded-xl transition cursor-pointer"
-                      title="Chrome में खोलें"
+                      className="py-2.5 px-3 bg-emerald-50 border border-emerald-200 text-emerald-800 hover:bg-emerald-100 font-bold text-xs rounded-xl transition cursor-pointer flex items-center gap-1"
+                      title="ऑटोमैटिक बैकग्राउंड सेंडिंग चालू करने हेतु QR स्कैन करें"
                     >
-                      <span>🌐 Chrome से भेजें</span>
+                      <QrCode size={14} />
+                      <span>QR लिंक</span>
                     </button>
                   </>
                 )}

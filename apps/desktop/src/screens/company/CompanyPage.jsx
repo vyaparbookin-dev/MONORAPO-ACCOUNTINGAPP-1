@@ -114,6 +114,14 @@ const CompanyPage = () => {
 
   const handleStartWhatsAppSession = async (channel = activeWaModalChannel, forceNew = false) => {
     setLoadingWaAction(true);
+    setWaChannels(prev => ({
+      ...prev,
+      [channel]: {
+        ...prev[channel],
+        error: null,
+        ...(forceNew ? { qrDataUrl: null, status: 'INITIALIZING' } : {})
+      }
+    }));
     try {
       const res = await api.post('/api/whatsapp/start-session', { channel, forceNew });
       if (res?.data?.success) {
@@ -121,8 +129,11 @@ const CompanyPage = () => {
           ...prev,
           [channel]: {
             ...prev[channel],
+            isConnected: Boolean(res.data.isConnected),
             status: res.data.status || prev[channel]?.status,
-            qrDataUrl: res.data.qrDataUrl || prev[channel]?.qrDataUrl
+            qrDataUrl: res.data.qrDataUrl || (forceNew ? null : prev[channel]?.qrDataUrl),
+            userPhone: res.data.userPhone || prev[channel]?.userPhone,
+            error: res.data.error || null
           }
         }));
       }

@@ -35,5 +35,6 @@ export * from './utils/currency';
 export * from './utils/dateFormatter';
 export * from './utils/encryption';
 export * from './utils/logger';
+export * from './utils/sessionVault';
 export * from './utils/useOfflineMode';
 export * from './utils/validators';

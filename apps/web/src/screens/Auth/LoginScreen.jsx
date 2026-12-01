@@ -3,6 +3,7 @@ import { useNavigate, Link } from "react-router-dom";
 import { Eye, EyeOff, Mail, Lock, Sparkles, LogIn, KeyRound, CheckCircle2, Zap } from "lucide-react";
 import api from "../../services/api";
 import { GoogleLogin } from '@react-oauth/google';
+import { persistAuthSession } from "@repo/shared";
 
 export default function LoginScreen() {
   const [identifier, setIdentifier] = useState("");
@@ -57,6 +58,9 @@ export default function LoginScreen() {
         localStorage.removeItem("selectedCompany");
       }
       localStorage.setItem("user", JSON.stringify(normalizedUser));
+      persistAuthSession({ token, user: normalizedUser, companyId: rawCoId });
+    } else {
+      persistAuthSession({ token });
     }
 
     // Check if mobile device or user preferred mobile PWA mode

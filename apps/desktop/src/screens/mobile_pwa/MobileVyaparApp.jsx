@@ -89,7 +89,7 @@ import { speakUpiPayment, playPaymentChime } from "../../utils/soundBox";
 import { storageManager, normalizePartyKey } from "../../services/storageManager";
 import SmartPdfBillModal from "../../components/SmartPdfBillModal";
 import { compressImageFile, persistPhotoToLocalCache, savePhotosToIndexedDB, getPhotosFromIndexedDB, removePhotoFromIndexedDB, getWebSafeImageUrl, getPersistedPhotos, isPdfUrl } from "../../utils/photoStorage";
-import { formatCompanyContactsWhatsApp } from "@repo/shared";
+import { formatCompanyContactsWhatsApp, restoreAuthSessionSync, restoreAuthSessionAsync, clearAuthSession } from "@repo/shared";
 
 // 🛡️ Blacklist of generic tokens that must NEVER be used to suppress transactions
 const GENERIC_BLACKLIST_WORDS = new Set(["pay", "rec", "pur", "pay-entry", "rec-entry", "opening", "bill", "null", "undefined", "undefined_undefined", "nan", "0", ""]);
@@ -307,11 +307,26 @@ function MobileVyaparAppContent() {
 
   // 🔒 SECURITY AUTH GUARD & AUTO-HEALING
   useEffect(() => {
-    const token = localStorage.getItem("token") || localStorage.getItem("authToken");
-    const storedUser = localStorage.getItem("user") || localStorage.getItem("auth_user");
-    if (!token || token === "null" || token === "undefined") {
-      navigate("/login", { replace: true });
-    }
+    let active = true;
+    const ensureSession = async () => {
+      restoreAuthSessionSync();
+      let token = localStorage.getItem("token") || localStorage.getItem("authToken");
+      let storedUser = localStorage.getItem("user") || localStorage.getItem("auth_user");
+      if (!token || token === "null" || token === "undefined" || !storedUser) {
+        await restoreAuthSessionAsync();
+        if (!active) return;
+        token = localStorage.getItem("token") || localStorage.getItem("authToken");
+        storedUser = localStorage.getItem("user") || localStorage.getItem("auth_user");
+      }
+      if (!token || token === "null" || token === "undefined") {
+        navigate("/login", { replace: true });
+        return;
+      }
+      if (!user && storedUser) {
+        try { setUser(JSON.parse(storedUser)); } catch (e) {}
+      }
+    };
+    ensureSession();
 
     // Sync companyId with selectedCompany or valid user company
     const currentCo = localStorage.getItem("companyId");
@@ -328,19 +343,18 @@ function MobileVyaparAppContent() {
         localStorage.setItem("selectedCompany", "6a8314470d93e58ad0920950");
       }
     }
+    return () => { active = false; };
   }, [navigate, selectedCompany, companies]);
 
   const isGuestMode = localStorage.getItem("isGuestMode") === "true";
 
   const handleExitGuestMode = () => {
-    localStorage.clear();
-    sessionStorage.clear();
+    clearAuthSession();
     window.location.href = "/login";
   };
 
   const handleLogout = () => {
-    localStorage.clear();
-    sessionStorage.clear();
+    clearAuthSession();
     window.location.href = "/login";
   };
 

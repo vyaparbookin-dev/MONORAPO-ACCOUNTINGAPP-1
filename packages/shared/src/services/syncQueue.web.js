@@ -84,11 +84,18 @@ const processQueue = async () => {
       console.log(`Successfully synced: ${request.method} ${request.url}`);
       await saveQueue(queue); // Save after each successful request
     } catch (error) {
+      const status = Number(error?.status || error?.response?.status || 0);
+      const isPermanentClientError = status >= 400 && status < 500 && status !== 401 && status !== 408 && status !== 429;
+      if (isPermanentClientError) {
+        console.warn(`Dropping permanent ${status} sync item (${request.method} ${request.url}):`, error?.message || error?.error);
+        await saveQueue(queue);
+        continue;
+      }
       console.error(`Failed to sync: ${request.method} ${request.url}. Re-queuing.`, error);
       queue.unshift(request); // Add it back to the front
       await saveQueue(queue);
       isProcessing = false;
-      return; // Stop processing on failure to avoid data loss
+      return; // Stop processing on network/server failure to avoid data loss
     }
   }
 

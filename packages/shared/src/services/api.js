@@ -598,10 +598,9 @@ api.interceptors.request.use(async (config) => {
   let token = (await getStorage("authToken")) || (await getStorage("token"));
   let rawCompanyId = (await getStorage("companyId")) || (await getStorage("selectedCompany"));
 
-  // Guarantee valid guest fallback token so backend never returns 401 on mobile/public views
-  if (!token) {
+  // Use transient guest fallback header if missing — NEVER overwrite authToken in storage!
+  if (!token || token === "null" || token === "undefined") {
     token = "demo_guest_token_2026_valid";
-    await setStorage("authToken", token);
   }
   config.headers.Authorization = `Bearer ${token}`;
 
@@ -609,8 +608,6 @@ api.interceptors.request.use(async (config) => {
   // Default to primary company if guest token is active and no company is set or demo company
   if (!rawCompanyId || rawCompanyId === "my_primary_company" || rawCompanyId === "demo_company_guest" || (typeof rawCompanyId === 'string' && (rawCompanyId.startsWith("demo_") || rawCompanyId.startsWith("custom_co_")))) {
     rawCompanyId = DEFAULT_PRIMARY_COMPANY_ID;
-    await setStorage("companyId", DEFAULT_PRIMARY_COMPANY_ID);
-    await setStorage("selectedCompany", DEFAULT_PRIMARY_COMPANY_ID);
   }
 
   let companyId = rawCompanyId;
@@ -627,6 +624,16 @@ api.interceptors.request.use(async (config) => {
 
   return config;
 });
+
+const rejectWithStatus = (err, status) => {
+  const rejection = err.response?.data || err;
+  if (rejection && typeof rejection === 'object' && status && !rejection.status) {
+    try {
+      Object.defineProperty(rejection, 'status', { value: status, enumerable: false, configurable: true });
+    } catch (e) {}
+  }
+  return Promise.reject(rejection);
+};
 
 // Response interceptor
 api.interceptors.response.use(
@@ -672,14 +679,14 @@ api.interceptors.response.use(
     const isAuthRoute = url.includes('/auth') || url.includes('/login') || url.includes('/magic-login') || url.includes('/quick-reset-password') || url.includes('/register') || url.includes('/verify-otp') || url.includes('/forgot-password') || url.includes('/reset-password');
     if (isAuthRoute) {
       if (status === 400 || status === 401 || status === 403 || status === 422) {
-        return Promise.reject(err.response?.data || err);
+        return rejectWithStatus(err, status);
       }
       if (!err.response || status >= 500) {
         return Promise.reject({
           message: "सर्वर से संपर्क नहीं हो सका (Server unreachable). कृपया इंटरनेट चेक करें या 1-Click Guest Mode चुनें।"
         });
       }
-      return Promise.reject(err.response?.data || err);
+      return rejectWithStatus(err, status);
     }
 
     // Only use mock data for guest/demo scenarios or true network outages.
@@ -690,7 +697,7 @@ api.interceptors.response.use(
 
     if (isRecoverableError) {
       if (!isGuestOrDemo && !isNetworkFailure) {
-        return Promise.reject(err.response?.data || err);
+        return rejectWithStatus(err, status);
       }
       console.info("[API Resilience] Serving instant mock payload for URL:", url);
       const mockPayload = getGuestMockData(url, err.config?.method?.toUpperCase());
@@ -716,7 +723,7 @@ api.interceptors.response.use(
     // --- Handle Company Issues Gracefully ---
     // Do not wipe companyId on transient 404, let background fallback resolve it smoothly
 
-    return Promise.reject(err.response?.data || err);
+    return rejectWithStatus(err, status);
   }
 );
 
