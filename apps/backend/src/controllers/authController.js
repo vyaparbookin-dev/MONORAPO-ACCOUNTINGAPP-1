@@ -570,16 +570,20 @@ export const verifyOtp = async (req, res) => {
 export const googleAuth = async (req, res) => {
   const { credential, email: directEmail, name: directName } = req.body;
   try {
-    const clientId = process.env.GOOGLE_CLIENT_ID;
+    const clientId = process.env.GOOGLE_CLIENT_ID || "974288615583-uijp1du4jt67htd4n84oqoi8rk3g4gip.apps.googleusercontent.com";
+    const allowedAudiences = Array.from(new Set([
+      clientId,
+      "974288615583-uijp1du4jt67htd4n84oqoi8rk3g4gip.apps.googleusercontent.com"
+    ].filter(Boolean)));
     let name = directName || "Google User";
     let email = directEmail || "";
     let verified = false;
 
-    if (credential && clientId) {
+    if (credential && allowedAudiences.length > 0) {
       try {
         const ticket = await client.verifyIdToken({
           idToken: credential,
-          audience: clientId,
+          audience: allowedAudiences,
         });
         const payload = ticket.getPayload();
         name = payload.name || name;

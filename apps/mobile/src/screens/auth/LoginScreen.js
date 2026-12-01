@@ -24,7 +24,7 @@ const LoginScreen = ({ navigation }) => {
   const [loading, setLoading] = useState(false);
   const { login, googleLogin } = useContext(AuthContext);
 
-  const googleWebClientId = process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID_WEB || '673101118579-pcoot5sm15h07bu82iiespljhrnqmnfq.apps.googleusercontent.com';
+  const googleWebClientId = process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID_WEB || '974288615583-uijp1du4jt67htd4n84oqoi8rk3g4gip.apps.googleusercontent.com';
   const [request, response, promptAsync] = Google.useIdTokenAuthRequest({
     clientId: process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID_ANDROID || googleWebClientId,
     iosClientId: process.env.EXPO_PUBLIC_GOOGLE_CLIENT_ID_IOS || googleWebClientId,
