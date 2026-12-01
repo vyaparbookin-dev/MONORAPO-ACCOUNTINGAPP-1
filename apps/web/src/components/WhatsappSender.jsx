@@ -1,9 +1,12 @@
 import React, { useState } from "react";
 import { MessageCircle, CheckCircle2 } from "lucide-react";
 import api from "../services/api";
+import { useCompany } from "../contexts/CompanyContext";
+import { formatCompanyContactsWhatsApp } from "@repo/shared";
 
 export default function WhatsappSender({ bill, isPaid = false }) {
   const [loading, setLoading] = useState(false);
+  const { selectedCompany } = useCompany();
 
   const handleSend = async () => {
     const rawMobile = bill?.customerMobile || bill?.customerPhone || bill?.phone;
@@ -20,6 +23,8 @@ export default function WhatsappSender({ bill, isPaid = false }) {
       const liveBillLink = `${window.location.origin}/bill/view/${bill._id || bill.id}`;
       const totalAmt = Number(bill.total || bill.finalAmount || 0);
       const isPaidBill = isPaid || bill.paymentStatus === 'paid' || bill.paymentMethod === 'CASH' || bill.paymentMethod === 'UPI' || (bill.balance === 0 && totalAmt > 0);
+      const contactsBlock = formatCompanyContactsWhatsApp(selectedCompany);
+      const contactFooter = contactsBlock ? `\n${contactsBlock}\n` : "";
 
       // Custom message if paid bill
       let customText = undefined;
@@ -33,7 +38,8 @@ export default function WhatsappSender({ bill, isPaid = false }) {
           `✅ प्राप्त भुगतान: *₹${totalAmt.toLocaleString('en-IN')} (${bill.paymentMethod || bill.paymentMode || 'Paid'})*\n` +
           `🎉 शेष बाकी: *₹0.00 (पूर्णतः चुकता / FULLY PAID)*\n` +
           `━━━━━━━━━━━━━━━━━━━━━\n` +
-          `📄 *डिजिटल बिल देखें व PDF डाउनलोड करें:*\n${liveBillLink}\n\n` +
+          `📄 *डिजिटल बिल देखें व PDF डाउनलोड करें:*\n${liveBillLink}\n` +
+          `${contactFooter}\n` +
           `🙏 हमारे साथ व्यापार करने के लिए बहुत-बहुत धन्यवाद!`;
       }
 

@@ -89,6 +89,7 @@ import { speakUpiPayment, playPaymentChime } from "../../utils/soundBox";
 import { storageManager, normalizePartyKey } from "../../services/storageManager";
 import SmartPdfBillModal from "../../components/SmartPdfBillModal";
 import { compressImageFile, persistPhotoToLocalCache, savePhotosToIndexedDB, getPhotosFromIndexedDB, removePhotoFromIndexedDB, getWebSafeImageUrl, getPersistedPhotos, isPdfUrl } from "../../utils/photoStorage";
+import { formatCompanyContactsWhatsApp } from "@repo/shared";
 
 // 🛡️ Blacklist of generic tokens that must NEVER be used to suppress transactions
 const GENERIC_BLACKLIST_WORDS = new Set(["pay", "rec", "pur", "pay-entry", "rec-entry", "opening", "bill", "null", "undefined", "undefined_undefined", "nan", "0", ""]);
@@ -3374,7 +3375,8 @@ function MobileVyaparAppContent() {
   const handleShareWhatsAppBill = async (bill) => {
     if (!bill) return;
     const itemsList = (bill.items || []).map(i => `• ${i.name || 'Item'} (x${i.qty || i.quantity || 1}) - ₹${(i.price || i.salePrice || 0) * (i.qty || i.quantity || 1)}`).join("\n");
-    const rawText = `*🧾 इनवॉइस बिल नं: ${bill.id || '001'}*\n*दुकान:* ${companyDisplayName}\n*ग्राहक:* ${bill.customerName || 'नकद ग्राहक'}\n*तारीख:* ${bill.date || 'आज'}\n\n*सामान विवरण:*\n${itemsList || 'बिल उत्पाद'}\n\n*कुल राशि:* ₹${Number(bill.amount || bill.finalAmount || 0).toLocaleString('en-IN')}\n*भुगतान प्रकार:* ${bill.type || 'CASH'}\n\n*धन्यवाद! फिर पधारें।*`;
+    const contactsBlock = formatCompanyContactsWhatsApp(selectedCompany);
+    const rawText = `*🧾 इनवॉइस बिल नं: ${bill.id || '001'}*\n*दुकान:* ${companyDisplayName}\n*ग्राहक:* ${bill.customerName || 'नकद ग्राहक'}\n*तारीख:* ${bill.date || 'आज'}\n\n*सामान विवरण:*\n${itemsList || 'बिल उत्पाद'}\n\n*कुल राशि:* ₹${Number(bill.amount || bill.finalAmount || 0).toLocaleString('en-IN')}\n*भुगतान प्रकार:* ${bill.type || 'CASH'}${contactsBlock ? `\n\n${contactsBlock}` : ''}\n\n*धन्यवाद! फिर पधारें।*`;
 
     const targetPhone = bill.phone || bill.customerMobile || bill.customerPhone;
     const partyId = bill.partyId || bill.customerId || (parties || []).find(p => p.name === bill.customerName)?._id;
@@ -6828,8 +6830,14 @@ function MobileVyaparAppContent() {
     if (shopName) text += `🏢 *${shopName}*\n`;
     if (shopAddress) text += `📍 पता: ${shopAddress}\n`;
     if (mapLocationUrl) text += `🗺️ दुकान लोकेशन (Google Maps): ${mapLocationUrl}\n`;
-    if (shopPhone) text += `💬 WhatsApp: *${shopPhone}*\n`;
-    if (callingPhone && callingPhone !== shopPhone) text += `📞 संपर्क हेतु: *${callingPhone}*\n`;
+    const mergedCo = { ...(selectedCompany || {}), ...(stData?.company || {}) };
+    const contactsBlock = formatCompanyContactsWhatsApp(mergedCo);
+    if (contactsBlock) {
+      text += `${contactsBlock}\n`;
+    } else {
+      if (shopPhone) text += `💬 WhatsApp: *${shopPhone}*\n`;
+      if (callingPhone && callingPhone !== shopPhone) text += `📞 संपर्क हेतु: *${callingPhone}*\n`;
+    }
     text += `━━━━━━━━━━━━━━━━━━━━━\n` +
       `📋 *खाता विवरण (Statement of Account)*\n`;
 
@@ -7000,6 +7008,8 @@ function MobileVyaparAppContent() {
 
     text += `━━━━━━━━━━━━━━━━━━━━━\n`;
     text += `⚖️ *अंतिम कुल शुद्ध शेष: ${balText}*\n`;
+    const contactsBlockDetailed = formatCompanyContactsWhatsApp(selectedCompany);
+    if (contactsBlockDetailed) text += `\n${contactsBlockDetailed}\n`;
     text += `\n_धन्यवाद! - ${companyDisplayName}_`;
 
     const cleanPhone = String(party.phone || party.mobileNumber || '').replace(/[^0-9]/g, '');

@@ -1,7 +1,9 @@
 import React, { useState, useEffect } from "react";
-import { Edit, Save, X, Building2, Mail, Phone, MapPin, FileText, Plus, Trash2, Briefcase, CreditCard, UserCheck, Share2, QrCode, Star, Gift, Percent, Video, MessageCircle, ExternalLink, Smartphone, Printer, Copy, Check } from "lucide-react";
+import { Link } from "react-router-dom";
+import { Edit, Save, X, Building2, Mail, Phone, MapPin, FileText, Plus, Trash2, Briefcase, CreditCard, UserCheck, Share2, QrCode, Star, Gift, Percent, Video, MessageCircle, ExternalLink, Smartphone, Printer, Copy, Check, Shield } from "lucide-react";
 import api from "../../services/api";
 import { useCompany } from "../../contexts/CompanyContext";
+import { getEffectiveCompanyContacts } from "@repo/shared";
 
 const CompanyPage = () => {
   const { companies, selectedCompany, selectCompany, addCompany, updateCompany, deleteCompany, refetchCompanies } = useCompany();
@@ -44,6 +46,10 @@ const CompanyPage = () => {
     youtubeUrl: company?.youtubeUrl || "",
     whatsappBusinessNumber: company?.whatsappBusinessNumber || "",
     callingContactNumber: company?.callingContactNumber || "",
+    officeContacts: Array.isArray(company?.officeContacts)
+      ? company.officeContacts.map((c) => ({ role: c.role || "", phone: c.phone || "", isWhatsApp: c.isWhatsApp !== false }))
+      : [],
+    hidePrimaryPhoneOnDocs: Boolean(company?.hidePrimaryPhoneOnDocs),
     mapLocationUrl: company?.mapLocationUrl || "",
     reviewRewardCouponCode: company?.reviewRewardCouponCode || "STAR5",
     reviewRewardCouponDiscount: company?.reviewRewardCouponDiscount || 10
@@ -191,6 +197,27 @@ const CompanyPage = () => {
     }
   };
 
+  const handleAddOfficeContact = (presetRole = "") => {
+    setFormData((prev) => ({
+      ...prev,
+      officeContacts: [...(prev.officeContacts || []), { role: presetRole, phone: "", isWhatsApp: true }],
+    }));
+  };
+
+  const handleOfficeContactChange = (idx, field, val) => {
+    setFormData((prev) => ({
+      ...prev,
+      officeContacts: (prev.officeContacts || []).map((c, i) => (i === idx ? { ...c, [field]: val } : c)),
+    }));
+  };
+
+  const handleRemoveOfficeContact = (idx) => {
+    setFormData((prev) => ({
+      ...prev,
+      officeContacts: (prev.officeContacts || []).filter((_, i) => i !== idx),
+    }));
+  };
+
   const handleSave = async () => {
     try {
       if (isAdding) {
@@ -299,14 +326,28 @@ const CompanyPage = () => {
                   (📍 GPS लिंक खाली है - लिंक डालने पर यहाँ Google Maps दिखेगा)
                 </p>
               )}
-              <p className="font-bold text-emerald-800">💬 WhatsApp: {shopPhone}</p>
-              {callingPhone && callingPhone !== shopPhone ? (
-                <p className="font-bold text-slate-800">📞 कॉल / संपर्क हेतु: {callingPhone}</p>
-              ) : (
-                <p className="text-[10px] text-slate-500 italic">
-                  (कॉलिंग नंबर खाली होने पर WhatsApp नंबर ही संपर्क माना जाएगा)
-                </p>
-              )}
+              {(() => {
+                const effContacts = getEffectiveCompanyContacts(info);
+                if (Array.isArray(info.officeContacts) && info.officeContacts.some((c) => c?.phone?.trim())) {
+                  return effContacts.map((c, idx) => (
+                    <p key={idx} className="font-bold text-emerald-800">
+                      📞 {c.role || "संपर्क"}: {c.phone}
+                    </p>
+                  ));
+                }
+                return (
+                  <>
+                    <p className="font-bold text-emerald-800">💬 WhatsApp: {shopPhone}</p>
+                    {callingPhone && callingPhone !== shopPhone ? (
+                      <p className="font-bold text-slate-800">📞 कॉल / संपर्क हेतु: {callingPhone}</p>
+                    ) : (
+                      <p className="text-[10px] text-slate-500 italic">
+                        (कॉलिंग नंबर खाली होने पर मुख्य WhatsApp नंबर ही संपर्क माना जाएगा)
+                      </p>
+                    )}
+                  </>
+                );
+              })()}
             </div>
 
             <div className="border-t border-slate-100 pt-1 space-y-0.5">
@@ -601,6 +642,77 @@ const CompanyPage = () => {
                 className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-medium focus:ring-2 focus:ring-emerald-500 outline-none bg-white text-slate-800"
               />
             </div>
+
+            {/* 🏢 Role-wise Office Contact Numbers (Manager / Order / Billing) */}
+            <div className="md:col-span-2 pt-3 border-t border-slate-200 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <label className="block text-xs font-black text-slate-900">
+                    🏢 बिल व कोटेशन पर दिखने वाले ऑफिस नंबर (Role-wise Contacts)
+                  </label>
+                  <p className="text-[11px] text-slate-500">
+                    यहाँ मैनेजर, ऑर्डर डेस्क या बिलिंग के 2–3 नंबर उनके पद (Role) के साथ डालें — खाली छोड़ने पर लॉगिन वाला मुख्य नंबर ही शेयर होगा।
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleAddOfficeContact("")}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg shadow-xs cursor-pointer"
+                >
+                  <Plus size={14} /> नंबर जोड़ें
+                </button>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {["ऑर्डर बुकिंग", "मैनेजर", "बिलिंग / पेमेंट", "हेल्पलाइन"].map((preset) => (
+                  <button
+                    key={preset}
+                    type="button"
+                    onClick={() => handleAddOfficeContact(preset)}
+                    className="px-2 py-1 text-[11px] font-bold bg-slate-100 hover:bg-emerald-50 text-slate-700 hover:text-emerald-800 border border-slate-200 rounded-md cursor-pointer"
+                  >
+                    + {preset}
+                  </button>
+                ))}
+              </div>
+
+              {(formData.officeContacts || []).map((oc, idx) => (
+                <div key={idx} className="grid grid-cols-12 gap-2 items-center bg-slate-50 p-2 rounded-xl border border-slate-200">
+                  <input
+                    type="text"
+                    value={oc.role || ""}
+                    onChange={(e) => handleOfficeContactChange(idx, "role", e.target.value)}
+                    placeholder="पद / विभाग (उदा. मैनेजर)"
+                    className="col-span-5 px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-bold bg-white"
+                  />
+                  <input
+                    type="tel"
+                    value={oc.phone || ""}
+                    onChange={(e) => handleOfficeContactChange(idx, "phone", e.target.value)}
+                    placeholder="10 अंकों का नंबर"
+                    className="col-span-5 px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-bold bg-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleRemoveOfficeContact(idx)}
+                    className="col-span-2 flex items-center justify-center p-1.5 text-red-600 hover:bg-red-100 rounded-lg cursor-pointer"
+                    title="हटाएँ"
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                </div>
+              ))}
+
+              <label className="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer select-none pt-1">
+                <input
+                  type="checkbox"
+                  checked={Boolean(formData.hidePrimaryPhoneOnDocs)}
+                  onChange={(e) => setFormData((prev) => ({ ...prev, hidePrimaryPhoneOnDocs: e.target.checked }))}
+                  className="w-4 h-4 text-emerald-600 rounded"
+                />
+                <span>ग्राहक के बिल व कोटेशन से मेरा लॉगिन वाला मुख्य नंबर छिपाएँ (केवल ऊपर वाले ऑफिस नंबर दिखाएँ)</span>
+              </label>
+            </div>
           </div>
         ) : (
           <div className="pt-2 border-t border-emerald-200/80 text-xs text-slate-700 space-y-1 bg-white/60 p-3 rounded-2xl">
@@ -608,6 +720,19 @@ const CompanyPage = () => {
               <p><b>बिलों पर WhatsApp नंबर:</b> {info.whatsappBusinessNumber || info.phone || "सेट नहीं है"}</p>
               {info.callingContactNumber && <p><b>📞 हेल्पलाइन कॉल:</b> {info.callingContactNumber}</p>}
             </div>
+            {Array.isArray(info.officeContacts) && info.officeContacts.filter((c) => c?.phone?.trim()).length > 0 ? (
+              <div className="pt-1.5 flex flex-wrap gap-2">
+                {info.officeContacts.filter((c) => c?.phone?.trim()).map((c, idx) => (
+                  <span key={idx} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-900 font-bold text-[11px]">
+                    📞 {c.role || "ऑफिस"}: {c.phone}
+                  </span>
+                ))}
+              </div>
+            ) : (
+              <p className="text-[11px] text-slate-500">
+                💡 अभी कोई Role-wise ऑफिस नंबर नहीं जुड़ा है — इसलिए बिल व कोटेशन में मुख्य नंबर ही जाएगा।
+              </p>
+            )}
             {info.mapLocationUrl && (
               <p className="flex items-center gap-1 text-[11px] mt-1">
                 <MapPin size={12} className="text-emerald-600 shrink-0" />
@@ -634,17 +759,26 @@ const CompanyPage = () => {
           <h1 className="text-3xl font-bold text-gray-900">Companies</h1>
           <p className="text-gray-600 mt-1">Manage your companies and business types</p>
         </div>
-        <button
-          onClick={() => {
-            setIsAdding(true);
-            setIsEditing(false);
-            setFormData(getInitialFormState());
-          }}
-          className="flex items-center gap-2 bg-green-600 text-white px-4 py-2 rounded-lg hover:bg-green-700 transition"
-        >
-          <Plus size={20} />
-          Add Company
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <Link
+            to="/profile"
+            className="flex items-center gap-2 bg-indigo-50 text-indigo-700 border border-indigo-200 px-3.5 py-2 rounded-lg hover:bg-indigo-100 transition text-sm font-bold"
+          >
+            <Shield size={18} />
+            Gmail / मोबाइल लिंक करें
+          </Link>
+          <button
+            onClick={() => {
+              setIsAdding(true);
+              setIsEditing(false);
+              setFormData(getInitialFormState());
+            }}
+            className="flex items-center gap-2 bg-green-600 text-white px-4 py-2 rounded-lg hover:bg-green-700 transition"
+          >
+            <Plus size={20} />
+            Add Company
+          </button>
+        </div>
       </div>
 
       {/* Company List */}

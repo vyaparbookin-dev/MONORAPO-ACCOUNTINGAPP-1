@@ -10,6 +10,7 @@ import { uploadBillImage } from "../services/storageService.js";
 import { getPartiesFromSupabase, getPartyByIdFromSupabase, getPartyTransactionsFromSupabase, getBillsFromSupabase, getPurchasesFromSupabase, mapSupabaseSalesToBill, mapSupabasePurchaseToPurchase } from "../services/supabaseReadService.js";
 export { getPartyByIdFromSupabase };
 import { supabase } from "../config/supabase.js";
+import { getPrimaryDocumentPhone, getEffectiveCompanyContacts, normalizeOfficeContacts } from "../utils/companyContacts.js";
 
 export const createParty = async (req, res) => {
   try {
@@ -1063,21 +1064,26 @@ export const getPublicPartyStatement = async (req, res) => {
     const originalJson = res.json.bind(res);
     res.json = (data) => {
       if (data && data.success) {
-        const compPhone = company?.whatsappBusinessNumber || company?.phone || company?.mobile || "";
-        const callingPhone = company?.callingContactNumber || company?.phone || compPhone;
+        const compPhone = getPrimaryDocumentPhone(company);
+        const officeContacts = getEffectiveCompanyContacts(company);
+        const hasOfficeOverride = normalizeOfficeContacts(company?.officeContacts).length > 0;
+        const hidePrimary = Boolean(company?.hidePrimaryPhoneOnDocs) || hasOfficeOverride;
+        const callingPhone = hidePrimary ? compPhone : (company?.callingContactNumber || company?.phone || compPhone);
         // 🔒 Only use UPI ID if explicitly set in business profile (no invented fallbacks)
         const compUpi = company?.upiId ? String(company.upiId).trim() : "";
         data.company = {
           name: company?.businessName || company?.name || "व्यापार खाता",
           phone: compPhone,
-          whatsappBusinessNumber: company?.whatsappBusinessNumber || compPhone,
+          whatsappBusinessNumber: hidePrimary ? compPhone : (company?.whatsappBusinessNumber || compPhone),
           callingContactNumber: callingPhone,
-          alternatePhone: company?.alternatePhone || "",
-          alternatePhone2: company?.alternatePhone2 || "",
+          officeContacts,
+          hidePrimaryPhoneOnDocs: Boolean(company?.hidePrimaryPhoneOnDocs),
+          alternatePhone: hidePrimary ? "" : (company?.alternatePhone || ""),
+          alternatePhone2: hidePrimary ? "" : (company?.alternatePhone2 || ""),
           address: company?.address || "",
           mapLocationUrl: company?.mapLocationUrl || "",
           upiId: compUpi,
-          upiNumber: compUpi ? (company?.phone || compPhone) : ""
+          upiNumber: compUpi ? (compPhone || company?.phone) : ""
         };
       }
       return originalJson(data);

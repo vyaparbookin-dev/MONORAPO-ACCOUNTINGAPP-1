@@ -29,6 +29,7 @@ import {
   UserPlus
 } from "lucide-react";
 import api from "../../services/api";
+import { formatCompanyContactsWhatsApp } from "@repo/shared";
 
 export default function MobileQuotationModal({
   isOpen,
@@ -699,7 +700,12 @@ export default function MobileQuotationModal({
 
     let msg = `📋 *कोटेशन / एस्टीमेट (Quotation)*\n`;
     msg += `🏢 *${companyName}*\n`;
-    if (companyPhone) msg += `📞 फोन: ${companyPhone}\n`;
+    const roleContactsBlock = formatCompanyContactsWhatsApp(currentCompany);
+    if (roleContactsBlock) {
+      msg += `${roleContactsBlock}\n`;
+    } else if (companyPhone) {
+      msg += `📞 फोन: ${companyPhone}\n`;
+    }
     msg += `----------------------------------\n`;
     msg += `🧾 *कोटेशन सं.:* #${qNo}\n`;
     msg += `👤 *ग्राहक:* ${cName}\n`;

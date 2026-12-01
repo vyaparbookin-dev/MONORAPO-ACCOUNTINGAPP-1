@@ -39,6 +39,12 @@ const companySchema = new mongoose.Schema({
   youtubeUrl: { type: String, default: "" },
   whatsappBusinessNumber: { type: String, default: "" },
   callingContactNumber: { type: String, default: "" }, // Calling / Helpline contact number if different from WhatsApp
+  officeContacts: [{
+    role: { type: String, trim: true, default: "" },
+    phone: { type: String, trim: true, default: "" },
+    isWhatsApp: { type: Boolean, default: true }
+  }],
+  hidePrimaryPhoneOnDocs: { type: Boolean, default: false },
   mapLocationUrl: { type: String, default: "" }, // Shop GPS / Google Maps Location link
   reviewRewardCouponCode: { type: String, default: "STAR5" }, // Coupon gifted for 4 & 5-star review
   reviewRewardCouponDiscount: { type: Number, default: 10 }, // 10% or Rs 100

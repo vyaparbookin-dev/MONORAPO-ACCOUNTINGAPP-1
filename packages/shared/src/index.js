@@ -30,6 +30,7 @@ export * from './services/whatsapp';
 
 // 4. Utils
 export * from './utils/cloudAuth';
+export * from './utils/companyContacts';
 export * from './utils/currency';
 export * from './utils/dateFormatter';
 export * from './utils/encryption';

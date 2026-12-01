@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import * as XLSX from 'xlsx';
 import api from '../../services/api';
 import { Plus, Search, User, Phone, Edit, Trash2, Calendar, DollarSign, X, CreditCard, FileText, Printer, Share2, Image as ImageIcon, Eye, UploadCloud, CheckCircle2, Download, FileSpreadsheet, Upload, AlertCircle, MapPin, RotateCcw, Filter, ArrowLeft, Copy, Check, MessageSquare, RefreshCw, ChevronLeft, ChevronRight, DownloadCloud, Layers, Camera, QrCode, Send, Clock } from 'lucide-react';
-import { syncQueue } from "@repo/shared";
+import { syncQueue, formatCompanyContactsWhatsApp } from "@repo/shared";
 import CreditLimitHubModal from '../../components/modals/CreditLimitHubModal';
 import { getWebSafeImageUrl, compressImageFile, isPdfUrl } from '../../utils/photoStorage';
 import { storageManager, normalizePartyKey } from '../../services/storageManager';
@@ -1984,11 +1984,19 @@ export default function PartiesPage() {
     const pId = String(statementData?.party?._id || p?._id || p?.id || "").trim();
     const publicStatementUrl = `https://monorapo-accountingapp-1-web.vercel.app/statement/${pId}`;
 
+    const roleContactsBlock = Array.isArray(activeCompany?.officeContacts) && activeCompany.officeContacts.some((c) => c?.phone?.trim())
+      ? formatCompanyContactsWhatsApp(activeCompany)
+      : "";
+
     if (format === 'pdf_attach') {
       let pdfText = `नमस्ते *${p.name}* जी,\n\n`;
       if (shopName) pdfText += `🏢 *${shopName}*\n`;
       if (includeAddress && shopAddress) pdfText += `📍 पता: ${shopAddress}\n`;
-      if (shopPhone) pdfText += `💬 WhatsApp: *${shopPhone}*\n`;
+      if (roleContactsBlock) {
+        pdfText += `${roleContactsBlock}\n`;
+      } else if (shopPhone) {
+        pdfText += `💬 WhatsApp: *${shopPhone}*\n`;
+      }
       pdfText += `━━━━━━━━━━━━━━━━━━━━━\n` +
         `📜 *खाता विवरण (Statement of Account)*\n` +
         `👤 *पार्टी:* ${p.name} (${isSupplier ? 'सप्लायर' : 'ग्राहक'})\n` +
@@ -2006,8 +2014,12 @@ export default function PartiesPage() {
     if (shopName) text += `🏢 *${shopName}*\n`;
     if (includeAddress && shopAddress) text += `📍 पता: ${shopAddress}\n`;
     if (includeGps && mapLocationUrl) text += `🗺️ दुकान लोकेशन (Google Maps): ${mapLocationUrl}\n`;
-    if (shopPhone) text += `💬 WhatsApp: *${shopPhone}*\n`;
-    if (includeCallingPhone && callingPhone && callingPhone !== shopPhone) text += `📞 कॉल / संपर्क हेतु: *${callingPhone}*\n`;
+    if (roleContactsBlock) {
+      text += `${roleContactsBlock}\n`;
+    } else {
+      if (shopPhone) text += `💬 WhatsApp: *${shopPhone}*\n`;
+      if (includeCallingPhone && callingPhone && callingPhone !== shopPhone) text += `📞 कॉल / संपर्क हेतु: *${callingPhone}*\n`;
+    }
     text += `━━━━━━━━━━━━━━━━━━━━━\n` +
       `📜 *खाता विवरण (Statement of Account)*\n` +
       `👤 *पार्टी:* ${p.name} (${isSupplier ? 'सप्लायर' : 'ग्राहक'})\n` +

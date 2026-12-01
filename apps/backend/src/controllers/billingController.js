@@ -23,6 +23,7 @@ import BankAccount from "../model/bankAccount.js";
 import { generateUpiQrCode } from "../utils/paymentUtils.js";
 import { Parser } from "json2csv";
 import { logActivity } from "../utils/logger.js";
+import { getPrimaryDocumentPhone, getEffectiveCompanyContacts } from "../utils/companyContacts.js";
 import { sendAutoWhatsappMessage } from "../services/whatsappService.js";
 import { processStampAwardOnBill } from "./stampController.js";
 import { syncBillToSupabase, syncBillDeleteToSupabase, syncPartyToSupabase, mongoIdToUuid } from "../services/supabaseSyncService.js";
@@ -2432,7 +2433,8 @@ export const getPublicBillApproval = async (req, res) => {
       },
       company: {
         name: company?.name || "हमारी फर्म",
-        phone: company?.phone || "",
+        phone: getPrimaryDocumentPhone(company),
+        officeContacts: getEffectiveCompanyContacts(company),
         address: company?.address || "",
         gstin: company?.gstin || ""
       }

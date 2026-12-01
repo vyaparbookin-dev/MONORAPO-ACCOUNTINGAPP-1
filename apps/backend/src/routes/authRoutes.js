@@ -8,7 +8,9 @@ import {
   forgotPassword, 
   resetPassword, 
   googleAuth, 
-  changePassword 
+  changePassword,
+  getMyProfile,
+  updateMyProfile
 } from "../controllers/authController.js";
 import { protect } from "../middleware/authmiddleware.js";
 const router = express.Router();
@@ -21,6 +23,9 @@ router.post("/verify-otp", verifyOtp);
 router.post("/forgot-password", forgotPassword);
 router.post("/reset-password", resetPassword);
 router.post("/change-password", protect, changePassword);
+router.get("/profile", protect, getMyProfile);
+router.put("/profile", protect, updateMyProfile);
+router.post("/link-email", protect, updateMyProfile);
 router.post("/google", googleAuth);
 
 export default router;

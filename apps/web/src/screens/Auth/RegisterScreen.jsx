@@ -1,15 +1,23 @@
 import React, { useState, useEffect } from "react";
 import { useNavigate, Link } from "react-router-dom";
-import { Eye, EyeOff } from "lucide-react";
+import { Eye, EyeOff, Smartphone, Mail, Building2, Lock, User } from "lucide-react";
 import api from "../../services/api";
 
 export default function RegisterScreen() {
   const [step, setStep] = useState(1); // 1: Register, 2: OTP
   const [userId, setUserId] = useState(null);
   const [otp, setOtp] = useState("");
-  const [form, setForm] = useState({ name: "", email: "", password: "", phone: "", businessName: "", industryType: "restaurant" });
+  const [form, setForm] = useState({
+    name: "",
+    email: "",
+    password: "",
+    phone: "",
+    businessName: "",
+    industryType: "general",
+  });
   const [showPassword, setShowPassword] = useState(false);
   const [msg, setMsg] = useState("");
+  const [isError, setIsError] = useState(false);
   const [loading, setLoading] = useState(false);
   const [otpSent, setOtpSent] = useState(false);
   const [timer, setTimer] = useState(0);
@@ -18,40 +26,83 @@ export default function RegisterScreen() {
 
   const handleChange = (e) => setForm({ ...form, [e.target.name]: e.target.value });
 
+  const finishInstantLogin = (data) => {
+    const token = data?.token;
+    const userObj = data?.user;
+    if (!token) return false;
+
+    localStorage.removeItem("isGuestMode");
+    localStorage.removeItem("isDemoActive");
+    localStorage.setItem("authToken", token);
+    localStorage.setItem("token", token);
+    localStorage.setItem("last_login_timestamp", String(Date.now()));
+
+    if (userObj) {
+      const rawCoId = userObj.companyId || userObj.company;
+      localStorage.setItem("user", JSON.stringify({ ...userObj, _id: userObj._id || userObj.id, companyId: rawCoId }));
+      if (rawCoId) {
+        localStorage.setItem("companyId", String(rawCoId));
+        localStorage.setItem("selectedCompany", String(rawCoId));
+      }
+    }
+
+    const isMobile = window.innerWidth < 768 || localStorage.getItem("preferred_app_mode") === "mobile";
+    navigate(isMobile ? "/m" : "/dashboard");
+    return true;
+  };
+
   const handleRegister = async (e) => {
     e.preventDefault();
-    setLoading(true);
     setMsg("");
-    console.log("🔵 1. Register Button Clicked. Sending data to API...");
+    setIsError(false);
+
+    if (!form.phone.trim() && !form.email.trim()) {
+      setIsError(true);
+      setMsg("कृपया मोबाइल नंबर या Gmail ID में से कम से कम एक दर्ज करें।");
+      return;
+    }
+    if (!form.password.trim() || form.password.trim().length < 4) {
+      setIsError(true);
+      setMsg("कृपया कम से कम 4 अक्षरों का पासवर्ड दर्ज करें।");
+      return;
+    }
+
+    setLoading(true);
     try {
       const res = await api.post("/api/auth/register", form);
-      const data = res.data || res; // Handle axios wrapping
-      console.log("🟢 2. API Response Received:", data);
+      const data = res.data || res;
+
+      if (data?.instantLogin && data?.token) {
+        alert(data?.message || "नया बिज़नेस खाता सफलतापूर्वक बन गया! 🎉");
+        finishInstantLogin(data);
+        return;
+      }
 
       if (data?.requiresVerification && (data?.userId || data?.id)) {
         setUserId(data.userId || data.id);
         setOtpSent(true);
         setStep(2);
         setTimer(60);
-        alert("OTP sent to your email!");
+        alert("OTP आपके ईमेल पर भेज दिया गया है!");
       } else if (data?.success) {
-        alert("Registration successful! Please login.");
+        alert("रजिस्ट्रेशन सफल रहा! कृपया लॉगिन करें।");
         navigate("/login");
       } else {
-        setMsg(data?.message || "Registration failed. Try again.");
+        setIsError(true);
+        setMsg(data?.message || "रजिस्ट्रेशन पूरा नहीं हो सका। पुनः प्रयास करें।");
       }
     } catch (err) {
       const errData = err.response?.data || err;
-      console.log("🔴 2. API Catch Error:", errData);
-      
       if (errData?.requiresVerification && (errData?.userId || errData?.id)) {
         setUserId(errData.userId || errData.id);
         setOtpSent(true);
         setStep(2);
         setTimer(60);
-        setMsg(errData.message || "Please check your email for OTP.");
+        setIsError(false);
+        setMsg(errData.message || "कृपया ईमेल पर भेजा गया OTP दर्ज करें।");
       } else {
-        setMsg(errData?.message || err.message || "Registration failed. Try again.");
+        setIsError(true);
+        setMsg(errData?.message || err.message || "रजिस्ट्रेशन विफल रहा। पुनः प्रयास करें।");
       }
     } finally {
       setLoading(false);
@@ -62,18 +113,21 @@ export default function RegisterScreen() {
     e.preventDefault();
     setLoading(true);
     setMsg("");
+    setIsError(false);
     try {
       const res = await api.post("/api/auth/verify-otp", { userId, otp });
       const data = res.data || res;
       if (data?.success || (data?.message && data.message.includes("verified successfully"))) {
-        alert("Account Verified Successfully! 🎉 Please login.");
+        alert("खाता सफलतापूर्वक सत्यापित हो गया! 🎉 अब लॉगिन करें।");
         navigate("/login");
       } else {
-        setMsg(data?.message || "Invalid OTP.");
+        setIsError(true);
+        setMsg(data?.message || "गलत OTP।");
       }
     } catch (err) {
       const errData = err.response?.data || err;
-      setMsg(errData?.message || err.message || "Invalid or expired OTP.");
+      setIsError(true);
+      setMsg(errData?.message || err.message || "अमान्य या एक्सपायर OTP।");
     } finally {
       setLoading(false);
     }
@@ -92,39 +146,71 @@ export default function RegisterScreen() {
     setLoading(true);
     setMsg("");
     try {
-      // Hum wapas register API call kar rahe hain kyunki backend already handle karta hai "Resend OTP if user exists but unverified"
       const res = await api.post("/api/auth/register", form);
       const data = res.data || res;
       if (data?.requiresVerification) {
         setOtpSent(true);
         setTimer(60);
-        alert("A new OTP has been sent to your email!");
+        alert("नया OTP आपके ईमेल पर भेज दिया गया है!");
       }
     } catch (err) {
-      setMsg("Failed to resend OTP. Try again later.");
+      setIsError(true);
+      setMsg("OTP दोबारा भेजने में समस्या आई।");
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="flex justify-center items-center min-h-screen bg-gray-100 py-10 px-4">
+    <div className="flex justify-center items-center min-h-screen bg-gradient-to-br from-slate-900 via-blue-950 to-indigo-950 py-10 px-4">
       <div className="w-full max-w-md space-y-6">
-        
         {/* Step 1: Register Box */}
-        <div className={`bg-white p-6 rounded-xl shadow-md transition-all duration-300 ${step === 2 ? 'opacity-50 pointer-events-none grayscale border-l-4 border-gray-400' : 'border-l-4 border-blue-600 scale-100'}`}>
-          <form onSubmit={handleRegister}>
-            <h2 className="text-2xl font-bold mb-4 text-gray-800">1. Create Account</h2>
-            <input type="text" name="name" placeholder="Full Name" onChange={handleChange} className="border p-3 w-full mb-3 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 bg-gray-50" required />
-            <input type="email" name="email" placeholder="Email Address" onChange={handleChange} className="border p-3 w-full mb-3 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 bg-gray-50" required />
-            <input type="tel" name="phone" placeholder="WhatsApp Mobile Number" onChange={handleChange} className="border p-3 w-full mb-3 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 bg-gray-50" required />
-            <div className="relative mb-4">
+        <div
+          className={`bg-white p-6 sm:p-7 rounded-2xl shadow-2xl transition-all duration-300 ${
+            step === 2 ? "opacity-50 pointer-events-none grayscale border-l-4 border-gray-400" : "border-l-4 border-blue-600"
+          }`}
+        >
+          <form onSubmit={handleRegister} className="space-y-3">
+            <div>
+              <h2 className="text-2xl font-black text-slate-900">नया बिज़नेस खाता बनाएँ</h2>
+              <p className="text-xs text-slate-600 mt-1 font-medium">
+                सिर्फ <b>मोबाइल नंबर + पासवर्ड</b> से भी तुरंत ID बन जाएगी (Gmail बाद में भी जोड़ सकते हैं)।
+              </p>
+            </div>
+
+            <div className="relative">
+              <Smartphone size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="tel"
+                name="phone"
+                value={form.phone}
+                placeholder="मोबाइल नंबर (जैसे 9876543210)"
+                onChange={handleChange}
+                className="border border-slate-300 pl-9 pr-3 py-2.5 w-full rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 bg-slate-50 text-sm font-semibold"
+              />
+            </div>
+
+            <div className="relative">
+              <Mail size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="email"
+                name="email"
+                value={form.email}
+                placeholder="Gmail ID (वैकल्पिक — न हो तो खाली छोड़ें)"
+                onChange={handleChange}
+                className="border border-slate-300 pl-9 pr-3 py-2.5 w-full rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 bg-slate-50 text-sm"
+              />
+            </div>
+
+            <div className="relative">
+              <Lock size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 type={showPassword ? "text" : "password"}
                 name="password"
-                placeholder="Password"
+                value={form.password}
+                placeholder="पासवर्ड बनाएँ (कम से कम 4 अक्षर) *"
                 onChange={handleChange}
-                className="border p-3 pr-12 w-full rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 bg-gray-50"
+                className="border border-slate-300 pl-9 pr-11 py-2.5 w-full rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 bg-slate-50 text-sm font-semibold"
                 required
               />
               <button
@@ -136,30 +222,100 @@ export default function RegisterScreen() {
                 {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
               </button>
             </div>
-            <button disabled={loading || step === 2} className="bg-blue-600 hover:bg-blue-700 text-white w-full py-3 rounded-lg transition font-bold shadow-sm">
-              {loading && step === 1 ? "Sending OTP..." : "Register & Get OTP"}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="relative">
+                <User size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  name="name"
+                  value={form.name}
+                  placeholder="आपका नाम (वैकल्पिक)"
+                  onChange={handleChange}
+                  className="border border-slate-300 pl-8 pr-3 py-2.5 w-full rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 bg-slate-50 text-xs"
+                />
+              </div>
+              <div className="relative">
+                <Building2 size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  name="businessName"
+                  value={form.businessName}
+                  placeholder="दुकान / बिज़नेस नाम"
+                  onChange={handleChange}
+                  className="border border-slate-300 pl-8 pr-3 py-2.5 w-full rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 bg-slate-50 text-xs"
+                />
+              </div>
+            </div>
+
+            <div>
+              <select
+                name="industryType"
+                value={form.industryType}
+                onChange={handleChange}
+                className="border border-slate-300 px-3 py-2.5 w-full rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 bg-slate-50 text-xs font-semibold text-slate-700"
+              >
+                <option value="general">🏪 सामान्य दुकान / रिटेल / होलसेल</option>
+                <option value="gamezone">🎮 गेमज़ोन व VR पार्क (Game Zone)</option>
+                <option value="hardware">📐 हार्डवेयर, पेंट्स व सेनेटरी</option>
+                <option value="restaurant">🍽️ रेस्टोरेंट, कैफे व होटल</option>
+                <option value="clothes">👗 कपड़ा व गारमेंट्स</option>
+                <option value="supermarket">🛒 किराना व सुपरमार्केट</option>
+                <option value="electronics">📱 मोबाइल व इलेक्ट्रॉनिक्स</option>
+                <option value="banquet">🏰 बैंक्वेट व कैटरिंग</option>
+              </select>
+            </div>
+
+            <button
+              disabled={loading || step === 2}
+              className="bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white w-full py-3 rounded-xl transition font-black text-sm shadow-lg cursor-pointer"
+            >
+              {loading && step === 1
+                ? "खाता बन रहा है..."
+                : form.email.trim()
+                ? "रजिस्टर करें व OTP पाएँ"
+                : "⚡ तुरंत बिज़नेस ID बनाएँ (बिना Gmail के)"}
             </button>
-            {step === 1 && msg && <p className={`mt-3 text-center text-sm font-medium ${msg.toLowerCase().includes('failed') ? 'text-red-500' : 'text-green-600'}`}>{msg}</p>}
-            
-            <p className="mt-4 text-center text-sm text-gray-600">
-              Already have an account? <Link to="/login" className="text-blue-600 hover:underline font-bold">Login here</Link>
+
+            {step === 1 && msg && (
+              <p className={`mt-2 text-center text-xs font-bold ${isError ? "text-red-600" : "text-emerald-600"}`}>
+                {msg}
+              </p>
+            )}
+
+            <p className="pt-2 text-center text-xs text-gray-600">
+              पहले से खाता है?{" "}
+              <Link to="/login" className="text-blue-600 hover:underline font-bold">
+                यहाँ लॉगिन करें (Login)
+              </Link>
             </p>
           </form>
         </div>
 
         {otpSent && (
-          <div className="bg-white p-6 rounded-xl shadow-md transition-all duration-300 border-l-4 border-green-500 shadow-xl scale-[1.02]">
+          <div className="bg-white p-6 rounded-2xl shadow-xl transition-all duration-300 border-l-4 border-green-500">
             <form onSubmit={handleVerifyOtp}>
               <div className="flex items-center justify-between mb-4">
-                <h2 className="text-2xl font-bold text-gray-800">2. Verify OTP</h2>
+                <h2 className="text-xl font-bold text-gray-800">2. Verify OTP</h2>
                 <span className="bg-green-100 text-green-700 text-xs font-bold px-2 py-1 rounded animate-pulse">OTP Sent!</span>
               </div>
-              <p className="text-sm text-gray-600 mb-4 font-medium">Enter the 6-digit code sent to your email.</p>
-              <input type="text" maxLength="6" placeholder="Enter 6-digit OTP" value={otp} onChange={(e) => setOtp(e.target.value)} className="border border-gray-300 p-4 w-full mb-4 rounded-lg text-center tracking-[0.7em] text-2xl font-black focus:outline-none focus:ring-2 focus:ring-green-500 bg-gray-50" required />
-              <button disabled={loading} className="bg-green-600 hover:bg-green-700 text-white w-full py-3 rounded-lg transition font-bold shadow-sm disabled:bg-gray-400">
-                {loading ? "Verifying..." : "Verify & Login"}
+              <p className="text-sm text-gray-600 mb-4 font-medium">अपने ईमेल पर आया 6-अंकों का कोड दर्ज करें।</p>
+              <input
+                type="text"
+                maxLength="6"
+                placeholder="Enter 6-digit OTP"
+                value={otp}
+                onChange={(e) => setOtp(e.target.value)}
+                className="border border-gray-300 p-4 w-full mb-4 rounded-lg text-center tracking-[0.7em] text-2xl font-black focus:outline-none focus:ring-2 focus:ring-green-500 bg-gray-50"
+                required
+              />
+              <button
+                disabled={loading}
+                className="bg-green-600 hover:bg-green-700 text-white w-full py-3 rounded-lg transition font-bold shadow-sm disabled:bg-gray-400"
+              >
+                {loading ? "वेरीफाई हो रहा है..." : "वेरीफाई करें और लॉगिन हों"}
               </button>
-              
+
               <div className="mt-4 text-center">
                 <button
                   type="button"
@@ -167,14 +323,13 @@ export default function RegisterScreen() {
                   onClick={handleResendOtp}
                   className="text-blue-600 hover:underline font-semibold disabled:text-gray-400 disabled:no-underline text-sm transition"
                 >
-                  {timer > 0 ? `Resend OTP in ${timer}s` : "Didn't receive OTP? Resend"}
+                  {timer > 0 ? `Resend OTP in ${timer}s` : "OTP नहीं मिला? दोबारा भेजें"}
                 </button>
               </div>
               {msg && <p className="mt-3 text-center text-sm font-medium text-red-500">{msg}</p>}
             </form>
           </div>
         )}
-
       </div>
     </div>
   );

@@ -31,6 +31,7 @@ import {
 import api from '../../services/api';
 import Loader from '../../components/Loader';
 import storageManager from '../../services/storageManager';
+import { formatCompanyContactsWhatsApp } from '@repo/shared';
 
 export default function CreateQuotationPage() {
   const navigate = useNavigate();
@@ -728,6 +729,7 @@ export default function CreateQuotationPage() {
       itemLines += `${i + 1}️⃣ *${it.name}* (${it.quantity} ${it.unit || 'Pcs'}) @ ₹${it.rate} = ₹${it.total}\n`;
     });
 
+    const contactsBlock = formatCompanyContactsWhatsApp(currentCompany);
     const msg =
       `नमस्ते *${cName}* जी! 🙏\n\n` +
       `🏢 *${shopName}* की ओर से आपके लिए तैयार कोटेशन विवरण:\n` +
@@ -739,6 +741,7 @@ export default function CreateQuotationPage() {
       `\n` +
       `💰 *कुल योग: ₹${Number(formData.totalAmount).toLocaleString('en-IN')}*\n\n` +
       (formData.notes ? `📝 *नियम व शर्तें:*\n${formData.notes}\n\n` : '') +
+      (contactsBlock ? `${contactsBlock}\n\n` : '') +
       `ऑर्डर कन्फर्म करने हेतु कृपया इस संदेश का उत्तर दें या कॉल करें। धन्यवाद!`;
 
     setWhatsappPhone(phone);

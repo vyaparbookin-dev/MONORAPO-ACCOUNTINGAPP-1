@@ -1,5 +1,6 @@
 import PDFDocument from 'pdfkit';
 import QRCode from 'qrcode';
+import { formatCompanyContactsInline } from './companyContacts.js';
 
 export const generateInvoicePdf = async (invoiceData, companyData, res) => {
   const doc = new PDFDocument({ margin: 50 });
@@ -12,12 +13,14 @@ export const generateInvoicePdf = async (invoiceData, companyData, res) => {
   // Use company's theme color
   const themeColor = companyData.invoiceThemeColor || '#007bff'; // Default blue
   const templateType = companyData.invoiceTemplateType || 'classic';
+  const contactText = formatCompanyContactsInline(companyData) || companyData.phone || 'N/A';
 
   if (templateType === 'modern') {
     // --- MODERN TEMPLATE ---
     doc.rect(0, 0, doc.page.width, 110).fill(themeColor);
     doc.fillColor('#ffffff').fontSize(24).text(companyData.name, 50, 30);
     doc.fontSize(10).text(companyData.address || 'Address N/A', 50, 60);
+    doc.fontSize(9).text(`Contact: ${contactText}`, 50, 75);
     
     doc.fillColor(themeColor).fontSize(20).text("INVOICE", 450, 30, { align: 'right' });
     doc.fillColor('#ffffff').fontSize(10).text(`Bill No: ${invoiceData.billNumber}`, 450, 60, { align: 'right' });
@@ -88,7 +91,7 @@ export const generateInvoicePdf = async (invoiceData, companyData, res) => {
        .text(companyData.name || 'Company Name', 50, 50)
        .fontSize(10)
        .text(companyData.address || '', 50, 75)
-       .text(`Phone: ${companyData.phone || 'N/A'}`, 50, 90)
+       .text(`Phone: ${contactText}`, 50, 90)
        .text(`GSTIN: ${companyData.gstNumber || 'N/A'}`, 50, 105);
 
     doc.fillColor(themeColor)

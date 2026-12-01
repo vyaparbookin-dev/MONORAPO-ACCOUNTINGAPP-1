@@ -3,10 +3,13 @@ import { useParams, Link, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Edit, Printer, Share2, MessageCircle } from 'lucide-react';
 import Loader from '../../components/Loader';
 import api from '../../services/api';
+import { useCompany } from '../../contexts/CompanyContext';
+import { formatCompanyContactsInline, formatCompanyContactsWhatsApp } from '@repo/shared';
 
 export default function QuotationDetailPage() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const { selectedCompany } = useCompany();
   const [quotation, setQuotation] = useState(null);
   const [loading, setLoading] = useState(true);
 
@@ -43,8 +46,10 @@ export default function QuotationDetailPage() {
       itemLines += `${i + 1}️⃣ *${it.name || it.itemName}* (${it.quantity} ${it.unit || 'Pcs'}) @ ₹${it.rate} = ₹${it.total || (it.quantity * it.rate)}\n`;
     });
 
+    const contactsBlock = formatCompanyContactsWhatsApp(selectedCompany);
     const msg =
       `नमस्ते *${cName}* जी! 🙏\n\n` +
+      `🏢 *${selectedCompany?.name || 'हमारी दुकान'}*\n` +
       `📋 कोटेशन #${quotation.quotationNumber}\n` +
       `📅 दिनांक: ${quotation.date ? new Date(quotation.date).toLocaleDateString('en-IN') : '-'}\n` +
       (quotation.rateTier ? `🏷️ रेट टियर: रेट ${quotation.rateTier}\n\n` : '\n') +
@@ -53,6 +58,7 @@ export default function QuotationDetailPage() {
       `\n` +
       `💰 *कुल देय राशि: ₹${Number(quotation.totalAmount || 0).toLocaleString('en-IN')}*\n\n` +
       (quotation.notes ? `📝 *शर्तें:* ${quotation.notes}\n\n` : '') +
+      (contactsBlock ? `${contactsBlock}\n\n` : '') +
       `ऑर्डर कन्फर्म करने हेतु कृपया बताएं। धन्यवाद!`;
 
     const cleanPhone = phone.replace(/\D/g, '');
@@ -121,6 +127,10 @@ export default function QuotationDetailPage() {
       <div className="p-4 border-b border-slate-200 bg-slate-50 rounded-xl space-y-2">
         <div className="flex justify-between items-start">
           <div>
+            {selectedCompany?.name && <p className="text-xs font-black text-slate-700">{selectedCompany.name}</p>}
+            {formatCompanyContactsInline(selectedCompany) && (
+              <p className="text-[11px] font-bold text-slate-600">📞 {formatCompanyContactsInline(selectedCompany)}</p>
+            )}
             <h1 className="text-xl font-black text-slate-900">कोटेशन (Quotation)</h1>
             <p className="text-xs text-blue-700 font-mono font-bold mt-0.5">#{quotation.quotationNumber}</p>
           </div>

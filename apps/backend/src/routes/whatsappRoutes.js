@@ -8,6 +8,7 @@ import {
   disconnectWhatsApp,
   sendDirectWhatsAppMessage
 } from "../services/whatsappQrService.js";
+import { formatCompanyContactsWhatsApp } from "../utils/companyContacts.js";
 
 const router = express.Router();
 
@@ -129,6 +130,11 @@ router.post("/send-invoice", async (req, res) => {
     const paymentLink = company?.upiId ? `upi://pay?pa=${company.upiId}&pn=${encodeURIComponent(company.name)}&am=${bill.finalAmount}&cu=INR` : '';
 
     let message = customText || `नमस्ते ${bill.customerName || 'ग्राहक जी'},\n\n${company?.name || 'हमारी दुकान'} से आपका इनवॉइस #${bill.billNumber || bill.invoiceNumber} तैयार है।\nकुल देय राशि: ₹${bill.finalAmount}\n\n${paymentLink ? `💳 इस लिंक से तुरंत भुगतान करें:\n${paymentLink}\n\n` : ''}`;
+
+    const contactsBlock = formatCompanyContactsWhatsApp(company);
+    if (contactsBlock && !message.includes(contactsBlock)) {
+      message += `\n${contactsBlock}\n\n`;
+    }
 
     // 🌐 Social Media, Google Review & Reward Coupon Links
     const socialLines = [];

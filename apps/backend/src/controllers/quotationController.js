@@ -3,6 +3,7 @@ import Bill from '../model/bill.js';
 import Company from '../model/company.js';
 import { sendDirectWhatsAppMessage } from '../services/whatsappQrService.js';
 import { syncBillToSupabase } from '../services/supabaseSyncService.js';
+import { formatCompanyContactsWhatsApp } from '../utils/companyContacts.js';
 
 // Helper to generate next quotation number
 const getNextQuotationNumber = async (companyId) => {
@@ -231,7 +232,7 @@ export const sendQuotationWhatsApp = async (req, res) => {
 
     const company = await Company.findById(req.companyId).lean();
     const shopName = company?.businessName || company?.name || "हमारी दुकान";
-    const shopPhone = company?.whatsappBusinessNumber || company?.phone || "";
+    const contactsBlock = formatCompanyContactsWhatsApp(company);
 
     const targetPhone = req.body.toMobile || quotation.customerPhone;
     if (!targetPhone) {
@@ -252,7 +253,7 @@ export const sendQuotationWhatsApp = async (req, res) => {
       `📦 *सामान सूची:*\n${itemsList}\n\n` +
       `💰 *कुल अनुमानित राशि:* *₹${Number(quotation.totalAmount).toLocaleString('en-IN')}*\n` +
       `${validText}${notesText}\n\n` +
-      `धन्यवाद! किसी भी सहायता या ऑर्डर पक्का करने के लिए संपर्क करें: 📞 ${shopPhone || 'हमसे संपर्क करें'}`;
+      `धन्यवाद! किसी भी सहायता या ऑर्डर पक्का करने के लिए संपर्क करें:\n${contactsBlock || 'हमसे संपर्क करें'}`;
 
     const textToSend = req.body.customMessage || defaultMsg;
 

@@ -4,10 +4,14 @@
  * Formats multi-page accounting ledgers with clean typography, borders, and running balance.
  */
 
+import { formatCompanyContactsInline } from "@repo/shared";
+
 export const generateA4StatementHtml = (party = {}, statementData = {}, rawTransactions = [], company = {}, options = {}) => {
-  const shopName = company?.name || statementData?.company?.name || "VyaparBook";
-  const shopPhone = company?.whatsappBusinessNumber || company?.phone || statementData?.company?.whatsappBusinessNumber || statementData?.company?.phone || "";
-  const shopCalling = company?.callingContactNumber || statementData?.company?.callingContactNumber || "";
+  const effectiveComp = { ...(statementData?.company || {}), ...(company || {}) };
+  const shopName = effectiveComp?.name || "VyaparBook";
+  const roleContactsLine = formatCompanyContactsInline(effectiveComp);
+  const shopPhone = roleContactsLine || effectiveComp?.whatsappBusinessNumber || effectiveComp?.phone || "";
+  const shopCalling = roleContactsLine ? "" : (effectiveComp?.callingContactNumber || "");
   const shopAddress = company?.address || statementData?.company?.address || "";
   const shopGstin = company?.gstin || statementData?.company?.gstin || "";
   const shopEmail = company?.email || statementData?.company?.email || "";

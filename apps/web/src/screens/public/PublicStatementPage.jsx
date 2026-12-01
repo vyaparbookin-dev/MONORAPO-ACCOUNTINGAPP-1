@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { getWebSafeImageUrl } from "../../utils/photoStorage";
 import { downloadOrPrintA4Statement } from "../../utils/statementPdfGenerator";
+import { getEffectiveCompanyContacts } from "@repo/shared";
 
 export default function PublicStatementPage() {
   const { partyId } = useParams();
@@ -281,17 +282,28 @@ export default function PublicStatementPage() {
                     <span>📍 दुकान GPS लोकेशन</span>
                   </a>
                 )}
-                {merchantPhone && (
-                  <a href={`tel:${merchantPhone}`} className="flex items-center gap-1 hover:text-white transition">
-                    <Phone size={13} className="text-indigo-400" />
-                    <span>WhatsApp / संपर्क: {merchantPhone}</span>
-                  </a>
-                )}
-                {callingPhone && callingPhone !== merchantPhone && (
-                  <a href={`tel:${callingPhone}`} className="flex items-center gap-1 hover:text-white transition">
-                    <Phone size={13} className="text-indigo-400" />
-                    <span>📞 कॉल: {callingPhone}</span>
-                  </a>
+                {Array.isArray(company?.officeContacts) && company.officeContacts.some((c) => c?.phone?.trim()) ? (
+                  getEffectiveCompanyContacts(company).map((c, idx) => (
+                    <a key={idx} href={`tel:${c.phone}`} className="flex items-center gap-1 hover:text-white transition bg-white/10 px-2 py-0.5 rounded-full">
+                      <Phone size={12} className="text-indigo-400" />
+                      <span>{c.role || "संपर्क"}: {c.phone}</span>
+                    </a>
+                  ))
+                ) : (
+                  <>
+                    {merchantPhone && (
+                      <a href={`tel:${merchantPhone}`} className="flex items-center gap-1 hover:text-white transition">
+                        <Phone size={13} className="text-indigo-400" />
+                        <span>WhatsApp / संपर्क: {merchantPhone}</span>
+                      </a>
+                    )}
+                    {callingPhone && callingPhone !== merchantPhone && (
+                      <a href={`tel:${callingPhone}`} className="flex items-center gap-1 hover:text-white transition">
+                        <Phone size={13} className="text-indigo-400" />
+                        <span>📞 कॉल: {callingPhone}</span>
+                      </a>
+                    )}
+                  </>
                 )}
               </div>
             </div>

@@ -10,6 +10,19 @@ import { syncUserToSupabase } from "../services/supabaseSyncService.js";
 const client = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 const generateOtp = () => Math.floor(100000 + Math.random() * 900000).toString();
 
+const extractPhoneMeta = (rawPhone) => {
+  const clean = String(rawPhone || "").trim();
+  const numericOnly = clean.replace(/[^0-9]/g, "");
+  const last10 = numericOnly.length >= 10 ? numericOnly.slice(-10) : numericOnly;
+  const variants = [];
+  if (clean) variants.push(clean);
+  if (numericOnly) variants.push(numericOnly);
+  if (last10 && last10.length >= 7) {
+    variants.push(last10, `+91${last10}`, `91${last10}`);
+  }
+  return { clean, numericOnly, last10, variants: Array.from(new Set(variants)) };
+};
+
 export const resolveUserCompanies = async (user) => {
   const coConditions = [{ user: user._id }];
   if (user.email) {
@@ -82,31 +95,81 @@ export const resolveUserCompanies = async (user) => {
 };
 
 
-// Register
+// Register (Supports Mobile Number + Password without Gmail, OR Gmail + Password)
 export const register = async (req, res) => {
   try {
-    const { name, email, password, phone, role, businessName, industryType } = req.body;
+    const { name, email, password, phone, role, businessName, industryType, skipOtp } = req.body;
     const normalizedEmail = String(email || "").trim().toLowerCase();
-    const cleanPhone = String(phone || "").trim();
+    const { clean: cleanPhone, last10, variants: phoneVariants } = extractPhoneMeta(phone);
     const cleanPassword = String(password || "").trim();
 
-    console.log("[Auth Debug] register attempt for:", normalizedEmail, "Phone:", cleanPhone);
+    console.log("[Auth Debug] register attempt for:", normalizedEmail || "(no email)", "Phone:", cleanPhone || "(no phone)");
 
-    let user = await User.findOne({ 
-      $or: [
-        { email: normalizedEmail },
-        ...(cleanPhone ? [{ phone: cleanPhone }] : [])
-      ] 
-    });
+    if (!normalizedEmail && !cleanPhone) {
+      return res.status(400).json({
+        success: false,
+        message: "कृपया मोबाइल नंबर या Gmail ID में से कम से कम एक दर्ज करें।"
+      });
+    }
+
+    if (!cleanPassword || cleanPassword.length < 4) {
+      return res.status(400).json({
+        success: false,
+        message: "कृपया कम से कम 4 अक्षरों का पासवर्ड दर्ज करें।"
+      });
+    }
+
+    const hasRealEmail = Boolean(normalizedEmail && normalizedEmail.includes("@") && !normalizedEmail.endsWith("@vyapar.local"));
+    const finalEmail = hasRealEmail
+      ? normalizedEmail
+      : `${last10 || cleanPhone.replace(/[^a-z0-9]/gi, "")}@vyapar.local`;
+    const canonicalPhone = last10 || cleanPhone;
+    const derivedName = String(name || "").trim() || (hasRealEmail ? normalizedEmail.split('@')[0] : `User ${canonicalPhone}`);
+
+    const duplicateOr = [{ email: finalEmail }];
+    if (phoneVariants.length > 0) {
+      duplicateOr.push({ phone: { $in: phoneVariants } });
+    }
+
+    let user = await User.findOne({ $or: duplicateOr });
 
     if (user) {
       if (user.isVerified) {
         return res.status(400).json({ 
           success: false, 
-          message: "यह ईमेल या मोबाइल पहले से पंजीकृत है! कृपया सीधे लॉगिन करें।" 
+          message: "यह ईमेल या मोबाइल नंबर पहले से पंजीकृत है! कृपया सीधे लॉगिन करें।" 
         });
       }
-      // User exists but unverified: send fresh OTP to verify
+
+      // If mobile-only registration (or skipOtp) for an unverified stub, verify and log in immediately
+      if (!hasRealEmail || skipOtp) {
+        user.password = await bcryptjs.hash(cleanPassword, 10);
+        user.isVerified = true;
+        user.otp = undefined;
+        user.otpExpires = undefined;
+        if (canonicalPhone && !user.phone) user.phone = canonicalPhone;
+        await user.save();
+        syncUserToSupabase(user).catch(() => {});
+
+        const userCompanies = await resolveUserCompanies(user);
+        const token = generateToken(user._id, user.companyId);
+        const userResponse = user.toObject();
+        delete userResponse.password;
+        delete userResponse.otp;
+        delete userResponse.otpExpires;
+
+        return res.status(200).json({
+          success: true,
+          instantLogin: true,
+          requiresVerification: false,
+          message: "खाता सफलतापूर्वक सक्रिय हो गया! 🎉",
+          token,
+          user: userResponse,
+          companies: userCompanies
+        });
+      }
+
+      // User exists with real email but unverified: send fresh OTP to verify
       const otp = generateOtp();
       user.otp = otp;
       user.otpExpires = Date.now() + 15 * 60 * 1000;
@@ -115,7 +178,7 @@ export const register = async (req, res) => {
 
       try {
         await sendEmail({
-          email: normalizedEmail,
+          email: finalEmail,
           subject: "VyaparBook खाता सत्यापन OTP",
           message: `VyaparBook में आपका स्वागत है! आपका 6-अंकों का सत्यापन कोड (OTP) है: ${otp}। यह कोड 15 मिनट के लिए मान्य है।`
         });
@@ -134,38 +197,57 @@ export const register = async (req, res) => {
     const hashedPassword = await bcryptjs.hash(cleanPassword, 10);
     const userId = new mongoose.Types.ObjectId();
     const companyId = new mongoose.Types.ObjectId();
-    const otp = generateOtp();
+    const needsOtp = hasRealEmail && !skipOtp;
+    const otp = needsOtp ? generateOtp() : undefined;
 
     user = new User({
       _id: userId,
-      name: name || normalizedEmail.split('@')[0],
-      email: normalizedEmail,
+      name: derivedName,
+      email: finalEmail,
       password: hashedPassword,
-      phone: cleanPhone,
+      phone: canonicalPhone,
       role: role || 'admin',
       companyId: companyId,
-      isVerified: false,
+      isVerified: !needsOtp,
       otp: otp,
-      otpExpires: Date.now() + 15 * 60 * 1000
+      otpExpires: needsOtp ? Date.now() + 15 * 60 * 1000 : undefined
     });
     await user.save();
     syncUserToSupabase(user).catch(() => {});
 
     const company = new Company({
       _id: companyId,
-      name: businessName?.trim() || `${name || 'My'}'s Company`,
-      ownerName: name || normalizedEmail,
-      ownerEmail: normalizedEmail,
+      name: businessName?.trim() || `${derivedName}'s Business`,
+      ownerName: derivedName,
+      ownerEmail: hasRealEmail ? finalEmail : "",
       user: userId,
-      phone: cleanPhone || "",
+      phone: canonicalPhone || "",
       industryType: industryType || "general",
       businessType: [industryType || "general"],
     });
     await company.save();
 
+    if (!needsOtp) {
+      const token = generateToken(user._id, user.companyId);
+      const userResponse = user.toObject();
+      delete userResponse.password;
+      delete userResponse.otp;
+      delete userResponse.otpExpires;
+
+      return res.status(201).json({
+        success: true,
+        instantLogin: true,
+        requiresVerification: false,
+        message: "नया बिज़नेस खाता सफलतापूर्वक बन गया! 🎉 आप बाद में भी Gmail ID जोड़ सकते हैं।",
+        token,
+        user: userResponse,
+        companies: [company.toObject()]
+      });
+    }
+
     try {
       await sendEmail({
-        email: normalizedEmail,
+        email: finalEmail,
         subject: "VyaparBook खाता सत्यापन OTP",
         message: `VyaparBook में आपका स्वागत है! आपका 6-अंकों का सत्यापन कोड (OTP) है: ${otp}। यह कोड 15 मिनट के लिए मान्य है।`
       });
@@ -689,6 +771,115 @@ export const changePassword = async (req, res) => {
     return res.status(200).json({ success: true, message: "Password updated successfully!" });
   } catch (err) {
     console.error("🔴 Change Password Error:", err);
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+// Get Logged-in User Profile (Login Email / Mobile Number details)
+export const getMyProfile = async (req, res) => {
+  try {
+    const userId = req.user?._id || req.user?.id;
+    const user = await User.findById(userId).select("-password -otp -otpExpires").lean();
+    if (!user) return res.status(404).json({ success: false, message: "User not found." });
+
+    const isPlaceholderEmail = !user.email || String(user.email).endsWith("@vyapar.local");
+    return res.status(200).json({
+      success: true,
+      ...user,
+      hasRealEmail: !isPlaceholderEmail,
+      displayEmail: isPlaceholderEmail ? "" : user.email
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+// Link or Update Gmail ID, Mobile Number, and Name (so user can login with EITHER Mobile or Gmail)
+export const updateMyProfile = async (req, res) => {
+  try {
+    const userId = req.user?._id || req.user?.id;
+    const { name, email, phone, newPassword } = req.body || {};
+
+    const user = await User.findById(userId).select("+password");
+    if (!user) {
+      return res.status(404).json({ success: false, message: "User not found." });
+    }
+
+    if (name !== undefined && String(name).trim()) {
+      user.name = String(name).trim();
+    }
+
+    if (email !== undefined) {
+      const cleanEmail = String(email || "").trim().toLowerCase();
+      if (cleanEmail) {
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) || cleanEmail.endsWith("@vyapar.local")) {
+          return res.status(400).json({
+            success: false,
+            message: "कृपया सही Gmail / Email पता दर्ज करें (उदा. name@gmail.com)।"
+          });
+        }
+
+        const existingWithEmail = await User.findOne({
+          email: cleanEmail,
+          _id: { $ne: user._id }
+        });
+        if (existingWithEmail) {
+          return res.status(400).json({
+            success: false,
+            message: "यह Gmail / ईमेल पहले से किसी दूसरे खाते में जुड़ा हुआ है।"
+          });
+        }
+
+        user.email = cleanEmail;
+        user.isVerified = true;
+        await Company.updateMany(
+          { user: user._id },
+          { $set: { ownerEmail: cleanEmail } }
+        ).catch(() => {});
+      }
+    }
+
+    if (phone !== undefined) {
+      const { clean, last10, variants } = extractPhoneMeta(phone);
+      if (clean) {
+        const canonicalPhone = last10 || clean;
+        const existingWithPhone = await User.findOne({
+          phone: { $in: variants },
+          _id: { $ne: user._id }
+        });
+        if (existingWithPhone) {
+          return res.status(400).json({
+            success: false,
+            message: "यह मोबाइल नंबर पहले से किसी दूसरे खाते से जुड़ा हुआ है।"
+          });
+        }
+        user.phone = canonicalPhone;
+      }
+    }
+
+    if (newPassword && String(newPassword).trim().length >= 4) {
+      user.password = await bcryptjs.hash(String(newPassword).trim(), 10);
+    }
+
+    await user.save();
+    syncUserToSupabase(user).catch(() => {});
+
+    const userObj = user.toObject();
+    delete userObj.password;
+    delete userObj.otp;
+    delete userObj.otpExpires;
+
+    const isPlaceholderEmail = !userObj.email || String(userObj.email).endsWith("@vyapar.local");
+
+    return res.status(200).json({
+      success: true,
+      message: "✅ लॉगिन प्रोफ़ाइल अपडेट हो गई! अब आप मोबाइल नंबर या Gmail दोनों से लॉगिन कर सकते हैं।",
+      user: userObj,
+      hasRealEmail: !isPlaceholderEmail,
+      displayEmail: isPlaceholderEmail ? "" : userObj.email
+    });
+  } catch (err) {
+    console.error("🔴 Update Profile Error:", err);
     return res.status(500).json({ success: false, message: err.message });
   }
 };

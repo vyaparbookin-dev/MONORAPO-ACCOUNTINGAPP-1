@@ -6,6 +6,7 @@ import { useCompany } from "../../contexts/CompanyContext";
 import { useLanguage } from "../../contexts/LanguageContext";
 import { ShieldCheck, KeyRound } from "lucide-react";
 import UdharOtpVerificationModal from "../../components/modals/UdharOtpVerificationModal";
+import { formatCompanyContactsWhatsApp, formatCompanyContactsInline } from "@repo/shared";
 
 export default function BillDetailPage({ bill: propBill, onBack }) {
   const { id } = useParams();
@@ -61,7 +62,8 @@ export default function BillDetailPage({ bill: propBill, onBack }) {
 
   const handleWhatsAppShare = () => {
     if (!bill) return;
-    const text = `Hello ${bill.customerName || 'Customer'},\n\nYour invoice *${bill.billNumber || bill.billNo}* for *Rs. ${(bill.total || bill.finalAmount || bill.totalAmount || 0).toLocaleString('en-IN')}* has been generated.\n\nThank you for your business!`;
+    const contactsBlock = formatCompanyContactsWhatsApp(selectedCompany);
+    const text = `Hello ${bill.customerName || 'Customer'},\n\n*${selectedCompany?.name || 'हमारी दुकान'}* से आपका इनवॉइस *${bill.billNumber || bill.billNo}* (राशि: *Rs. ${(bill.total || bill.finalAmount || bill.totalAmount || 0).toLocaleString('en-IN')}*) तैयार है।${contactsBlock ? `\n\n${contactsBlock}` : ''}\n\nThank you for your business!`;
     const encodedText = encodeURIComponent(text);
     const phone = bill.customerMobile ? bill.customerMobile.replace(/\D/g, '') : '';
     const url = `https://web.whatsapp.com/send?phone=91${phone}&text=${encodedText}`;
@@ -88,6 +90,14 @@ export default function BillDetailPage({ bill: propBill, onBack }) {
       
       <div className="flex justify-between items-start mb-6 border-b pb-6">
         <div>
+          {selectedCompany?.name && (
+            <p className="text-sm font-black text-slate-800">{selectedCompany.name}</p>
+          )}
+          {formatCompanyContactsInline(selectedCompany) && (
+            <p className="text-xs font-semibold text-slate-600 mb-1">
+              📞 {formatCompanyContactsInline(selectedCompany)}
+            </p>
+          )}
           <h1 className="text-2xl font-bold text-gray-900">
             {invoicePrintLanguage === "hi" ? "टैक्स इनवॉइस / बिल" : "Tax Invoice"} #{bill.billNumber || bill.billNo}
           </h1>
