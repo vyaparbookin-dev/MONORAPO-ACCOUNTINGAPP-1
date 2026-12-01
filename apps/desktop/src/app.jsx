@@ -300,10 +300,10 @@ const App = () => {
     SecurityTracker.track("APP_STARTED", { platform: "web", timestamp: new Date() });
   }, []);
 
-  const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID;
+  const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID || "673101118579-pcoot5sm15h07bu82iiespljhrnqmnfq.apps.googleusercontent.com";
 
   return (
-    <GoogleOAuthProvider clientId={googleClientId || "dummy-client-id-for-dev"}>
+    <GoogleOAuthProvider clientId={googleClientId}>
       <ErrorBoundary>
         <SettingsProvider>
           <LanguageProvider>

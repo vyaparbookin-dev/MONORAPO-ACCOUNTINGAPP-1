@@ -17,7 +17,7 @@ export default function LoginScreen() {
   const [resetLoading, setResetLoading] = useState(false);
 
   const navigate = useNavigate();
-  const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID;
+  const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID || "673101118579-pcoot5sm15h07bu82iiespljhrnqmnfq.apps.googleusercontent.com";
   const isGoogleConfigured = !!googleClientId && googleClientId !== "dummy-client-id-for-dev";
 
   const handleSuccessfulAuth = (token, userObj) => {
