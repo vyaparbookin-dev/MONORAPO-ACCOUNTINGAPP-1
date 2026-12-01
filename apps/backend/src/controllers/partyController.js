@@ -2510,3 +2510,75 @@ export const deleteParty = async (req, res) => {
     res.status(500).json({ success: false, error: error.message });
   }
 };
+
+/**
+ * 🤖 Trigger AI Payment Follow-Up Call & Log Follow-up on Party
+ */
+export const triggerPartyAiCall = async (req, res) => {
+  try {
+    const { id } = req.params;
+    if (!req.companyId) {
+      return res.status(400).json({ success: false, message: "Company ID is missing" });
+    }
+
+    const isMongoId = /^[0-9a-fA-F]{24}$/.test(id);
+    let party = null;
+    if (isMongoId) {
+      party = await Party.findOne({ _id: id, companyId: req.companyId });
+    } else {
+      party = await Party.findOne({ companyId: req.companyId, $or: [{ id }, { name: id }] });
+    }
+
+    if (!party) {
+      return res.status(404).json({ success: false, message: "पार्टी नहीं मिली!" });
+    }
+
+    const phone = party.mobileNumber || party.phone || "";
+    const cleanDigits = String(phone).replace(/\D/g, "");
+    if (!cleanDigits || cleanDigits.length < 10 || cleanDigits === "0000000000") {
+      return res.status(400).json({ success: false, message: "पार्टी का मान्य मोबाइल नंबर दर्ज नहीं है!" });
+    }
+
+    const company = await Company.findById(req.companyId).lean();
+    const shopName = company?.businessName || company?.name || "हमारी दुकान";
+    const bal = Number(party.currentBalance ?? party.balance ?? 0);
+    const absBal = Math.abs(bal);
+    const isSupplier = party.partyType === "supplier" || party.type === "supplier";
+
+    let aiScript = "";
+    if (bal > 0 && !isSupplier) {
+      aiScript = `नमस्ते ${party.name || "जी"}! मैं ${shopName} की ओर से AI असिस्टेंट बोल रहा हूँ। आपके खाते में ₹${absBal.toLocaleString("en-IN")} की राशि बकाया है। कृपया भुगतान की संभावित तारीख बताएं ताकि हम आपके खाते में अपडेट कर सकें। धन्यवाद!`;
+    } else if (bal < 0 && isSupplier) {
+      aiScript = `नमस्ते ${party.name || "जी"}! मैं ${shopName} से बोल रहा हूँ। आपके सप्लायर खाते का ₹${absBal.toLocaleString("en-IN")} का विवरण कन्फर्म करने और अगले ऑर्डर के समन्वय के लिए कॉल किया गया है। धन्यवाद!`;
+    } else {
+      aiScript = `नमस्ते ${party.name || "जी"}! मैं ${shopName} की ओर से AI असिस्टेंट बोल रहा हूँ। आपके खाते से संबंधित जानकारी व नए ऑर्डर के लिए संपर्क किया गया है। धन्यवाद!`;
+    }
+
+    const { callStatus, nextFollowUpDate, followUpNotes, promisedAmount } = req.body || {};
+
+    party.lastCalledAt = new Date();
+    party.callStatus = callStatus || (nextFollowUpDate ? "promised" : "called");
+    if (nextFollowUpDate) {
+      party.nextFollowUpDate = new Date(nextFollowUpDate);
+    }
+    if (promisedAmount !== undefined && promisedAmount !== "") {
+      party.promisedAmount = Number(promisedAmount) || 0;
+    }
+    party.followUpNotes = followUpNotes !== undefined && String(followUpNotes).trim()
+      ? String(followUpNotes).trim()
+      : `🤖 AI कॉल लॉग (${new Date().toLocaleDateString("hi-IN")}): शेष ₹${absBal.toLocaleString("en-IN")}`;
+    party.updatedAt = new Date();
+
+    await party.save();
+
+    res.status(200).json({
+      success: true,
+      message: "🤖 AI फॉलो-अप कॉल लॉग सफलतापूर्वक सुरक्षित हो गया!",
+      aiScript,
+      party
+    });
+  } catch (error) {
+    console.error("triggerPartyAiCall error:", error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+};

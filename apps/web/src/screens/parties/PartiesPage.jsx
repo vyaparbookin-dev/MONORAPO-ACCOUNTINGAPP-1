@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom';
 import * as XLSX from 'xlsx';
 import api from '../../services/api';
-import { Plus, Search, User, Phone, Edit, Trash2, Calendar, DollarSign, X, CreditCard, FileText, Printer, Share2, Image as ImageIcon, Eye, UploadCloud, CheckCircle2, Download, FileSpreadsheet, Upload, AlertCircle, MapPin, RotateCcw, Filter, ArrowLeft, Copy, Check, MessageSquare, RefreshCw, ChevronLeft, ChevronRight, DownloadCloud, Layers, Camera, QrCode, Send, Clock, Mic } from 'lucide-react';
+import { Plus, Search, User, Phone, Edit, Trash2, Calendar, DollarSign, X, CreditCard, FileText, Printer, Share2, Image as ImageIcon, Eye, UploadCloud, CheckCircle2, Download, FileSpreadsheet, Upload, AlertCircle, MapPin, RotateCcw, Filter, ArrowLeft, Copy, Check, MessageSquare, RefreshCw, ChevronLeft, ChevronRight, DownloadCloud, Layers, Camera, QrCode, Send, Clock, Mic, Bot, Volume2 } from 'lucide-react';
 import { syncQueue, formatCompanyContactsWhatsApp } from "@repo/shared";
 import CreditLimitHubModal from '../../components/modals/CreditLimitHubModal';
 import { getWebSafeImageUrl, compressImageFile, isPdfUrl } from '../../utils/photoStorage';
@@ -233,6 +233,105 @@ export default function PartiesPage() {
   const [quickShareParty, setQuickShareParty] = useState(null);
   const [quickSharePhone, setQuickSharePhone] = useState('');
   const [quickShareMessageText, setQuickShareMessageText] = useState('');
+
+  // Top & Bottom synced table scrollbars + sticky action column
+  const topTableScrollRef = useRef(null);
+  const mainTableScrollRef = useRef(null);
+  const tableElementRef = useRef(null);
+  const syncingScrollRef = useRef(false);
+  const [tableScrollWidth, setTableScrollWidth] = useState(0);
+
+  // 🤖 Party AI Call & Follow-up Modal State
+  const [showAiCallModal, setShowAiCallModal] = useState(false);
+  const [aiCallParty, setAiCallParty] = useState(null);
+  const [aiCallScript, setAiCallScript] = useState('');
+  const [aiCallPromiseDate, setAiCallPromiseDate] = useState('');
+  const [aiCallNotes, setAiCallNotes] = useState('');
+  const [aiCallStatusInput, setAiCallStatusInput] = useState('called');
+  const [savingAiCall, setSavingAiCall] = useState(false);
+
+  const buildPartyAiScript = (party) => {
+    const shopName = selectedCompany?.businessName || selectedCompany?.name || 'हमारी दुकान';
+    const bal = Number(party?.currentBalance ?? party?.balance ?? 0);
+    const absBal = Math.abs(bal);
+    const isSupp = (party?.partyType || party?.type) === 'supplier';
+    if (bal > 0 && !isSupp) {
+      return `नमस्ते ${party?.name || 'जी'}! मैं ${shopName} की ओर से AI असिस्टेंट बोल रहा हूँ। आपके खाते में ₹${absBal.toLocaleString('en-IN')} की राशि बकाया है। कृपया भुगतान की संभावित तारीख बताएं ताकि हम आपके खाते में अपडेट कर सकें। धन्यवाद!`;
+    }
+    if (bal < 0 && isSupp) {
+      return `नमस्ते ${party?.name || 'जी'}! मैं ${shopName} से बोल रहा हूँ। आपके सप्लायर खाते का ₹${absBal.toLocaleString('en-IN')} का विवरण कन्फर्म करने और अगले ऑर्डर के लिए कॉल किया गया है। धन्यवाद!`;
+    }
+    return `नमस्ते ${party?.name || 'जी'}! मैं ${shopName} की ओर से AI असिस्टेंट बोल रहा हूँ। आपके खाते से संबंधित जानकारी व नए ऑर्डर के लिए संपर्क किया गया है। धन्यवाद!`;
+  };
+
+  const handleOpenAiCallModal = (party) => {
+    if (!party) return;
+    setAiCallParty(party);
+    setAiCallScript(buildPartyAiScript(party));
+    setAiCallPromiseDate(party.nextFollowUpDate ? String(party.nextFollowUpDate).slice(0, 10) : '');
+    setAiCallNotes(party.followUpNotes || '');
+    setAiCallStatusInput(party.callStatus && party.callStatus !== 'pending' ? party.callStatus : 'called');
+    setShowAiCallModal(true);
+  };
+
+  const handleSpeakAiScript = (text) => {
+    try {
+      if (typeof window !== 'undefined' && window.speechSynthesis) {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(text);
+        utter.lang = 'hi-IN';
+        utter.rate = 0.95;
+        window.speechSynthesis.speak(utter);
+      } else {
+        alert('आपके ब्राउज़र में वॉइस प्लेबैक उपलब्ध नहीं है।');
+      }
+    } catch (e) {}
+  };
+
+  const handleTriggerPartyAiCall = async () => {
+    if (!aiCallParty) return;
+    const pId = aiCallParty._id || aiCallParty.id;
+    setSavingAiCall(true);
+    try {
+      const res = await api.post(`/api/party/${pId}/ai-call`, {
+        callStatus: aiCallPromiseDate ? 'promised' : aiCallStatusInput,
+        nextFollowUpDate: aiCallPromiseDate || undefined,
+        followUpNotes: aiCallNotes.trim() || undefined
+      });
+      if (res?.data?.aiScript) {
+        setAiCallScript(res.data.aiScript);
+      }
+      setQuickShareToast(`🤖 ${aiCallParty.name} के लिए AI फॉलो-अप कॉल व रिमाइंडर सेव हो गया!`);
+      setTimeout(() => setQuickShareToast(''), 4000);
+      setShowAiCallModal(false);
+      fetchParties();
+    } catch (err) {
+      alert('AI कॉल दर्ज करने में त्रुटि: ' + (err.response?.data?.message || err.message));
+    } finally {
+      setSavingAiCall(false);
+    }
+  };
+
+  const syncTableHorizontalScroll = (source) => {
+    if (syncingScrollRef.current) return;
+    syncingScrollRef.current = true;
+    const topEl = topTableScrollRef.current;
+    const mainEl = mainTableScrollRef.current;
+    if (source === 'top' && topEl && mainEl) {
+      mainEl.scrollLeft = topEl.scrollLeft;
+    } else if (source === 'main' && topEl && mainEl) {
+      topEl.scrollLeft = mainEl.scrollLeft;
+    }
+    requestAnimationFrame(() => {
+      syncingScrollRef.current = false;
+    });
+  };
+
+  const slideTableBy = (deltaX) => {
+    if (mainTableScrollRef.current) {
+      mainTableScrollRef.current.scrollBy({ left: deltaX, behavior: 'smooth' });
+    }
+  };
   const [quickShareOptions, setQuickShareOptions] = useState({
     includeGps: true,
     includeUpi: true,
@@ -2374,6 +2473,17 @@ export default function PartiesPage() {
     return matchesType;
   });
 
+  useEffect(() => {
+    const updateWidth = () => {
+      if (tableElementRef.current) {
+        setTableScrollWidth(tableElementRef.current.scrollWidth || 0);
+      }
+    };
+    updateWidth();
+    window.addEventListener('resize', updateWidth);
+    return () => window.removeEventListener('resize', updateWidth);
+  }, [filteredParties.length, loading, statementParty]);
+
   // 📄 If viewing statement for a specific party, render dedicated full-page Ledger Statement View
   if (statementParty) {
     const isFilterActive = statementSiteFilter !== 'all' || statementPeriodFilter !== 'all' || Boolean(statementStartDate) || Boolean(statementEndDate) || Boolean(statementSearch.trim());
@@ -3635,44 +3745,103 @@ export default function PartiesPage() {
           </div>
         )}
 
-        {/* Table of Parties */}
+        {/* Table of Parties (Compact 5 Columns + Top Synced Slider + Sticky Share/AI Call Action Column) */}
         <div className="bg-white rounded-2xl shadow-sm border border-gray-200 overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm text-gray-600">
-              <thead className="bg-gray-100 text-gray-700 uppercase font-semibold text-xs border-b">
+          {/* Top Synced Control Bar & Horizontal Slider (no need to scroll to bottom!) */}
+          <div className="px-4 py-2 bg-slate-50 border-b border-gray-200 flex items-center justify-between gap-2 text-xs">
+            <span className="font-bold text-slate-600 shrink-0">
+              कुल {filteredParties.length} पार्टियां
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => slideTableBy(-260)}
+                className="px-2 py-1 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg font-bold text-[11px] text-slate-600 cursor-pointer flex items-center gap-0.5 shadow-2xs"
+                title="तालिका बाएं खिसकाएं"
+              >
+                <ChevronLeft size={13} /> बाएं
+              </button>
+              <button
+                type="button"
+                onClick={() => slideTableBy(260)}
+                className="px-2 py-1 bg-white hover:bg-slate-100 border border-slate-200 rounded-lg font-bold text-[11px] text-slate-600 cursor-pointer flex items-center gap-0.5 shadow-2xs"
+                title="तालिका दाएं खिसकाएं"
+              >
+                दाएं <ChevronRight size={13} />
+              </button>
+            </div>
+          </div>
+
+          {/* Synced Top Horizontal Scrollbar */}
+          <div
+            ref={topTableScrollRef}
+            onScroll={() => syncTableHorizontalScroll('top')}
+            className="overflow-x-auto overflow-y-hidden border-b border-gray-100 bg-slate-50/70"
+            style={{ height: '14px' }}
+          >
+            <div style={{ width: `${Math.max(tableScrollWidth, 100)}px`, height: '1px' }} />
+          </div>
+
+          <div
+            ref={mainTableScrollRef}
+            onScroll={() => syncTableHorizontalScroll('main')}
+            className="overflow-auto max-h-[70vh]"
+          >
+            <table ref={tableElementRef} className="w-full text-left text-sm text-gray-600">
+              <thead className="bg-gray-100 text-gray-700 uppercase font-semibold text-xs border-b sticky top-0 z-20 shadow-2xs">
                 <tr>
-                  <th className="px-5 py-3.5">पार्टी का नाम (Party)</th>
-                  <th className="px-4 py-3.5">खाता प्रकार</th>
-                  <th className="px-4 py-3.5">रेट लेवल</th>
-                  <th className="px-4 py-3.5">मोबाइल व पता</th>
-                  <th className="px-4 py-3.5">बाकी हिसाब (Balance)</th>
-                  <th className="px-4 py-3.5 text-center">किस्त / भुगतान</th>
-                  <th className="px-4 py-3.5 text-right">कार्रवाई (Action)</th>
+                  <th className="px-4 py-3">पार्टी व श्रेणी (Party)</th>
+                  <th className="px-3 py-3">मोबाइल व पता</th>
+                  <th className="px-3 py-3">बाकी हिसाब (Balance)</th>
+                  <th className="px-3 py-3 text-center">लेजर / किस्त</th>
+                  <th className="px-3 py-3 text-right sticky right-0 z-30 bg-gray-100 shadow-[-6px_0_12px_-6px_rgba(0,0,0,0.08)]">
+                    कार्रवाई (शेयर / AI कॉल)
+                  </th>
                 </tr>
               </thead>
               <tbody>
                 {loading ? (
-                  <tr><td colSpan="7" className="text-center py-10 text-gray-500">लोड हो रहा है...</td></tr>
+                  <tr><td colSpan="5" className="text-center py-10 text-gray-500">लोड हो रहा है...</td></tr>
                 ) : filteredParties.length === 0 ? (
-                  <tr><td colSpan="7" className="text-center py-10 text-gray-400">कोई पार्टी नहीं मिली।</td></tr>
+                  <tr><td colSpan="5" className="text-center py-10 text-gray-400">कोई पार्टी नहीं मिली।</td></tr>
                 ) : (
                   filteredParties.map(p => {
                     const pId = p._id || p.id;
                     const bal = Number(p.currentBalance ?? p.balance ?? 0);
                     const isPersonal = (p.partyType || p.type) === 'personal';
                     const isSupplier = (p.partyType || p.type) === 'supplier';
+                    const cleanPhone = p.mobileNumber || p.phone || '';
 
                     return (
-                      <tr key={pId} className="border-b hover:bg-gray-50/80 transition">
-                        <td className="px-5 py-3.5 font-bold text-gray-900">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <User size={16} className={isPersonal ? 'text-amber-500' : 'text-indigo-600'}/> 
-                            <span>{p.name}</span>
-                            {isPersonal && (
-                              <span className="text-[10px] bg-amber-100 text-amber-800 px-1.5 py-0.5 rounded-full font-bold border border-amber-300">पर्सनल</span>
+                      <tr key={pId} className="group border-b hover:bg-gray-50/90 transition">
+                        {/* 1. Party Name + Inline Category & Rate Badges */}
+                        <td className="px-4 py-3 font-bold text-gray-900 min-w-[200px]">
+                          <button
+                            type="button"
+                            onClick={() => handleOpenStatement(p)}
+                            className="flex items-center gap-1.5 text-left hover:text-indigo-700 transition cursor-pointer"
+                            title="पूरा लेजर स्टेटमेंट खोलें"
+                          >
+                            <User size={15} className={`shrink-0 ${isPersonal ? 'text-amber-500' : isSupplier ? 'text-purple-600' : 'text-indigo-600'}`}/>
+                            <span className="font-extrabold text-sm">{p.name}</span>
+                          </button>
+                          <div className="flex items-center gap-1 flex-wrap mt-1">
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                              isPersonal ? 'bg-amber-100 text-amber-800 border border-amber-300' :
+                              isSupplier ? 'bg-purple-100 text-purple-700' :
+                              'bg-blue-100 text-blue-700'
+                            }`}>
+                              {isPersonal ? '👤 पर्सनल' : isSupplier ? '🏢 सप्लायर' : '🛒 ग्राहक'}
+                            </span>
+                            {!isPersonal && (
+                              <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                p.priceLevel === 'wholesale' ? 'bg-blue-50 text-blue-700 border border-blue-200' : p.priceLevel === 'special' ? 'bg-purple-50 text-purple-700 border border-purple-200' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                              }`}>
+                                {p.priceLevel === 'wholesale' ? 'Rate B' : p.priceLevel === 'special' ? 'Rate C' : 'Rate A'}
+                              </span>
                             )}
                             {p.contactCategory && p.contactCategory !== 'customer' && (
-                              <span className="text-[10px] bg-indigo-100 text-indigo-800 px-2 py-0.5 rounded-md font-extrabold border border-indigo-200">
+                              <span className="text-[10px] bg-indigo-50 text-indigo-800 px-1.5 py-0.5 rounded font-bold border border-indigo-200">
                                 {p.contactCategory === 'painter' ? '🎨 पेंटर' :
                                  p.contactCategory === 'plumber' ? '🔧 प्लंबर' :
                                  p.contactCategory === 'contractor' ? '🏗️ ठेकेदार' :
@@ -3689,69 +3858,27 @@ export default function PartiesPage() {
                             )}
                           </div>
                         </td>
-                        <td className="px-4 py-3.5 capitalize">
-                          <span className={`px-2.5 py-1 rounded-full text-xs font-bold ${
-                            isPersonal ? 'bg-amber-100 text-amber-800 border border-amber-300' :
-                            isSupplier ? 'bg-purple-100 text-purple-700' : 
-                            'bg-blue-100 text-blue-700'
-                          }`}>
-                            {isPersonal ? '👤 पर्सनल' : isSupplier ? '🏢 सप्लायर' : '🛒 ग्राहक'}
-                          </span>
-                        </td>
-                        <td className="px-4 py-3.5">
-                          {isPersonal ? (
-                            <span className="text-xs text-gray-400 italic">पर्सनल खाता</span>
-                          ) : (
-                            <span className={`px-2 py-0.5 rounded text-xs font-bold ${
-                              p.priceLevel === 'wholesale' ? 'bg-blue-100 text-blue-800' : p.priceLevel === 'special' ? 'bg-purple-100 text-purple-800' : 'bg-green-100 text-green-800'
-                            }`}>
-                              {p.priceLevel === 'wholesale' ? 'Rate B (Wholesale)' : p.priceLevel === 'special' ? 'Rate C (Dealer)' : 'Rate A (Retail)'}
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-4 py-3.5 text-gray-600">
-                          <div className="flex items-center gap-1.5 font-medium">
-                            <Phone size={13} className="text-gray-400" />
-                            <span>{p.mobileNumber || p.phone || '-'}</span>
-                            {(p.mobileNumber || p.phone) && (
-                              <div className="flex items-center gap-1 ml-1.5">
-                                <a 
-                                  href={`tel:${p.mobileNumber || p.phone}`} 
-                                  className="px-1.5 py-0.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 rounded text-[11px] font-bold border border-emerald-200 transition" 
-                                  title="कॉल करें"
-                                >
-                                  📞 कॉल
-                                </a>
-                                <a 
-                                  href={`https://wa.me/91${String(p.mobileNumber || p.phone).replace(/\D/g, '').slice(-10)}`} 
-                                  target="_blank" 
-                                  rel="noopener noreferrer" 
-                                  className="px-1.5 py-0.5 bg-green-50 hover:bg-green-100 text-green-700 rounded text-[11px] font-bold border border-green-200 transition" 
-                                  title="व्हाट्सएप खोलें"
-                                >
-                                  💬 WA
-                                </a>
-                              </div>
-                            )}
+
+                        {/* 2. Clean Mobile & Address (No duplicate WhatsApp or broken tel: call link) */}
+                        <td className="px-3 py-3 text-gray-700 min-w-[155px]">
+                          <div className="flex items-center gap-1.5 font-semibold text-xs">
+                            <Phone size={12} className="text-gray-400 shrink-0" />
+                            <span className="font-mono">{cleanPhone || '-'}</span>
                           </div>
-                          {p.address && <div className="text-[11px] text-gray-400 mt-0.5">📍 {p.address}</div>}
+                          {p.address && <div className="text-[11px] text-gray-500 mt-0.5 truncate max-w-[180px]" title={p.address}>📍 {p.address}</div>}
                         </td>
-                        <td className="px-4 py-3.5">
+
+                        {/* 3. Balance & Promise / Due Age */}
+                        <td className="px-3 py-3 min-w-[140px]">
                           <div className={`font-black text-sm ${bal > 0 ? 'text-emerald-600' : bal < 0 ? (isSupplier ? 'text-rose-600' : 'text-teal-600') : 'text-gray-500'}`}>
                             {bal > 0 ? `+ ₹${bal.toLocaleString('en-IN')}` : bal < 0 ? `- ₹${Math.abs(bal).toLocaleString('en-IN')}` : '₹ 0'}
                           </div>
                           <span className={`text-[10px] font-bold block ${bal > 0 ? 'text-emerald-700' : bal < 0 ? (isSupplier ? 'text-rose-700' : 'text-teal-700') : 'text-gray-400'}`}>
-                            {bal > 0 ? (isSupplier ? '🟢 एडवांस दिया' : '🟢 लेने हैं') : bal < 0 ? (isSupplier ? '🔴 देने हैं' : '🔵 एडवांस जमा (ग्राहक)') : '⚪ हिसाब चुकता'}
+                            {bal > 0 ? (isSupplier ? '🟢 एडवांस दिया' : '🟢 लेने हैं') : bal < 0 ? (isSupplier ? '🔴 देने हैं' : '🔵 एडवांस जमा') : '⚪ हिसाब चुकता'}
                           </span>
-                          {/* 📞 AI Calling & Promise Badge */}
                           {bal > 0 && !isSupplier && p.nextFollowUpDate && new Date(p.nextFollowUpDate) > new Date() && (
                             <span className="inline-flex items-center gap-1 text-[10px] bg-amber-100 text-amber-900 font-extrabold px-1.5 py-0.5 rounded-md mt-0.5 border border-amber-300">
                               ⏰ वादा: {new Date(p.nextFollowUpDate).toLocaleDateString('hi-IN', { day: 'numeric', month: 'short' })}
-                            </span>
-                          )}
-                          {bal > 0 && !isSupplier && (!p.nextFollowUpDate || new Date(p.nextFollowUpDate) <= new Date()) && (
-                            <span className="inline-flex items-center gap-1 text-[10px] bg-emerald-100 text-emerald-800 font-bold px-1.5 py-0.5 rounded-md mt-0.5 border border-emerald-300">
-                              📞 AI कॉल एक्टिव
                             </span>
                           )}
                           {bal !== 0 && (p.updatedAt || p.openingBalanceDate || p.createdAt) && (() => {
@@ -3764,25 +3891,27 @@ export default function PartiesPage() {
                             );
                           })()}
                         </td>
-                        <td className="px-4 py-3.5 text-center">
-                          <div className="flex items-center justify-center gap-1.5">
+
+                        {/* 4. Compact Ledger & Installment Actions */}
+                        <td className="px-3 py-3 text-center">
+                          <div className="flex flex-wrap items-center justify-center gap-1 max-w-[205px] mx-auto">
                             <button
                               onClick={() => handleOpenStatement(p)}
-                              className="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg text-xs font-bold cursor-pointer transition flex items-center gap-1 shadow-xs"
+                              className="px-2 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg text-[11px] font-bold cursor-pointer transition flex items-center gap-1"
                               title="पार्टी का संपूर्ण लेजर स्टेटमेंट देखें"
                             >
-                              <FileText size={12} /> लेजर
+                              <FileText size={11} /> लेजर
                             </button>
                             <button
                               onClick={() => handleOpenPayment(p, 'paid')}
-                              className="px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-xs font-bold cursor-pointer transition"
+                              className="px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-[11px] font-bold cursor-pointer transition"
                               title="मैंने दिए (किस्त भुगतान)"
                             >
                               🔴 दिए
                             </button>
                             <button
                               onClick={() => handleOpenPayment(p, 'received')}
-                              className="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg text-xs font-bold cursor-pointer transition"
+                              className="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg text-[11px] font-bold cursor-pointer transition"
                               title="मुझे मिले (किस्त वसूली)"
                             >
                               🟢 मिले
@@ -3790,7 +3919,7 @@ export default function PartiesPage() {
                             {bal !== 0 && (
                               <button
                                 onClick={() => handleClearBalance(p)}
-                                className="px-2 py-1 bg-gray-50 hover:bg-emerald-50 text-gray-600 hover:text-emerald-700 border border-gray-200 hover:border-emerald-300 rounded-lg text-xs font-bold cursor-pointer transition"
+                                className="px-2 py-1 bg-gray-50 hover:bg-emerald-50 text-gray-600 hover:text-emerald-700 border border-gray-200 hover:border-emerald-300 rounded-lg text-[11px] font-bold cursor-pointer transition"
                                 title="हिसाब-किताब चुकता (₹0) करें"
                               >
                                 ⚪ चुकता
@@ -3798,32 +3927,51 @@ export default function PartiesPage() {
                             )}
                           </div>
                         </td>
-                        <td className="px-4 py-3.5 text-right">
+
+                        {/* 5. Sticky Right Action Column: Single WhatsApp Share + AI Call + Edit + Delete */}
+                        <td className="px-3 py-3 text-right sticky right-0 z-10 bg-white group-hover:bg-gray-50 shadow-[-6px_0_12px_-6px_rgba(0,0,0,0.08)]">
                           <div className="flex items-center justify-end gap-1.5">
                             <button
                               onClick={(e) => {
                                 e.stopPropagation();
                                 handleDirectShareParty(p);
                               }}
-                              className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-600 text-emerald-800 hover:text-white border border-emerald-300 rounded-lg text-xs font-bold cursor-pointer transition flex items-center gap-1 shadow-2xs active:scale-95 group"
-                              title={waStatus.isConnected ? `⚡ सीधे बैकग्राउंड WhatsApp (${waStatus.userPhone}) से भेजें` : "इस पार्टी का हिसाब सीधे WhatsApp पर भेजें (बिना स्टेटमेंट में जाए)"}
+                              className="px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-600 text-emerald-800 hover:text-white border border-emerald-300 rounded-lg text-xs font-bold cursor-pointer transition flex items-center gap-1 shadow-2xs active:scale-95 group/wa"
+                              title={waStatus.isConnected ? `⚡ सीधे बैकग्राउंड WhatsApp (${waStatus.userPhone}) से भेजें` : "इस पार्टी का हिसाब WhatsApp पर शेयर करें"}
                             >
-                              <Share2 size={13} className="text-emerald-600 group-hover:text-white transition" />
+                              <Share2 size={13} className="text-emerald-600 group-hover/wa:text-white transition" />
                               <span>शेयर</span>
                             </button>
+
+                            <button
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleOpenAiCallModal(p);
+                              }}
+                              className={`px-2 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition flex items-center gap-1 border shadow-2xs active:scale-95 ${
+                                p.callStatus === 'called' || p.callStatus === 'promised'
+                                  ? 'bg-purple-100 text-purple-900 border-purple-300 hover:bg-purple-200'
+                                  : 'bg-indigo-50 text-indigo-700 border-indigo-200 hover:bg-indigo-600 hover:text-white'
+                              }`}
+                              title="🤖 AI कॉल स्क्रिप्ट सुनें व फॉलो-अप रिमाइंडर लॉग करें"
+                            >
+                              <Bot size={13} />
+                              <span>AI कॉल</span>
+                            </button>
+
                             <button
                               onClick={() => handleOpenEdit(p)}
                               className="p-1.5 bg-blue-50 text-blue-700 hover:bg-blue-100 border border-blue-200 rounded-lg text-xs font-bold cursor-pointer transition"
                               title="पार्टी विवरण संपादित करें"
                             >
-                              <Edit size={14} />
+                              <Edit size={13} />
                             </button>
                             <button
                               onClick={() => handleDeleteParty(p)}
                               className="p-1.5 bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200 rounded-lg text-xs font-bold cursor-pointer transition"
                               title="पार्टी हटाएं"
                             >
-                              <Trash2 size={14} />
+                              <Trash2 size={13} />
                             </button>
                           </div>
                         </td>
@@ -5448,6 +5596,114 @@ export default function PartiesPage() {
                     </button>
                   </>
                 )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 🤖 PARTY AI CALL & FOLLOW-UP REMINDER MODAL */}
+        {showAiCallModal && aiCallParty && (
+          <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in">
+            <div className="bg-white rounded-3xl shadow-2xl w-full max-w-md overflow-hidden border border-indigo-200">
+              <div className="p-4 bg-gradient-to-r from-indigo-600 to-purple-600 text-white flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Bot size={20} />
+                  <div>
+                    <h3 className="font-black text-sm">🤖 AI फॉलो-अप कॉल व रिमाइंडर</h3>
+                    <p className="text-[11px] text-indigo-100">
+                      {aiCallParty.name} • {aiCallParty.mobileNumber || aiCallParty.phone || 'मोबाइल नहीं'}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    try { window.speechSynthesis?.cancel(); } catch (e) {}
+                    setShowAiCallModal(false);
+                  }}
+                  className="text-white/80 hover:text-white cursor-pointer"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+
+              <div className="p-5 space-y-3.5 text-xs">
+                <div className="p-3 bg-indigo-50 border border-indigo-100 rounded-2xl space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="font-extrabold text-indigo-900">🎙️ AI वॉइस स्क्रिप्ट:</span>
+                    <button
+                      type="button"
+                      onClick={() => handleSpeakAiScript(aiCallScript)}
+                      className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold text-[11px] flex items-center gap-1 cursor-pointer"
+                    >
+                      <Volume2 size={12} /> 🔊 सुनें
+                    </button>
+                  </div>
+                  <textarea
+                    rows={3}
+                    value={aiCallScript}
+                    onChange={(e) => setAiCallScript(e.target.value)}
+                    className="w-full p-2.5 bg-white border border-indigo-200 rounded-xl text-xs text-slate-800 font-medium outline-none focus:border-indigo-500"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-600 block mb-1">कॉल स्थिति:</label>
+                    <select
+                      value={aiCallStatusInput}
+                      onChange={(e) => setAiCallStatusInput(e.target.value)}
+                      className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold outline-none focus:border-indigo-500"
+                    >
+                      <option value="called">📞 बात हुई (Called)</option>
+                      <option value="promised">🤝 वादा तारीख मिली</option>
+                      <option value="did_not_pick">📵 फोन नहीं उठाया</option>
+                      <option value="busy">⏳ व्यस्त / बाद में कॉल</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-600 block mb-1">⏰ अगली वादा तारीख:</label>
+                    <input
+                      type="date"
+                      value={aiCallPromiseDate}
+                      onChange={(e) => setAiCallPromiseDate(e.target.value)}
+                      className="w-full p-2 bg-slate-50 border border-slate-300 rounded-xl text-xs font-bold outline-none focus:border-indigo-500"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-bold text-slate-600 block mb-1">📝 फॉलो-अप नोट्स:</label>
+                  <input
+                    type="text"
+                    value={aiCallNotes}
+                    onChange={(e) => setAiCallNotes(e.target.value)}
+                    placeholder="ग्राहक का जवाब या टिप्पणी लिखें..."
+                    className="w-full p-2.5 bg-slate-50 border border-slate-300 rounded-xl text-xs outline-none focus:border-indigo-500"
+                  />
+                </div>
+
+                <div className="flex items-center gap-2 pt-2">
+                  <button
+                    type="button"
+                    disabled={savingAiCall}
+                    onClick={handleTriggerPartyAiCall}
+                    className="flex-1 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs rounded-xl shadow-md flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    <Bot size={14} />
+                    <span>{savingAiCall ? 'सेव हो रहा है...' : '🤖 AI कॉल लॉग सेव करें'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAiCallModal(false);
+                      handleDirectShareParty(aiCallParty);
+                    }}
+                    className="py-2.5 px-3 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 font-bold text-xs rounded-xl flex items-center gap-1 cursor-pointer"
+                  >
+                    <Share2 size={13} /> शेयर
+                  </button>
+                </div>
               </div>
             </div>
           </div>
