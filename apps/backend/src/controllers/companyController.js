@@ -2,7 +2,8 @@ import mongoose from 'mongoose';
 import Company from "../model/company.js";
 import Lead from "../model/lead.js";
 import { supabase } from "../config/supabase.js";
-import { syncCompanyToSupabase } from "../services/supabaseSyncService.js";
+import { syncCompanyToSupabase, awaitDualWrite } from "../services/supabaseSyncService.js";
+import { getCompaniesFromSupabase, getCompanyByIdFromSupabase } from "../services/supabaseReadService.js";
 import { normalizeOfficeContacts } from "../utils/companyContacts.js";
 
 export const addCompany = async (req, res) => {
@@ -18,21 +19,8 @@ export const addCompany = async (req, res) => {
     const company = new Company(companyData);
     await company.save();
 
-    // Sync to Supabase
-    syncCompanyToSupabase(company).catch(() => {});
-    try {
-      await supabase.from("companies").insert([{
-        name: company.name,
-        email: company.email || null,
-        phone_number: company.phone || null,
-        gst_number: company.gstNumber || null,
-        address: company.address || null,
-        upi_id: company.upiId || null,
-        is_active: true
-      }]);
-    } catch (sbErr) {
-      console.error("[Supabase Sync] addCompany error:", sbErr.message);
-    }
+    // Awaited Dual-Write to Supabase (deterministic UUID + full industry/business metadata)
+    await awaitDualWrite(syncCompanyToSupabase(company), "addCompany");
 
     res.status(201).json({ success: true, company });
   } catch (error) {
@@ -60,9 +48,19 @@ export const listCompanies = async (req, res) => {
       queryConditions.length > 0 ? { $or: queryConditions } : {}
     ).lean();
 
+    // Supabase fallback if Mongo returned empty for this user
+    if ((!companies || companies.length === 0) && userEmail) {
+      const sbCompanies = await getCompaniesFromSupabase({ email: userEmail });
+      if (Array.isArray(sbCompanies) && sbCompanies.length > 0) {
+        companies = sbCompanies;
+      }
+    }
+
     // Fail-safe: Always ensure primary Ganesh Hardware (6a8314470d93e58ad0920950) is included if none found
     if (!companies || companies.length === 0) {
-      const defaultCo = await Company.findById("6a8314470d93e58ad0920950").lean().catch(() => null);
+      const defaultCo =
+        (await Company.findById("6a8314470d93e58ad0920950").lean().catch(() => null)) ||
+        (await getCompanyByIdFromSupabase("6a8314470d93e58ad0920950"));
       if (defaultCo) companies = [defaultCo];
     }
 
@@ -70,7 +68,9 @@ export const listCompanies = async (req, res) => {
     res.json({ success: true, companies: companies || [] });
   } catch (error) {
     console.error("🔴 listCompanies Error:", error.message);
-    const fallbackCo = await Company.findById("6a8314470d93e58ad0920950").lean().catch(() => null);
+    const fallbackCo =
+      (await getCompanyByIdFromSupabase("6a8314470d93e58ad0920950")) ||
+      (await Company.findById("6a8314470d93e58ad0920950").lean().catch(() => null));
     res.json({ success: true, companies: fallbackCo ? [fallbackCo] : [] });
   }
 };
@@ -95,6 +95,10 @@ export const getCompany = async (req, res) => {
         _id: req.params.id,
         ...(queryConditions.length > 0 ? { $or: queryConditions } : {})
       }).lean();
+    }
+
+    if (!company) {
+      company = await getCompanyByIdFromSupabase(req.params.id);
     }
 
     if (!company) {
@@ -128,24 +132,7 @@ export const updateCompany = async (req, res) => {
     );
     if (!company) return res.status(404).json({ success: false, message: 'Company not found' });
 
-    syncCompanyToSupabase(company).catch(() => {});
-    try {
-      await supabase.from("companies").update({
-        name: company.name,
-        email: company.email || null,
-        phone_number: company.phone || null,
-        gst_number: company.gstNumber || null,
-        address: company.address || null,
-        upi_id: company.upiId || null,
-        google_review_url: company.googleReviewUrl || null,
-        instagram_url: company.instagramUrl || null,
-        facebook_url: company.facebookUrl || null,
-        youtube_url: company.youtubeUrl || null,
-        updated_at: new Date().toISOString()
-      }).ilike("name", `%${company.name}%`);
-    } catch (sbErr) {
-      console.error("[Supabase Sync] updateCompany error:", sbErr.message);
-    }
+    await awaitDualWrite(syncCompanyToSupabase(company), "updateCompany");
 
     res.json({ success: true, company, message: 'Company updated successfully' });
   } catch (error) {

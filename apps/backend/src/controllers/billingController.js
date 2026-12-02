@@ -26,7 +26,7 @@ import { logActivity } from "../utils/logger.js";
 import { getPrimaryDocumentPhone, getEffectiveCompanyContacts } from "../utils/companyContacts.js";
 import { sendAutoWhatsappMessage } from "../services/whatsappService.js";
 import { processStampAwardOnBill } from "./stampController.js";
-import { syncBillToSupabase, syncBillDeleteToSupabase, syncPartyToSupabase, mongoIdToUuid } from "../services/supabaseSyncService.js";
+import { syncBillToSupabase, syncBillDeleteToSupabase, syncPartyToSupabase, awaitDualWrite, mongoIdToUuid } from "../services/supabaseSyncService.js";
 import { supabase } from "../config/supabase.js";
 import { getBillsFromSupabase, getBillByIdFromSupabase } from "../services/supabaseReadService.js";
 import { scanBillToEntry } from "../bill-scanner/index.js";
@@ -261,8 +261,8 @@ _(नोट: कृपया अपने मोबाइल पर उपरो
     });
     await bill.save();
 
-    // --- ASYNC DUAL-WRITE SYNC TO SUPABASE ---
-    syncBillToSupabase(bill).catch(e => console.warn("[Supabase Dual-Write] bill sync note:", e.message));
+    // --- AWAITED DUAL-WRITE SYNC TO SUPABASE ---
+    await awaitDualWrite(syncBillToSupabase(bill), "createBill");
 
     // --- AUTO-UPDATE PARTY UDHAR (CREDIT) BALANCE & PENDING GATEKEEPER ---
     try {
@@ -751,7 +751,7 @@ export const updateBill = async (req, res) => {
     
     // Sync to Supabase
     const billToSync = { ...req.body, _id: id, id, companyId: req.companyId };
-    syncBillToSupabase(billToSync).catch(e => console.warn("[Supabase Dual-Write] updateBill sync note:", e.message));
+    await awaitDualWrite(syncBillToSupabase(billToSync), "updateBill");
 
     res.json({ success: true, bill, message: "Bill updated successfully!" });
   } catch (error) {
@@ -882,7 +882,7 @@ export const deleteBill = async (req, res) => {
     }
     
     // Sync delete to Supabase
-    syncBillDeleteToSupabase(oldBill.billNumber, id).catch(e => console.warn("[Supabase Dual-Write] deleteBill sync note:", e.message));
+    await awaitDualWrite(syncBillDeleteToSupabase(oldBill.billNumber, id), "deleteBill");
 
     res.json({ success: true, message: "Bill deleted successfully!" });
   } catch (error) {

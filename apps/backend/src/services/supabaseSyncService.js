@@ -9,6 +9,23 @@ import { supabase } from "../config/supabase.js";
  * Ensures Mongoose (MongoDB) and Supabase databases stay 100% matched in real-time.
  */
 
+export const awaitDualWrite = async (taskOrPromise, label = "sync", timeoutMs = 4000) => {
+  try {
+    const promise = typeof taskOrPromise === "function" ? taskOrPromise() : taskOrPromise;
+    if (!promise || typeof promise.then !== "function") return null;
+    return await Promise.race([
+      promise.catch((err) => {
+        console.warn(`[Supabase Dual-Write] ${label} warning:`, err?.message || err);
+        return null;
+      }),
+      new Promise((resolve) => setTimeout(() => resolve(null), timeoutMs))
+    ]);
+  } catch (err) {
+    console.warn(`[Supabase Dual-Write] ${label} note:`, err?.message || err);
+    return null;
+  }
+};
+
 export function mongoIdToUuid(mongoId) {
   if (!mongoId) return null;
   const str = String(mongoId);
@@ -521,6 +538,14 @@ export const syncProductToSupabase = async (product) => {
       dealer_price: Number(product.dealerPrice) || 0,
       current_stock: Number(product.currentStock) || Number(product.stock) || 0,
       minimum_stock: Number(product.minimumStock) || 0,
+      gst_rate: Number(product.gstRate ?? product.taxRate ?? 0),
+      secondary_unit: product.secondaryUnit || null,
+      conversion_rate: Number(product.conversionRate) || 1,
+      description: product.description || product.notes || null,
+      dimensions: product.dimensions || null,
+      material_type: product.materialType || null,
+      supplier: product.supplier || null,
+      warranty_period: product.warrantyPeriod || null,
       is_active: product.isActive !== false,
       created_at: product.createdAt ? new Date(product.createdAt).toISOString() : new Date().toISOString(),
       updated_at: new Date().toISOString()
@@ -547,12 +572,89 @@ export const syncProductDeleteToSupabase = async (productId) => {
 };
 
 /**
+ * Sync Quotation to Supabase (quotations table)
+ */
+export const syncQuotationToSupabase = async (quotation) => {
+  if (!supabase || !quotation) return;
+  try {
+    const qUuid = mongoIdToUuid(quotation._id || quotation.id || quotation.quotationNumber);
+    const meta = {
+      mongoId: quotation._id ? String(quotation._id) : undefined,
+      customerName: quotation.customerName || "ग्राहक",
+      customerPhone: quotation.customerPhone || "",
+      customerAddress: quotation.customerAddress || "",
+      quotationImages: Array.isArray(quotation.quotationImages) ? quotation.quotationImages : [],
+      followUpStatus: quotation.followUpStatus || undefined,
+      followUpDate: quotation.followUpDate || undefined,
+      convertedBillId: quotation.convertedBillId ? String(quotation.convertedBillId) : undefined,
+      isDeleted: Boolean(quotation.isDeleted)
+    };
+    const cleanNotes = String(quotation.notes || "")
+      .replace(/\[VB_QMETA:[^\]]+\]\s*/g, "")
+      .trim();
+    const encodedNotes = `[VB_QMETA:${JSON.stringify(meta)}] ${cleanNotes}`.trim();
+
+    const payload = {
+      id: qUuid,
+      company_id: mongoIdToUuid(quotation.companyId),
+      party_id: quotation.partyId ? mongoIdToUuid(quotation.partyId) : null,
+      quotation_number: quotation.quotationNumber || ("QUO-" + qUuid.slice(0, 8)),
+      date: quotation.date ? new Date(quotation.date).toISOString() : (quotation.createdAt ? new Date(quotation.createdAt).toISOString() : new Date().toISOString()),
+      items: Array.isArray(quotation.items) ? quotation.items : [],
+      sub_total: Number(quotation.subTotal ?? quotation.totalAmount ?? 0),
+      tax_amount: Number(quotation.taxAmount || 0),
+      total_amount: Number(quotation.totalAmount || quotation.subTotal || 0),
+      status: quotation.isDeleted ? "deleted" : (quotation.status || "draft"),
+      validity_date: quotation.validUntil ? new Date(quotation.validUntil).toISOString() : (quotation.validityDate ? new Date(quotation.validityDate).toISOString() : null),
+      notes: encodedNotes,
+      created_at: quotation.createdAt ? new Date(quotation.createdAt).toISOString() : new Date().toISOString(),
+      updated_at: new Date().toISOString()
+    };
+    const { error } = await supabase.from("quotations").upsert(payload, { onConflict: "id" });
+    if (error) console.warn("[Supabase Sync] Quotation sync error:", error.message);
+  } catch (err) {
+    console.warn("[Supabase Sync] Quotation sync note:", err.message);
+  }
+};
+
+/**
+ * Sync Quotation Deletion to Supabase
+ */
+export const syncQuotationDeleteToSupabase = async (quotationId) => {
+  if (!supabase || !quotationId) return;
+  try {
+    const qUuid = mongoIdToUuid(quotationId);
+    const { data: cur } = await supabase.from("quotations").select("notes").eq("id", qUuid).maybeSingle();
+    let updatedNotes = "[VB_QMETA:{\"isDeleted\":true}]";
+    if (cur?.notes) {
+      const mMatch = String(cur.notes).match(/^\[VB_QMETA:([^\]]+)\]\s*(.*)$/s);
+      if (mMatch) {
+        try {
+          const parsed = JSON.parse(mMatch[1]);
+          parsed.isDeleted = true;
+          updatedNotes = `[VB_QMETA:${JSON.stringify(parsed)}] ${mMatch[2] || ""}`.trim();
+        } catch (e) {}
+      }
+    }
+    await supabase
+      .from("quotations")
+      .update({ status: "deleted", notes: updatedNotes, updated_at: new Date().toISOString() })
+      .eq("id", qUuid);
+  } catch (err) {
+    console.warn("[Supabase Sync] Quotation delete note:", err.message);
+  }
+};
+
+/**
  * Sync Company to Supabase
  */
 export const syncCompanyToSupabase = async (company) => {
   if (!supabase || !company || !company.name) return;
   try {
     const cUuid = mongoIdToUuid(company._id || company.id);
+    const bTypeText = Array.isArray(company.businessType)
+      ? company.businessType.join(", ")
+      : (company.businessType || "");
     const payload = {
       id: cUuid,
       name: company.name,
@@ -562,10 +664,23 @@ export const syncCompanyToSupabase = async (company) => {
       pan_number: company.panNumber || company.pan || null,
       address: company.address || null,
       upi_id: company.upiId || null,
-      google_review_url: company.googleReviewUrl || null,
-      instagram_url: company.instagramUrl || null,
-      facebook_url: company.facebookUrl || null,
-      youtube_url: company.youtubeUrl || null,
+      business_type: bTypeText || null,
+      industry_type: company.industryType || null,
+      gst_type: company.gstType || null,
+      ownership_type: company.ownershipType || null,
+      enable_gst: company.enableGst !== undefined ? Boolean(company.enableGst) : true,
+      website: company.website || null,
+      business_description: company.businessDescription || null,
+      bank_name: company.bankName || null,
+      account_name: company.accountName || null,
+      account_number: company.accountNumber || null,
+      ifsc_code: company.ifscCode || null,
+      ca_name: company.caName || null,
+      ca_phone: company.caPhone || null,
+      invoice_theme_color: company.invoiceThemeColor || null,
+      invoice_template_type: company.invoiceTemplateType || null,
+      theme: company.theme || null,
+      whatsapp_settings: company.settings?.whatsapp || null,
       is_active: company.isActive !== false,
       created_at: company.createdAt ? new Date(company.createdAt).toISOString() : new Date().toISOString(),
       updated_at: new Date().toISOString()
@@ -670,9 +785,12 @@ export default {
   syncPurchaseDeleteToSupabase,
   syncProductToSupabase,
   syncProductDeleteToSupabase,
+  syncQuotationToSupabase,
+  syncQuotationDeleteToSupabase,
   syncCompanyToSupabase,
   syncUserToSupabase,
   syncBankAccountToSupabase,
   syncBankAccountDeleteToSupabase,
+  awaitDualWrite,
   mongoIdToUuid
 };

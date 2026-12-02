@@ -87,9 +87,12 @@ export default function AddCompanyPage({ onAdded }) {
       
       if (newCompany?._id) {
         localStorage.setItem("companyId", newCompany._id);
+        localStorage.setItem("selectedCompany", newCompany._id);
         localStorage.setItem("companyName", newCompany.name);
+        try { selectCompany && selectCompany(newCompany); } catch (e) {}
+        try { refetchCompanies && refetchCompanies(); } catch (e) {}
       }
-      window.location.href = "/dashboard";
+      navigate("/dashboard");
     } catch (err) {
       console.error(err);
       alert(err.response?.data?.message || err.response?.data?.error || "कंपनी बनाने में त्रुटि हुई!");

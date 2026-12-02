@@ -689,6 +689,141 @@ export const getProductByIdFromSupabase = async (id, companyId) => {
   }
 };
 
+export const mapSupabaseCompanyToCompany = (row) => {
+  const bTypes = Array.isArray(row.business_type)
+    ? row.business_type
+    : typeof row.business_type === "string" && row.business_type.trim()
+      ? row.business_type.split(",").map((s) => s.trim()).filter(Boolean)
+      : ["retail"];
+  return {
+    _id: row.id,
+    id: row.id,
+    name: row.name,
+    email: row.email || "",
+    phone: row.phone_number || "",
+    address: row.address || "",
+    gstNumber: row.gst_number || "",
+    panNumber: row.pan_number || "",
+    upiId: row.upi_id || "",
+    businessType: bTypes,
+    industryType: row.industry_type || "",
+    gstType: row.gst_type || "regular",
+    ownershipType: row.ownership_type || "Proprietorship",
+    enableGst: row.enable_gst !== false,
+    website: row.website || "",
+    businessDescription: row.business_description || "",
+    bankName: row.bank_name || "",
+    accountName: row.account_name || "",
+    accountNumber: row.account_number || "",
+    ifscCode: row.ifsc_code || "",
+    caName: row.ca_name || "",
+    caPhone: row.ca_phone || "",
+    invoiceThemeColor: row.invoice_theme_color || "#007bff",
+    invoiceTemplateType: row.invoice_template_type || "classic",
+    theme: row.theme || "light",
+    logo: row.logo_base64 || row.logo_url || "",
+    isActive: row.is_active !== false,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+};
+
+export const getCompaniesFromSupabase = async ({ email } = {}) => {
+  if (!isSupabaseConfigured) return null;
+  try {
+    let q = supabase.from("companies").select("*").eq("is_active", true).order("created_at", { ascending: false });
+    if (email) {
+      q = q.ilike("email", email);
+    }
+    const { data, error } = await executeSupabaseQuery(() => q);
+    if (error || !data) return null;
+    return data.map(mapSupabaseCompanyToCompany);
+  } catch (err) {
+    return null;
+  }
+};
+
+export const getCompanyByIdFromSupabase = async (id) => {
+  if (!isSupabaseConfigured || !id) return null;
+  try {
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(id));
+    const targetUuid = isUuid ? id : mongoIdToUuid(id);
+    const { data, error } = await supabase.from("companies").select("*").eq("id", targetUuid).maybeSingle();
+    if (error || !data) return null;
+    return mapSupabaseCompanyToCompany(data);
+  } catch (err) {
+    return null;
+  }
+};
+
+export const mapSupabaseQuotationToQuotation = (row) => {
+  let meta = {};
+  let cleanNotes = String(row.notes || "");
+  const mMatch = cleanNotes.match(/^\[VB_QMETA:([^\]]+)\]\s*(.*)$/s);
+  if (mMatch) {
+    try {
+      meta = JSON.parse(mMatch[1]) || {};
+      cleanNotes = mMatch[2] || "";
+    } catch (e) {}
+  }
+  return {
+    _id: meta.mongoId || row.id,
+    id: row.id,
+    companyId: row.company_id,
+    partyId: row.party_id,
+    quotationNumber: row.quotation_number,
+    customerName: meta.customerName || "ग्राहक",
+    customerPhone: meta.customerPhone || "",
+    customerAddress: meta.customerAddress || "",
+    quotationImages: Array.isArray(meta.quotationImages) ? meta.quotationImages : [],
+    followUpStatus: meta.followUpStatus || undefined,
+    followUpDate: meta.followUpDate || undefined,
+    convertedBillId: meta.convertedBillId || undefined,
+    date: row.date,
+    items: Array.isArray(row.items) ? row.items : [],
+    subTotal: Number(row.sub_total || 0),
+    taxAmount: Number(row.tax_amount || 0),
+    totalAmount: Number(row.total_amount || 0),
+    status: row.status || "draft",
+    validUntil: row.validity_date || null,
+    notes: cleanNotes,
+    isDeleted: Boolean(meta.isDeleted || row.status === "deleted"),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+};
+
+export const getQuotationsFromSupabase = async ({ companyId }) => {
+  if (!isSupabaseConfigured || !companyId) return null;
+  try {
+    const cUuid = mongoIdToUuid(companyId);
+    const { data, error } = await executeSupabaseQuery(() =>
+      supabase.from("quotations").select("*").eq("company_id", cUuid).order("created_at", { ascending: false })
+    );
+    if (error || !data) return null;
+    return data.map(mapSupabaseQuotationToQuotation).filter((q) => !q.isDeleted);
+  } catch (err) {
+    return null;
+  }
+};
+
+export const getQuotationByIdFromSupabase = async (id, companyId) => {
+  if (!isSupabaseConfigured || !id) return null;
+  try {
+    const qUuid = mongoIdToUuid(id);
+    let q = supabase.from("quotations").select("*").eq("id", qUuid);
+    if (companyId) {
+      q = q.eq("company_id", mongoIdToUuid(companyId));
+    }
+    const { data, error } = await q.maybeSingle();
+    if (error || !data) return null;
+    const mapped = mapSupabaseQuotationToQuotation(data);
+    return mapped.isDeleted ? null : mapped;
+  } catch (err) {
+    return null;
+  }
+};
+
 export default {
   getBillsFromSupabase,
   getBillByIdFromSupabase,
@@ -703,5 +838,9 @@ export default {
   getPurchasesFromSupabase,
   getPurchaseByIdFromSupabase,
   getProductsFromSupabase,
-  getProductByIdFromSupabase
+  getProductByIdFromSupabase,
+  getCompaniesFromSupabase,
+  getCompanyByIdFromSupabase,
+  getQuotationsFromSupabase,
+  getQuotationByIdFromSupabase
 };

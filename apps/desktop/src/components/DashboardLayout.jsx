@@ -35,7 +35,10 @@ import {
   Bot,
   Sparkles,
   PiggyBank,
-  Scale
+  Scale,
+  Mic,
+  RotateCcw,
+  Layers
 } from "lucide-react";
 import Footer from "./Footer";
 import MobileSavingsModal from "./mobile/MobileSavingsModal";
@@ -45,7 +48,7 @@ import { useLanguage } from "../contexts/LanguageContext";
 import { SecurityTracker, restoreAuthSessionSync, restoreAuthSessionAsync, clearAuthSession } from "@repo/shared";
 import CloudSyncToggel from "./CloudSyncToggel";
 import LanguageSwitchButton from "./LanguageSwitchButton";
-import { getBusinessMode, getCompanyModuleList, BUSINESS_MODULE_OPTIONS } from "../utils/businessMode";
+import { getBusinessSidebarMenu } from "../utils/businessMode";
 
 // Resilient Page-Level Error Boundary to protect sidebar & topbar navigation
 class ContentErrorBoundary extends React.Component {
@@ -177,222 +180,40 @@ export default function DashboardLayout() {
     window.location.hash = "#/login";
   };
 
-  // Get the selected industry type and make it lowercase for easy checking
-  // Dynamic Industry-Tailored Menu Generator (Strict Industry Business Logic)
-  const getMenuForBusiness = (company) => {
-    const linkedModules = getCompanyModuleList(company);
-    const business = getBusinessMode(company);
-
-    if (linkedModules.length > 0) {
-      const explicitSet = new Set(linkedModules.map((m) => String(m).toLowerCase()));
-
-      if (explicitSet.has('hardware')) return [
-        { icon: Home, label: "📊 डैशबोर्ड (Dashboard)", href: "/dashboard", color: "text-blue-600", roles: ['admin', 'manager', 'cashier'] },
-        { icon: ShoppingCart, label: "⚡ Fast POS", href: "/fast-pos", color: "text-amber-500", roles: ['admin', 'manager', 'cashier'] },
-        { icon: FileText, label: "🧾 Retail & Counter Bills", href: "/billing", color: "text-green-500", roles: ['admin', 'manager', 'cashier'] },
-        { icon: Briefcase, label: "🏢 B2B GST Invoices", href: "/billing/b2b", color: "text-blue-500", roles: ['admin', 'manager'] },
-        { icon: PenTool, label: "📐 Dimensions & Cut-Loss Batch", href: "/inventory/batch", color: "text-orange-600", roles: ['admin', 'manager'] },
-        { icon: Package, label: "📦 Hardware & Timber Stock", href: "/inventory", color: "text-purple-500", roles: ['admin', 'manager'] },
-        { icon: ArrowRightLeft, label: "🚚 गोदाम ट्रांसफर (Godown Transfer)", href: "/inventory/transfer", color: "text-amber-500", roles: ['admin', 'manager'] },
-        { icon: Users, label: "👥 Contractor & Supplier Khata", href: "/parties", color: "text-blue-400", roles: ['admin', 'manager', 'cashier'] },
-        { icon: Gift, label: "📢 WhatsApp ऑफर्स हब", href: "/marketing", color: "text-emerald-400", roles: ['admin', 'manager', 'cashier'] },
-        { icon: FileText, label: "📝 Estimates & Quotations", href: "/quotations", color: "text-orange-500", roles: ['admin', 'manager'] },
-        { icon: Package, label: "🚚 E-Way Bill & Transport", href: "/reports/eway-bill", color: "text-indigo-500", roles: ['admin'] },
-        { icon: Landmark, label: "🏦 Bank & Cash Balances", href: "/banking", color: "text-cyan-500", roles: ['admin', 'manager'] },
-        { icon: DollarSign, label: "💸 Shop Kharch & Transport", href: "/expenses", color: "text-orange-500", roles: ['admin', 'manager'] },
-        { icon: UserCheck, label: "👥 Staff Attendance & Pagar", href: "/salary/attendance", color: "text-emerald-500", roles: ['admin', 'manager'] },
-        { icon: DollarSign, label: "📊 Sales & Profit/Loss", href: "/reports/profitloss", color: "text-emerald-400", roles: ['admin'] },
-        { icon: Scale, label: "⚖️ तुलन पत्र (Balance Sheet)", href: "/reports/balancesheet", color: "text-indigo-400", roles: ['admin', 'manager'] },
-        { icon: Scale, label: "⚖️ तलपट (Trial Balance)", href: "/reports/trialbalance", color: "text-teal-400", roles: ['admin', 'manager'] },
-        { icon: BookOpen, label: "📖 Day Book Ledger", href: "/reports/daybook", color: "text-rose-400", roles: ['admin'] },
-        { icon: FileText, label: "📑 GST Tax Reports", href: "/reports/gst", color: "text-blue-500", roles: ['admin'] },
-        { icon: Bot, label: "🤖 AI मुनीम जी Advisor", href: "/ai-advisor", color: "text-purple-400", roles: ['admin', 'manager', 'cashier'] }
-      ];
-
-      if (explicitSet.has('restaurant')) return [
-        { icon: Home, label: "📊 डैशबोर्ड (Dashboard)", href: "/dashboard", color: "text-blue-600", roles: ['admin', 'manager', 'cashier'] },
-        { icon: ShoppingCart, label: "⚡ Table KOT & Fast POS", href: "/fast-pos", color: "text-amber-500", roles: ['admin', 'manager', 'cashier'] },
-        { icon: Building2, label: "🏰 बैंक्वेट हॉल व इवेंट्स", href: "/banquet", color: "text-amber-500", roles: ['admin', 'manager'] },
-        { icon: FileText, label: "🧾 Bills & Invoices", href: "/billing", color: "text-green-500", roles: ['admin', 'manager', 'cashier'] },
-        { icon: Package, label: "🥘 Recipe BOM & Stock", href: "/inventory", color: "text-purple-500", roles: ['admin', 'manager'] },
-        { icon: Users, label: "👥 Regular Diners", href: "/parties", color: "text-blue-400", roles: ['admin', 'manager', 'cashier'] },
-        { icon: DollarSign, label: "💸 Kitchen & Daily Expenses", href: "/expenses", color: "text-orange-500", roles: ['admin', 'manager'] },
-        { icon: UserCheck, label: "👨‍🍳 Chef & Staff Attendance", href: "/salary/attendance", color: "text-emerald-500", roles: ['admin', 'manager'] },
-        { icon: Gift, label: "⏰ Happy Hours & Offers", href: "/coupons", color: "text-pink-500", roles: ['admin', 'manager'] },
-        { icon: DollarSign, label: "📊 Sales & Profit/Loss", href: "/reports/profitloss", color: "text-emerald-400", roles: ['admin'] },
-        { icon: BookOpen, label: "📖 Daily Cash Register (Daybook)", href: "/reports/daybook", color: "text-rose-400", roles: ['admin'] },
-        { icon: Bot, label: "🤖 AI मुनीम जी Advisor", href: "/ai-advisor", color: "text-purple-400", roles: ['admin', 'manager', 'cashier'] }
-      ];
-    }
-
-    // 2. RESTAURANT & CAFE
-    if (business.isRestaurant) {
-      return [
-        { icon: Home, label: "📊 डैशबोर्ड (Dashboard)", href: "/dashboard", color: "text-blue-600", roles: ['admin', 'manager', 'cashier'] },
-        { icon: ShoppingCart, label: "⚡ Table KOT & Fast POS", href: "/fast-pos", color: "text-amber-500", roles: ['admin', 'manager', 'cashier'] },
-        { icon: Building2, label: "🏰 बैंक्वेट हॉल व इवेंट्स", href: "/banquet", color: "text-amber-500", roles: ['admin', 'manager'] },
-        { icon: FileText, label: "🧾 Bills & Invoices", href: "/billing", color: "text-green-500", roles: ['admin', 'manager', 'cashier'] },
-        { icon: Package, label: "🥘 Recipe BOM & Stock", href: "/inventory", color: "text-purple-500", roles: ['admin', 'manager'] },
-        { icon: Users, label: "👥 Regular Diners", href: "/parties", color: "text-blue-400", roles: ['admin', 'manager', 'cashier'] },
-        { icon: DollarSign, label: "💸 Kitchen & Daily Expenses", href: "/expenses", color: "text-orange-500", roles: ['admin', 'manager'] },
-        { icon: UserCheck, label: "👨‍🍳 Chef & Staff Attendance", href: "/salary/attendance", color: "text-emerald-500", roles: ['admin', 'manager'] },
-        { icon: Gift, label: "⏰ Happy Hours & Offers", href: "/coupons", color: "text-pink-500", roles: ['admin', 'manager'] },
-        { icon: DollarSign, label: "📊 Sales & Profit/Loss", href: "/reports/profitloss", color: "text-emerald-400", roles: ['admin'] },
-        { icon: BookOpen, label: "📖 Daily Cash Register (Daybook)", href: "/reports/daybook", color: "text-rose-400", roles: ['admin'] },
-        { icon: Bot, label: "🤖 AI मुनीम जी Advisor", href: "/ai-advisor", color: "text-purple-400", roles: ['admin', 'manager', 'cashier'] }
-      ];
-    }
-
-    // 3. GAMEZONE & VR PARK
-    if (business.isGamezone) {
-      return [
-        { icon: Home, label: "📊 डैशबोर्ड (Dashboard)", href: "/dashboard", color: "text-blue-600", roles: ['admin', 'manager', 'cashier'] },
-        { icon: Bot, label: "🕹️ RFID & PS5 Arena Hub", href: "/gamezone-operations", color: "text-cyan-400", roles: ['admin', 'manager', 'cashier'] },
-        { icon: ShoppingCart, label: "⚡ Recharge & Fast POS", href: "/fast-pos", color: "text-amber-500", roles: ['admin', 'manager', 'cashier'] },
-        { icon: FileText, label: "🧾 Player Receipts", href: "/billing", color: "text-green-500", roles: ['admin', 'manager', 'cashier'] },
-        { icon: Users, label: "🏆 VIP Players & Wallets", href: "/membership", color: "text-teal-400", roles: ['admin', 'manager', 'cashier'] },
-        { icon: Package, label: "🎁 Prize & Token Inventory", href: "/inventory", color: "text-purple-500", roles: ['admin', 'manager'] },
-        { icon: DollarSign, label: "💸 Game Maintenance Costs", href: "/expenses", color: "text-orange-500", roles: ['admin', 'manager'] },
-        { icon: BookOpen, label: "📖 Shift Cash Counter", href: "/reports/daybook", color: "text-rose-400", roles: ['admin'] },
-        { icon: DollarSign, label: "📊 Daily Revenue & Profit", href: "/reports/profitloss", color: "text-emerald-400", roles: ['admin'] }
-      ];
-    }
-
-    // 4. HARDWARE, PLYWOOD & PAINTS
-    if (business.isHardware) {
-      return [
-        { icon: Home, label: "📊 डैशबोर्ड (Dashboard)", href: "/dashboard", color: "text-blue-600", roles: ['admin', 'manager', 'cashier'] },
-        { icon: ShoppingCart, label: "⚡ Fast POS", href: "/fast-pos", color: "text-amber-500", roles: ['admin', 'manager', 'cashier'] },
-        { icon: FileText, label: "🧾 Retail & Counter Bills", href: "/billing", color: "text-green-500", roles: ['admin', 'manager', 'cashier'] },
-        { icon: Briefcase, label: "🏢 B2B GST Invoices", href: "/billing/b2b", color: "text-blue-500", roles: ['admin', 'manager'] },
-        { icon: PenTool, label: "📐 Dimensions & Cut-Loss Batch", href: "/inventory/batch", color: "text-orange-600", roles: ['admin', 'manager'] },
-        { icon: Package, label: "📦 Hardware & Timber Stock", href: "/inventory", color: "text-purple-500", roles: ['admin', 'manager'] },
-        { icon: ArrowRightLeft, label: "🚚 गोदाम ट्रांसफर (Godown Transfer)", href: "/inventory/transfer", color: "text-amber-500", roles: ['admin', 'manager'] },
-        { icon: Users, label: "👥 Contractor & Supplier Khata", href: "/parties", color: "text-blue-400", roles: ['admin', 'manager', 'cashier'] },
-        { icon: Gift, label: "📢 WhatsApp ऑफर्स हब", href: "/marketing", color: "text-emerald-400", roles: ['admin', 'manager', 'cashier'] },
-        { icon: FileText, label: "📝 Estimates & Quotations", href: "/quotations", color: "text-orange-500", roles: ['admin', 'manager'] },
-        { icon: Package, label: "🚚 E-Way Bill & Transport", href: "/reports/eway-bill", color: "text-indigo-500", roles: ['admin'] },
-        { icon: Landmark, label: "🏦 Bank & Cash Balances", href: "/banking", color: "text-cyan-500", roles: ['admin', 'manager'] },
-        { icon: DollarSign, label: "💸 Shop Kharch & Transport", href: "/expenses", color: "text-orange-500", roles: ['admin', 'manager'] },
-        { icon: UserCheck, label: "👥 Staff Attendance & Pagar", href: "/salary/attendance", color: "text-emerald-500", roles: ['admin', 'manager'] },
-        { icon: DollarSign, label: "📊 Sales & Profit/Loss", href: "/reports/profitloss", color: "text-emerald-400", roles: ['admin'] },
-        { icon: Scale, label: "⚖️ तुलन पत्र (Balance Sheet)", href: "/reports/balancesheet", color: "text-indigo-400", roles: ['admin', 'manager'] },
-        { icon: Scale, label: "⚖️ तलपट (Trial Balance)", href: "/reports/trialbalance", color: "text-teal-400", roles: ['admin', 'manager'] },
-        { icon: BookOpen, label: "📖 Day Book Ledger", href: "/reports/daybook", color: "text-rose-400", roles: ['admin'] },
-        { icon: FileText, label: "📑 GST Tax Reports", href: "/reports/gst", color: "text-blue-500", roles: ['admin'] },
-        { icon: Bot, label: "🤖 AI मुनीम जी Advisor", href: "/ai-advisor", color: "text-purple-400", roles: ['admin', 'manager', 'cashier'] }
-      ];
-    }
-
-    // 5. MOBILE & ELECTRONICS
-    if (business.isElectronics) {
-      return [
-        { icon: Home, label: "📊 डैशबोर्ड (Dashboard)", href: "/dashboard", color: "text-blue-600", roles: ['admin', 'manager', 'cashier'] },
-        { icon: Smartphone, label: "🔍 IMEI / Serial Tracking", href: "/serial-tracking", color: "text-cyan-400", roles: ['admin', 'manager'] },
-        { icon: ShieldCheck, label: "🛡️ Warranty & Service Cards", href: "/warranty", color: "text-emerald-500", roles: ['admin', 'manager'] },
-        { icon: ShoppingCart, label: "⚡ Counter POS Billing", href: "/fast-pos", color: "text-amber-500", roles: ['admin', 'manager', 'cashier'] },
-        { icon: FileText, label: "🧾 Sales Invoices", href: "/billing", color: "text-green-500", roles: ['admin', 'manager', 'cashier'] },
-        { icon: Briefcase, label: "🏢 B2B Dealer Billing", href: "/billing/b2b", color: "text-blue-500", roles: ['admin', 'manager'] },
-        { icon: Package, label: "📦 Phones & Accessories Stock", href: "/inventory", color: "text-purple-500", roles: ['admin', 'manager'] },
-        { icon: Users, label: "👥 Distributor & Client Khata", href: "/parties", color: "text-blue-400", roles: ['admin', 'manager', 'cashier'] },
-        { icon: DollarSign, label: "💸 Store Expenses", href: "/expenses", color: "text-orange-500", roles: ['admin', 'manager'] },
-        { icon: DollarSign, label: "📊 Sales & Profit/Loss", href: "/reports/profitloss", color: "text-emerald-400", roles: ['admin'] },
-        { icon: BookOpen, label: "📖 Day Book Cashflow", href: "/reports/daybook", color: "text-rose-400", roles: ['admin'] }
-      ];
-    }
-
-    // 6. SUPERMARKET & KIRANA
-    if (business.isKirana) {
-      return [
-        { icon: Home, label: "📊 डैशबोर्ड (Dashboard)", href: "/dashboard", color: "text-blue-600", roles: ['admin', 'manager', 'cashier'] },
-        { icon: ShoppingCart, label: "⚡ Barcode POS & Scanner", href: "/fast-pos", color: "text-amber-500", roles: ['admin', 'manager', 'cashier'] },
-        { icon: FileText, label: "🧾 Customer Bills", href: "/billing", color: "text-green-500", roles: ['admin', 'manager', 'cashier'] },
-        { icon: Package, label: "📦 FMCG Stock & Expiry", href: "/inventory", color: "text-purple-500", roles: ['admin', 'manager'] },
-        { icon: Users, label: "👥 Customer Udhar Khata", href: "/parties", color: "text-blue-400", roles: ['admin', 'manager', 'cashier'] },
-        { icon: Gift, label: "🏷️ Combo Offers & Coupons", href: "/coupons", color: "text-pink-500", roles: ['admin', 'manager'] },
-        { icon: DollarSign, label: "💸 Store & Daily Expenses", href: "/expenses", color: "text-orange-500", roles: ['admin', 'manager'] },
-        { icon: UserCheck, label: "👥 Staff Attendance & Pagar", href: "/salary/attendance", color: "text-emerald-500", roles: ['admin', 'manager'] },
-        { icon: BookOpen, label: "📖 Daily Cash Register", href: "/reports/daybook", color: "text-rose-400", roles: ['admin'] }
-      ];
-    }
-
-    // 7. HOTEL & BANQUET
-    if (business.isBanquet) {
-      return [
-        { icon: Home, label: "📊 डैशबोर्ड (Dashboard)", href: "/dashboard", color: "text-blue-600", roles: ['admin', 'manager', 'cashier'] },
-        { icon: Building2, label: "🏰 बैंक्वेट हॉल व इवेंट्स (Hub)", href: "/banquet", color: "text-amber-500", roles: ['admin', 'manager', 'cashier'] },
-        { icon: FileText, label: "🎉 Event Bookings & Bills", href: "/billing", color: "text-green-500", roles: ['admin', 'manager', 'cashier'] },
-        { icon: FileText, label: "📝 Pax Quotations & Proposal", href: "/quotations", color: "text-orange-500", roles: ['admin', 'manager'] },
-        { icon: Users, label: "👥 Event Hosts & Planners", href: "/parties", color: "text-blue-400", roles: ['admin', 'manager', 'cashier'] },
-        { icon: Package, label: "🍽️ Crockery & Event Assets", href: "/inventory", color: "text-purple-500", roles: ['admin', 'manager'] },
-        { icon: DollarSign, label: "💸 Catering & Event Costs", href: "/expenses", color: "text-orange-500", roles: ['admin', 'manager'] },
-        { icon: UserCheck, label: "👨‍🍳 Halwai & Waiter Staff", href: "/salary/attendance", color: "text-emerald-500", roles: ['admin', 'manager'] },
-        { icon: DollarSign, label: "📊 Advance Receipts & Profit", href: "/reports/profitloss", color: "text-emerald-400", roles: ['admin'] },
-        { icon: BookOpen, label: "📖 Day Book Cashflow", href: "/reports/daybook", color: "text-rose-400", roles: ['admin'] }
-      ];
-    }
-
-    // 8. SALON, SPA & BEAUTY
-    if (business.isService) {
-      return [
-        { icon: Home, label: "📊 डैशबोर्ड (Dashboard)", href: "/dashboard", color: "text-blue-600", roles: ['admin', 'manager', 'cashier'] },
-        { icon: ShoppingCart, label: "⚡ Fast Appointment POS", href: "/fast-pos", color: "text-amber-500", roles: ['admin', 'manager', 'cashier'] },
-        { icon: FileText, label: "🧾 Service Invoices", href: "/billing", color: "text-green-500", roles: ['admin', 'manager', 'cashier'] },
-        { icon: Users, label: "👑 VIP Club & Packages", href: "/membership", color: "text-teal-400", roles: ['admin', 'manager', 'cashier'] },
-        { icon: UserCheck, label: "💇 Beautician Attendance & Tips", href: "/salary/attendance", color: "text-emerald-500", roles: ['admin', 'manager'] },
-        { icon: Package, label: "🧴 Salon Products & Care", href: "/inventory", color: "text-purple-500", roles: ['admin', 'manager'] },
-        { icon: Users, label: "👥 Client Khata & History", href: "/parties", color: "text-blue-400", roles: ['admin', 'manager', 'cashier'] },
-        { icon: DollarSign, label: "💸 Parlor Rent & Expenses", href: "/expenses", color: "text-orange-500", roles: ['admin', 'manager'] },
-        { icon: BookOpen, label: "📖 Daily Collection Register", href: "/reports/daybook", color: "text-rose-400", roles: ['admin'] }
-      ];
-    }
-
-    // 9. GARMENTS & FOOTWEAR
-    if (business.isGarments) {
-      return [
-        { icon: Home, label: "📊 डैशबोर्ड (Dashboard)", href: "/dashboard", color: "text-blue-600", roles: ['admin', 'manager', 'cashier'] },
-        { icon: ShoppingCart, label: "⚡ Fast Barcode POS", href: "/fast-pos", color: "text-amber-500", roles: ['admin', 'manager', 'cashier'] },
-        { icon: FileText, label: "🧾 Counter Bills", href: "/billing", color: "text-green-500", roles: ['admin', 'manager', 'cashier'] },
-        { icon: Package, label: "👗 Size / Color Matrix Stock", href: "/inventory", color: "text-purple-500", roles: ['admin', 'manager'] },
-        { icon: Users, label: "👥 Retail & Wholesale Khata", href: "/parties", color: "text-blue-400", roles: ['admin', 'manager', 'cashier'] },
-        { icon: Gift, label: "🏷️ Seasonal Offers & Discounts", href: "/coupons", color: "text-pink-500", roles: ['admin', 'manager'] },
-        { icon: BarChart3, label: "📈 Best Seller Matrix", href: "/inventory/analytics", color: "text-blue-500", roles: ['admin', 'manager'] },
-        { icon: DollarSign, label: "💸 Showroom Expenses", href: "/expenses", color: "text-orange-500", roles: ['admin', 'manager'] },
-        { icon: BookOpen, label: "📖 Day Book Cashflow", href: "/reports/daybook", color: "text-rose-400", roles: ['admin'] }
-      ];
-    }
-
-    // 10. PHARMA & HEALTHCARE
-    if (business.isPharma) {
-      return [
-        { icon: Home, label: "📊 डैशबोर्ड (Dashboard)", href: "/dashboard", color: "text-blue-600", roles: ['admin', 'manager', 'cashier'] },
-        { icon: ShoppingCart, label: "⚡ Medical POS & Batch Billing", href: "/fast-pos", color: "text-amber-500", roles: ['admin', 'manager', 'cashier'] },
-        { icon: FileText, label: "🧾 Prescription Invoices", href: "/billing", color: "text-green-500", roles: ['admin', 'manager', 'cashier'] },
-        { icon: Package, label: "💊 Medicine Batch & Expiry", href: "/inventory/batch", color: "text-rose-500", roles: ['admin', 'manager'] },
-        { icon: Users, label: "👥 Doctor & Patient Khata", href: "/parties", color: "text-blue-400", roles: ['admin', 'manager', 'cashier'] },
-        { icon: DollarSign, label: "💸 Chemist Expenses", href: "/expenses", color: "text-orange-500", roles: ['admin', 'manager'] },
-        { icon: BookOpen, label: "📖 Daily Cash Register", href: "/reports/daybook", color: "text-rose-400", roles: ['admin'] }
-      ];
-    }
-
-    // DEFAULT / GENERAL TRADING
-    return [
-      { icon: Home, label: "📊 डैशबोर्ड (Dashboard)", href: "/dashboard", color: "text-blue-600", roles: ['admin', 'manager', 'cashier'] },
-      { icon: ShoppingCart, label: "⚡ Fast POS", href: "/fast-pos", color: "text-amber-500", roles: ['admin', 'manager', 'cashier'] },
-      { icon: FileText, label: "Invoices", href: "/billing", color: "text-green-600", roles: ['admin', 'manager', 'cashier'] },
-      { icon: Briefcase, label: "B2B Bills", href: "/billing/b2b", color: "text-blue-500", roles: ['admin', 'manager'] },
-      { icon: Package, label: "Inventory", href: "/inventory", color: "text-purple-600", roles: ['admin', 'manager'] },
-      { icon: Users, label: "Parties & Khata", href: "/parties", color: "text-blue-500", roles: ['admin', 'manager', 'cashier'] },
-      { icon: Gift, label: "📢 WhatsApp ऑफर्स हब", href: "/marketing", color: "text-emerald-400", roles: ['admin', 'manager', 'cashier'] },
-      { icon: FileText, label: "Quotations", href: "/quotations", color: "text-orange-500", roles: ['admin', 'manager'] },
-      { icon: DollarSign, label: "Expenses", href: "/expenses", color: "text-orange-600", roles: ['admin', 'manager'] },
-      { icon: Landmark, label: "Cash & Bank", href: "/banking", color: "text-cyan-600", roles: ['admin', 'manager'] },
-      { icon: UserCheck, label: "Staff & Attendance", href: "/salary/attendance", color: "text-emerald-500", roles: ['admin', 'manager'] },
-      { icon: DollarSign, label: "Profit & Loss", href: "/reports/profitloss", color: "text-emerald-500", roles: ['admin'] },
-      { icon: BookOpen, label: "Day Book", href: "/reports/daybook", color: "text-rose-500", roles: ['admin'] },
-      { icon: Bot, label: "AI मुनीम जी", href: "/ai-advisor", color: "text-purple-500", roles: ['admin', 'manager', 'cashier'] }
-    ];
+  // Unified Industry-Tailored Menu Generator (100% shared across Web & Desktop)
+  const SIDEBAR_ICON_MAP = {
+    Home,
+    BarChart3,
+    DollarSign,
+    Package,
+    Users,
+    Gift,
+    Inbox,
+    Warehouse,
+    FileText,
+    Receipt,
+    Building2,
+    ShoppingCart,
+    Briefcase,
+    ArrowRightLeft,
+    BookOpen,
+    UserCheck,
+    Smartphone,
+    ShieldCheck,
+    PenTool,
+    Landmark,
+    Bot,
+    Scale,
+    Mic,
+    RotateCcw,
+    Layers,
   };
+
+  const getMenuForBusiness = (company) =>
+    getBusinessSidebarMenu(company).map((item) => ({
+      ...item,
+      icon: SIDEBAR_ICON_MAP[item.iconKey] || FileText,
+    }));
 
   const menuItems = getMenuForBusiness(selectedCompany);
   const userRole = user?.role || 'admin'; // Default to admin if no role found
@@ -441,9 +262,11 @@ export default function DashboardLayout() {
               </p>
             </div>
           )}
-          {menuItems.filter(item => !item.roles || item.roles.includes(userRole)).map((item) => (
+          {menuItems.filter(item => !item.roles || item.roles.includes(userRole)).map((item) => {
+            const isActive = location.pathname === item.href || (item.href !== '/dashboard' && location.pathname.startsWith(item.href + '/'));
+            return (
             <button
-              key={item.label}
+              key={item.href || item.label}
               onClick={() => {
                 if (typeof window !== 'undefined' && window.innerWidth < 1024) {
                   setSidebarOpen(false);
@@ -454,7 +277,11 @@ export default function DashboardLayout() {
                   navigate(item.href);
                 }
               }}
-              className="w-full flex items-center gap-3 px-4 py-3 rounded-lg text-gray-300 hover:bg-slate-700 hover:text-white transition-all duration-200 group text-left"
+              className={`w-full flex items-center gap-3 px-4 py-3 rounded-lg transition-all duration-200 group text-left ${
+                isActive
+                  ? "bg-indigo-600/90 text-white shadow-md ring-1 ring-indigo-400/40"
+                  : "text-gray-300 hover:bg-slate-700 hover:text-white"
+              }`}
               title={!sidebarOpen ? item.label : ""}
             >
               <item.icon className={`w-5 h-5 ${item.color} flex-shrink-0`} />
@@ -470,7 +297,8 @@ export default function DashboardLayout() {
                 </span>
               )}
             </button>
-          ))}
+            );
+          })}
         </nav>
 
         {/* Sleek Compact Settings & Logout Footer */}
@@ -947,6 +775,7 @@ function QuickCalculatorModal({ onClose }) {
                   <option value="gamezone">🎮 गेमज़ोन व VR पार्क (RFID Playcard & Timers)</option>
                   <option value="supermarket">🛒 सुपरमार्केट, किराना व प्रोविजन (Barcode POS)</option>
                   <option value="electronics">📱 मोबाइल व इलेक्ट्रॉनिक्स (IMEI Tracking)</option>
+                  <option value="hardwareelectrical">🔧🔌 हार्डवेयर व इलेक्ट्रिकल्स (Hardware & Electricals)</option>
                   <option value="hardware">🔧 हार्डवेयर, पेंट्स व प्लाईवुड (Sq.Ft Calculator)</option>
                   <option value="salon">💇‍♀️ सैलून, ब्यूटी पार्लर व स्पा (Stylist Commission)</option>
                   <option value="garments">👗 रेडीमेड गारमेंट्स व फुटवियर (Size Matrix)</option>
@@ -1185,6 +1014,7 @@ function ReferralCashTokensModal({ company, onClose }) {
                   <option value="gamezone">🎮 गेमज़ोन व VR पार्क (RFID Playcard & Timers)</option>
                   <option value="supermarket">🛒 सुपरमार्केट, किराना व प्रोविजन (Barcode POS)</option>
                   <option value="electronics">📱 मोबाइल व इलेक्ट्रॉनिक्स (IMEI Tracking)</option>
+                  <option value="hardwareelectrical">🔧🔌 हार्डवेयर व इलेक्ट्रिकल्स (Hardware & Electricals)</option>
                   <option value="hardware">🔧 हार्डवेयर, पेंट्स व प्लाईवुड (Sq.Ft Calculator)</option>
                   <option value="salon">💇‍♀️ सैलून, ब्यूटी पार्लर व स्पा (Stylist Commission)</option>
                   <option value="garments">👗 रेडीमेड गारमेंट्स व फुटवियर (Size Matrix)</option>

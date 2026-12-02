@@ -40,3 +40,4 @@ export * from './utils/useOfflineMode';
 export * from './utils/validators';
 export * from './utils/voicePartyLedgerParser';
 export * from './utils/hardwareProductMatcher';
+export * from './utils/businessSidebarMenu';

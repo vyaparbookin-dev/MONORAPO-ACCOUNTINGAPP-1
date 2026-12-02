@@ -2,7 +2,16 @@ import Quotation from '../model/quotation.js';
 import Bill from '../model/bill.js';
 import Company from '../model/company.js';
 import { sendDirectWhatsAppMessage } from '../services/whatsappQrService.js';
-import { syncBillToSupabase } from '../services/supabaseSyncService.js';
+import {
+  syncBillToSupabase,
+  syncQuotationToSupabase,
+  syncQuotationDeleteToSupabase,
+  awaitDualWrite
+} from '../services/supabaseSyncService.js';
+import {
+  getQuotationsFromSupabase,
+  getQuotationByIdFromSupabase
+} from '../services/supabaseReadService.js';
 import { formatCompanyContactsWhatsApp } from '../utils/companyContacts.js';
 
 // Helper to generate next quotation number
@@ -43,6 +52,7 @@ export const createQuotation = async (req, res) => {
     const quotation = new Quotation(payload);
 
     await quotation.save();
+    await awaitDualWrite(syncQuotationToSupabase(quotation), 'createQuotation');
     res.status(201).json({ success: true, message: "Quotation created successfully", data: quotation });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
@@ -52,10 +62,21 @@ export const createQuotation = async (req, res) => {
 export const getQuotations = async (req, res) => {
   try {
     const { companyId } = req;
+    const sbQuotations = await getQuotationsFromSupabase({ companyId });
+    if (Array.isArray(sbQuotations) && sbQuotations.length > 0) {
+      return res.status(200).json({ success: true, data: sbQuotations, source: 'supabase' });
+    }
+
     const quotations = await Quotation.find({ companyId, isDeleted: false })
       .populate('partyId', 'name mobileNumber address')
       .populate('convertedBillId', 'billNumber invoiceNumber total finalAmount')
       .sort({ createdAt: -1 });
+
+    // Backfill existing Mongo quotations into Supabase in background
+    if (Array.isArray(quotations) && quotations.length > 0) {
+      Promise.allSettled(quotations.slice(0, 50).map((q) => syncQuotationToSupabase(q))).catch(() => {});
+    }
+
     res.status(200).json({ success: true, data: quotations });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
@@ -64,10 +85,16 @@ export const getQuotations = async (req, res) => {
 
 export const getQuotationById = async (req, res) => {
   try {
+    const sbQ = await getQuotationByIdFromSupabase(req.params.id, req.companyId);
+    if (sbQ) {
+      return res.status(200).json({ success: true, data: sbQ, source: 'supabase' });
+    }
+
     const quotation = await Quotation.findOne({ _id: req.params.id, companyId: req.companyId })
       .populate('partyId', 'name mobileNumber address')
       .populate('convertedBillId', 'billNumber invoiceNumber total finalAmount');
     if (!quotation) return res.status(404).json({ success: false, message: "Quotation not found" });
+    syncQuotationToSupabase(quotation).catch(() => {});
     res.status(200).json({ success: true, data: quotation });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
@@ -86,6 +113,7 @@ export const updateQuotation = async (req, res) => {
       { new: true }
     );
     if (!quotation) return res.status(404).json({ success: false, message: "Quotation not found" });
+    await awaitDualWrite(syncQuotationToSupabase(quotation), 'updateQuotation');
     res.status(200).json({ success: true, message: "Quotation updated successfully", data: quotation });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
@@ -105,6 +133,7 @@ export const updateQuotationStatus = async (req, res) => {
       { new: true }
     );
     if (!quotation) return res.status(404).json({ success: false, message: "Quotation not found" });
+    await awaitDualWrite(syncQuotationToSupabase(quotation), 'updateQuotationStatus');
     res.status(200).json({ success: true, message: `Status updated to ${status}`, data: quotation });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
@@ -118,6 +147,7 @@ export const deleteQuotation = async (req, res) => {
       { isDeleted: true },
       { new: true }
     );
+    await awaitDualWrite(syncQuotationDeleteToSupabase(req.params.id), 'deleteQuotation');
     if (!quotation) return res.status(404).json({ success: false, message: "Quotation not found" });
     res.status(200).json({ success: true, message: "Quotation deleted successfully" });
   } catch (error) {
@@ -167,12 +197,13 @@ export const convertQuotationToBill = async (req, res) => {
     await bill.save();
 
     // Dual write to Supabase
-    syncBillToSupabase(bill).catch(() => {});
+    await awaitDualWrite(syncBillToSupabase(bill), 'convertQuotationBill');
 
     // Mark quotation as converted
     quotation.status = "converted";
     quotation.convertedBillId = bill._id;
     await quotation.save();
+    await awaitDualWrite(syncQuotationToSupabase(quotation), 'convertQuotationStatus');
 
     res.status(201).json({
       success: true,
@@ -211,6 +242,7 @@ export const logQuotationFollowUp = async (req, res) => {
     });
 
     await quotation.save();
+    await awaitDualWrite(syncQuotationToSupabase(quotation), 'logQuotationFollowUp');
 
     res.status(200).json({
       success: true,
@@ -263,6 +295,7 @@ export const sendQuotationWhatsApp = async (req, res) => {
     if (quotation.status === 'draft' || quotation.status === 'pending') {
       quotation.status = 'sent';
       await quotation.save();
+    await awaitDualWrite(syncQuotationToSupabase(quotation), 'logQuotationFollowUp');
     }
 
     res.status(200).json({
@@ -310,6 +343,7 @@ export const triggerAiFollowUpCall = async (req, res) => {
     });
 
     await quotation.save();
+    await awaitDualWrite(syncQuotationToSupabase(quotation), 'logQuotationFollowUp');
 
     res.status(200).json({
       success: true,

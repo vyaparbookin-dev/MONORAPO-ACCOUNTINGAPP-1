@@ -5,7 +5,7 @@ import Party from "../model/party.js";
 import PartyTransaction from "../model/PartyTransaction.js";
 import { Parser } from "json2csv";
 import { logActivity } from "../utils/logger.js";
-import { syncPurchaseToSupabase, syncPurchaseDeleteToSupabase, syncPartyToSupabase, syncPartyTxToSupabase, mongoIdToUuid } from "../services/supabaseSyncService.js";
+import { syncPurchaseToSupabase, syncPurchaseDeleteToSupabase, syncPartyToSupabase, syncPartyTxToSupabase, syncProductToSupabase, awaitDualWrite, mongoIdToUuid } from "../services/supabaseSyncService.js";
 import { supabase } from "../config/supabase.js";
 import { getPurchasesFromSupabase, getPurchaseByIdFromSupabase } from "../services/supabaseReadService.js";
 
@@ -97,23 +97,27 @@ export const createPurchase = async (req, res) => {
 
     await purchase.save();
 
-    // 2. UPDATE INVENTORY (Increase Stock & update latest purchase cost price)
+    // 2. UPDATE INVENTORY (Increase Stock & update latest purchase cost price) + Dual-Write Product stock
+    const updatedProductsForSupabase = [];
     for (const item of cleanItems) {
       const itemRate = Number(item.rate || 0);
       const qty = Number(item.quantity || 1);
       if (item.productId) {
         const updateFields = { $inc: { currentStock: qty } };
         if (itemRate > 0) updateFields.$set = { costPrice: itemRate };
-        await Product.findByIdAndUpdate(item.productId, updateFields);
+        const upProd = await Product.findByIdAndUpdate(item.productId, updateFields, { new: true });
+        if (upProd) updatedProductsForSupabase.push(upProd);
       } else if (item.name && item.name.trim()) {
         const trimmedName = item.name.trim();
         const updateFields = { $inc: { currentStock: qty } };
         if (itemRate > 0) updateFields.$set = { costPrice: itemRate };
         const escapedName = trimmedName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        await Product.findOneAndUpdate(
+        const upProd = await Product.findOneAndUpdate(
           { companyId, name: { $regex: new RegExp("^" + escapedName + "$", "i") } },
-          updateFields
+          updateFields,
+          { new: true }
         );
+        if (upProd) updatedProductsForSupabase.push(upProd);
       }
     }
 
@@ -157,17 +161,17 @@ export const createPurchase = async (req, res) => {
     // Audit Trail: Log this action
     await logActivity(req, `Recorded new Purchase #${purchase.purchaseNumber || purchase._id} for amount ₹${finalAmt}`);
 
-    // Async Supabase Dual-Write
-    syncPurchaseToSupabase(purchase).catch(sbErr => console.warn("[Supabase Dual-Write] Purchase sync note:", sbErr.message));
-    if (updatedParty) {
-      syncPartyToSupabase(updatedParty).catch(sbErr => console.warn("[Supabase Dual-Write] Party sync note:", sbErr.message));
-    }
-    if (purchaseTx) {
-      syncPartyTxToSupabase(purchaseTx, resolvedPartyId).catch(sbErr => console.warn("[Supabase Dual-Write] PurchaseTx sync note:", sbErr.message));
-    }
-    if (advanceTx) {
-      syncPartyTxToSupabase(advanceTx, resolvedPartyId).catch(sbErr => console.warn("[Supabase Dual-Write] AdvanceTx sync note:", sbErr.message));
-    }
+    // Awaited Supabase Dual-Write across Purchase, Products, Party & Transactions
+    await awaitDualWrite(
+      Promise.all([
+        syncPurchaseToSupabase(purchase),
+        ...updatedProductsForSupabase.map((p) => syncProductToSupabase(p)),
+        updatedParty ? syncPartyToSupabase(updatedParty) : Promise.resolve(),
+        purchaseTx ? syncPartyTxToSupabase(purchaseTx, resolvedPartyId) : Promise.resolve(),
+        advanceTx ? syncPartyTxToSupabase(advanceTx, resolvedPartyId) : Promise.resolve(),
+      ]),
+      "createPurchase"
+    );
 
     res.status(201).json({ success: true, message: "Purchase recorded and stock updated successfully!", purchase });
   } catch (error) {
@@ -239,14 +243,17 @@ export const deletePurchase = async (req, res) => {
       );
     }
 
-    // 1. REVERT INVENTORY (Reduce the stock that was added on purchase)
+    // 1. REVERT INVENTORY (Reduce the stock that was added on purchase) + Dual-Write Product stock
+    const revertedProducts = [];
     if (Array.isArray(oldPurchase.items)) {
       for (const item of oldPurchase.items) {
         if (item.productId && /^[0-9a-fA-F]{24}$/.test(String(item.productId))) {
-          await Product.findByIdAndUpdate(
+          const revProd = await Product.findByIdAndUpdate(
             item.productId,
-            { $inc: { currentStock: -Number(item.quantity || 1) } }
+            { $inc: { currentStock: -Number(item.quantity || 1) } },
+            { new: true }
           );
+          if (revProd) revertedProducts.push(revProd);
         }
       }
     }
@@ -264,7 +271,7 @@ export const deletePurchase = async (req, res) => {
           { new: true }
         );
         if (updatedParty) {
-          syncPartyToSupabase(updatedParty).catch(sbErr => console.warn("[Supabase Dual-Write] Party sync note on purchase delete:", sbErr.message));
+          await awaitDualWrite(syncPartyToSupabase(updatedParty), "deletePurchaseParty");
         }
       }
 
@@ -272,14 +279,27 @@ export const deletePurchase = async (req, res) => {
         { referenceBillId: oldPurchase._id, companyId: req.companyId },
         { $set: { isDeleted: true } }
       );
-      if (supabase) {
-        const bUuid = mongoIdToUuid(oldPurchase._id);
-        supabase.from('party_transactions').update({ is_deleted: true }).eq('reference_bill_id', bUuid).then(() => {}).catch(() => {});
+      if (supabase && oldPurchase.purchaseNumber) {
+        const coUuid = mongoIdToUuid(req.companyId);
+        await awaitDualWrite(
+          supabase
+            .from('party_transactions')
+            .delete()
+            .eq('company_id', coUuid)
+            .ilike('details', `%#${oldPurchase.purchaseNumber}%`),
+          "deletePurchaseTx"
+        );
       }
     }
 
-    // Supabase Dual-Write Deletion
-    syncPurchaseDeleteToSupabase(id).catch(e => console.warn("[Supabase Dual-Write] Purchase delete note:", e.message));
+    // Supabase Dual-Write Deletion + Product Stock Revert
+    await awaitDualWrite(
+      Promise.all([
+        syncPurchaseDeleteToSupabase(id),
+        ...revertedProducts.map((p) => syncProductToSupabase(p))
+      ]),
+      "deletePurchase"
+    );
 
     await logActivity(req, `Deleted Purchase #${oldPurchase.purchaseNumber || id} | Supplier: ${oldPurchase?.supplierName || 'Unknown'}, Amount was: ₹${oldPurchase?.finalAmount || 0}`);
 
