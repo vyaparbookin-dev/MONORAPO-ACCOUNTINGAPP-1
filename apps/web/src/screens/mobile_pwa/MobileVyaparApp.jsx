@@ -1994,19 +1994,37 @@ function MobileVyaparAppContent() {
     fetchLiveDashboardData();
     fetchGharKharchData();
 
-    // 🔄 Auto-Debit check for RD / recurring savings due on 26th
-    try {
-      const coId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
-      const rawSav = localStorage.getItem("vb_local_savings");
-      if (rawSav) {
-        const parsedSav = JSON.parse(rawSav);
-        if (Array.isArray(parsedSav) && parsedSav.length > 0) {
-          processAutoSavingsDebits(parsedSav, coId, (newExp) => {
-            setGharKharchList(prev => [newExp, ...(prev || [])]);
+    // 🔄 Auto-Debit check for RD / recurring savings due on their monthly due day
+    (async () => {
+      try {
+        const coId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
+        let savList = [];
+        const rawSav = (coId && localStorage.getItem(`vb_local_savings_${coId}`)) || localStorage.getItem("vb_local_savings");
+        if (rawSav) {
+          const parsedSav = JSON.parse(rawSav);
+          if (Array.isArray(parsedSav)) {
+            savList = parsedSav.filter(it => !coId || !it?.companyId || String(it.companyId).trim() === coId);
+          }
+        }
+        if (savList.length === 0) {
+          try {
+            const srvRes = await api.get("/api/savings");
+            const srvSav = srvRes?.data?.savings || srvRes?.savings || srvRes?.data || [];
+            if (Array.isArray(srvSav)) savList = srvSav;
+          } catch (e) {}
+        }
+        if (savList.length > 0) {
+          await processAutoSavingsDebits(savList, coId, (newExp) => {
+            setGharKharchList(prev => {
+              const arr = Array.isArray(prev) ? prev : [];
+              const eid = String(newExp.id || newExp._id || "");
+              if (eid && arr.some(x => String(x.id || x._id || "") === eid)) return arr;
+              return [newExp, ...arr];
+            });
           });
         }
-      }
-    } catch (e) {}
+      } catch (e) {}
+    })();
 
     const handleBeforeInstall = (e) => {
       e.preventDefault();
@@ -12486,17 +12504,22 @@ function MobileVyaparAppContent() {
               });
 
               const totalAmt = monthFilteredItems.reduce((s, it) => s + (Number(it.amount) || 0), 0);
+              const normalizeMemberLabel = (val) => {
+                const raw = String(val || "").trim();
+                if (!raw || /^(खुद\s*\(self\)|self\s*\(खुद\)|self|खुद)$/i.test(raw)) return "Self";
+                return raw;
+              };
               const membersMap = {};
               if (currentTab === "drawings" || currentTab === "all") {
                 monthFilteredFamily.forEach(it => {
-                  const m = it.familyMember?.trim() || "Self";
+                  const m = normalizeMemberLabel(it.familyMember);
                   membersMap[m] = (membersMap[m] || 0) + (Number(it.amount) || 0);
                 });
               }
               const uniqueMembers = Object.keys(membersMap);
 
               const filteredItems = currentTab === "drawings" && gharKharchMemberFilter !== "all"
-                ? monthFilteredItems.filter(it => String(it.familyMember || 'Self').toLowerCase() === String(gharKharchMemberFilter).toLowerCase())
+                ? monthFilteredItems.filter(it => normalizeMemberLabel(it.familyMember).toLowerCase() === normalizeMemberLabel(gharKharchMemberFilter).toLowerCase())
                 : monthFilteredItems;
 
               const activeMonthLabel = gharKharchMonthFilter === "all" ? "सभी महीने" : (() => {

@@ -329,6 +329,9 @@ export const syncExpenseToSupabase = async (expense) => {
       familyMember: expense.familyMember || '',
       paymentMethod: expense.paymentMethod || 'cash',
       transactionFlow: expense.transactionFlow || 'given',
+      isAutoRdExpense: Boolean(expense.isAutoRdExpense),
+      savingsId: expense.savingsId ? String(expense.savingsId) : undefined,
+      forMonth: expense.forMonth ? String(expense.forMonth) : undefined,
       staffId: expense.staffId ? String(expense.staffId) : undefined,
       staffTransactionId: expense.staffTransactionId ? String(expense.staffTransactionId) : undefined
     };

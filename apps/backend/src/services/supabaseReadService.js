@@ -190,9 +190,15 @@ export const mapSupabaseExpenseToExpense = (row) => {
     /घर खर्च|घरेलू|personal|family|राशन|किराना|सब्जी|दवाई|अस्पताल|फीस|स्कूल|कॉलेज|कपड़े|शॉपिंग|पेट्रोल|वाहन|गाड़ी|कार|सर्विसिंग|बिजली\/पानी|drawings/i.test(row.category || "") ||
     /घर खर्च|घरेलू खर्च|राशन|किराना|सब्जी|दवाई|अस्पताल|स्कूल|कॉलेज फीस|पेट्रोल|सर्विसिंग|गाड़ी|कार|drawings/i.test(row.title || "")
   );
-  const familyMemberMatch = (row.title || "").match(/-\s*(Mummy|Wife|Papa|Self|Brother|Sister|Children|Family|अन्य)/i);
-  const inferredFamilyMember = familyMemberMatch ? familyMemberMatch[1] : (isDrawingsCategory ? "Self" : "");
-  const inferredExpenseType = isDrawingsCategory || Boolean(familyMemberMatch) ? "drawings" : "operating";
+  const isRdSavingExpense = Boolean(meta.isAutoRdExpense) || /बचत व निवेश|rd\/sip\/fd|स्वतः rd बचत किस्त|बचत rd किस्त/i.test(`${row.title || ""} ${row.category || ""}`);
+  const familyMemberMatch = !isRdSavingExpense
+    ? (row.title || "").match(/-\s*(Mummy|Wife|Papa|Self|Brother|Sister|Children|Family|अन्य)/i)
+    : null;
+  const inferredFamilyMember = familyMemberMatch ? familyMemberMatch[1] : ((isDrawingsCategory || isRdSavingExpense) ? "Self" : "");
+  const inferredExpenseType = isDrawingsCategory || Boolean(familyMemberMatch) || isRdSavingExpense ? "drawings" : "operating";
+
+  const rawMetaMember = meta.familyMember !== undefined ? String(meta.familyMember || "").trim() : inferredFamilyMember;
+  const normalizedMember = /^(खुद\s*\(self\)|self\s*\(खुद\)|खुद)$/i.test(rawMetaMember) ? "Self" : rawMetaMember;
 
   return {
     _id: row.id,
@@ -205,9 +211,12 @@ export const mapSupabaseExpenseToExpense = (row) => {
     description: cleanDesc,
     status: row.status || "approved",
     expenseType: meta.expenseType || inferredExpenseType,
-    familyMember: meta.familyMember !== undefined ? meta.familyMember : inferredFamilyMember,
+    familyMember: normalizedMember,
     paymentMethod: meta.paymentMethod || "cash",
     transactionFlow: meta.transactionFlow || "given",
+    isAutoRdExpense: Boolean(meta.isAutoRdExpense),
+    savingsId: meta.savingsId || null,
+    forMonth: meta.forMonth || null,
     staffId: meta.staffId || null,
     staffTransactionId: meta.staffTransactionId || null,
     isDeleted: Boolean(row.is_deleted),

@@ -34,6 +34,10 @@ const expenseSchema = new mongoose.Schema({
     terms: String
   },
 
+  isAutoRdExpense: { type: Boolean, default: false },
+  savingsId: { type: String, default: '' },
+  forMonth: { type: String, default: '' },
+
   isDeleted: { type: Boolean, default: false },
   synced: { type: Boolean, default: false },
   status: { type: String, enum: ['pending', 'approved', 'rejected'], default: 'approved' }

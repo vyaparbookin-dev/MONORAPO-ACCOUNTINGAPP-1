@@ -34,6 +34,24 @@ const SAVING_TYPES = [
   { id: "OTHER", label: "अन्य बचत (Other Savings)", icon: "💰", desc: "अन्य निजी या व्यापारिक निवेश" }
 ];
 
+export const toLocalDateStr = (d = new Date()) => {
+  const dt = d instanceof Date ? d : new Date(d);
+  if (isNaN(dt.getTime())) return "";
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, "0");
+  const day = String(dt.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+};
+
+export const normalizeRdFamilyMember = (classification, familyMember) => {
+  if (classification === "business") return "";
+  const raw = String(familyMember || "").trim();
+  if (!raw || /^(खुद\s*\(self\)|self\s*\(खुद\)|self|खुद)$/i.test(raw)) {
+    return "Self";
+  }
+  return raw;
+};
+
 // 🔄 Auto-Debit Execution Engine for Recurring Savings (RD, SIP, PPF, etc.)
 export const processAutoSavingsDebits = async (list, companyId, onExpenseAdded) => {
   if (!Array.isArray(list) || list.length === 0) return { updatedList: list, debitedCount: 0, newExpenses: [] };
@@ -43,92 +61,182 @@ export const processAutoSavingsDebits = async (list, companyId, onExpenseAdded) 
   const currentMonth = now.getMonth(); // 0-indexed
   const currentDay = now.getDate();
   const currentMonthKey = `${currentYear}-${String(currentMonth + 1).padStart(2, "0")}`; // e.g. "2026-10"
-  const todayStr = now.toISOString().split("T")[0];
+  const todayStr = toLocalDateStr(now);
+
+  let existingLocalExp = [];
+  try {
+    existingLocalExp = JSON.parse(localStorage.getItem("vb_local_expenses") || "[]");
+    if (!Array.isArray(existingLocalExp)) existingLocalExp = [];
+  } catch (e) {
+    existingLocalExp = [];
+  }
 
   let hasChanges = false;
   let debitedCount = 0;
   const newExpenses = [];
+  const debitedIds = new Set();
 
   const updatedList = list.map(item => {
     if (!item) return item;
-    const type = item.savingsType || "RD";
+    const type = item.savingsType || item.type || "RD";
     // Auto-debit applies only to recurring savings (RD, SIP, PPF, LIC, OTHER) and not one-time FD or closed
-    if (type === "FD" || item.status === "CLOSED") return item;
+    if (type === "FD" || String(item.status || "").toUpperCase() === "CLOSED") return item;
 
     // Check if auto-debit is enabled (default is true unless explicitly false)
     const isAutoEnabled = item.isAutoDebitEnabled !== false;
     if (!isAutoEnabled) return item;
 
-    const dueDay = Number(item.dueDayOfMonth || 26);
-    const lastMonth = String(item.lastAutoDebitMonth || "");
+    const instAmt = Number(item.installmentAmount || item.monthlyInstallment || 0);
+    if (instAmt <= 0) return item;
 
-    // Check if today is on or past due day (e.g. 26th) AND not debited in this month yet
-    const isDueThisMonth = currentDay >= dueDay && lastMonth !== currentMonthKey;
+    const startDateStr = item.startDate ? String(item.startDate).slice(0, 10) : "";
+    if (startDateStr && todayStr < startDateStr) return item;
 
-    if (isDueThisMonth) {
-      const instAmt = Number(item.installmentAmount || 0);
-      if (instAmt <= 0) return item;
+    const dueDay = Math.min(31, Math.max(1, Number(item.dueDayOfMonth || item.monthlyDueDay || 26)));
+    const lastMonth = String(item.lastAutoDebitMonth || "").trim();
+    const savId = String(item._id || item.id || item.clientId || "");
+
+    const existingInsts = Array.isArray(item.installments) ? [...item.installments] : [];
+
+    // Build month keys that are due: catch up missed months strictly after lastMonth up to currentMonthKey
+    const monthsToDebit = [];
+    if (lastMonth && /^\d{4}-\d{2}$/.test(lastMonth) && lastMonth < currentMonthKey) {
+      const [ly, lm] = lastMonth.split("-").map(Number);
+      let cursor = new Date(ly, lm, 1); // first day of month AFTER lastMonth
+      let guard = 0;
+      while (guard < 12) {
+        guard++;
+        const cy = cursor.getFullYear();
+        const cm = cursor.getMonth();
+        const mk = `${cy}-${String(cm + 1).padStart(2, "0")}`;
+        if (mk > currentMonthKey) break;
+        const daysInM = new Date(cy, cm + 1, 0).getDate();
+        const clampedDue = Math.min(dueDay, daysInM);
+        if (mk < currentMonthKey || currentDay >= clampedDue) {
+          monthsToDebit.push({ year: cy, month: cm, monthKey: mk, dueDate: `${mk}-${String(clampedDue).padStart(2, "0")}` });
+        }
+        cursor = new Date(cy, cm + 1, 1);
+      }
+    } else {
+      const daysInCurrentMonth = new Date(currentYear, currentMonth + 1, 0).getDate();
+      const clampedDueThisMonth = Math.min(dueDay, daysInCurrentMonth);
+      if (currentDay >= clampedDueThisMonth && lastMonth !== currentMonthKey) {
+        monthsToDebit.push({
+          year: currentYear,
+          month: currentMonth,
+          monthKey: currentMonthKey,
+          dueDate: `${currentMonthKey}-${String(clampedDueThisMonth).padStart(2, "0")}`
+        });
+      }
+    }
+
+    if (monthsToDebit.length === 0) return item;
+
+    let workingItem = { ...item };
+    let itemModified = false;
+    let addedDeposit = 0;
+    let addedCount = 0;
+
+    for (const target of monthsToDebit) {
+      // Never double-charge if passbook already has an entry for this month
+      const alreadyInPassbook = existingInsts.some(
+        x => x.monthKey === target.monthKey || String(x.date || "").startsWith(target.monthKey)
+      );
+      if (alreadyInPassbook) {
+        // Sync lastAutoDebitMonth pointer even if already in passbook
+        if (workingItem.lastAutoDebitMonth !== target.monthKey) {
+          workingItem.lastAutoDebitMonth = target.monthKey;
+          itemModified = true;
+          hasChanges = true;
+        }
+        continue;
+      }
 
       hasChanges = true;
+      itemModified = true;
       debitedCount++;
+      addedCount++;
+      addedDeposit += instAmt;
 
-      const monthName = now.toLocaleDateString("hi-IN", { month: "long", year: "numeric" });
+      const targetDateObj = new Date(target.year, target.month, 1);
+      const monthName = targetDateObj.toLocaleDateString("hi-IN", { month: "long", year: "numeric" });
+      const effectiveExpDate = target.monthKey === currentMonthKey ? todayStr : target.dueDate;
+
       const newInst = {
+        id: `inst_auto_${savId}_${target.monthKey}`,
         amount: instAmt,
-        date: todayStr,
-        sourceOfFund: item.autoDebitFundSource || "shop_cash",
-        notes: `🔄 स्वतः बचत RD किस्त (${monthName}) - दुकान गल्ला`,
+        date: effectiveExpDate,
+        monthKey: target.monthKey,
+        sourceOfFund: item.autoDebitFundSource || item.fundSource || "shop_cash",
+        notes: `🔄 स्वतः RD किस्त (${monthName})`,
         isAutoDebited: true,
         paidAt: now.toISOString()
       };
+      existingInsts.push(newInst);
 
-      const existingInsts = Array.isArray(item.installments) ? [...item.installments] : [];
-      const alreadyHasThisMonth = existingInsts.some(x =>
-        x.isAutoDebited && String(x.date || "").startsWith(currentMonthKey)
-      );
+      const isBusiness = item.classification === "business";
+      const member = normalizeRdFamilyMember(item.classification || "personal", item.familyMember);
+      const alreadyHasExp =
+        existingLocalExp.some(
+          e => (String(e.savingsId || "") === savId && (e.forMonth === target.monthKey || String(e.date || "").startsWith(target.monthKey)))
+        ) ||
+        newExpenses.some(
+          e => String(e.savingsId || "") === savId && e.forMonth === target.monthKey
+        );
 
-      if (!alreadyHasThisMonth) {
-        existingInsts.push(newInst);
+      if (!alreadyHasExp) {
+        const expId = `exp_rd_auto_${savId || Date.now()}_${target.monthKey}`;
+        const fundSrc = item.autoDebitFundSource || item.fundSource || "shop_cash";
+        const isBank = fundSrc === "bank_transfer" || fundSrc === "bank_account";
+
+        const autoExp = {
+          id: expId,
+          _id: expId,
+          companyId: String(companyId || "").trim(),
+          title: `🔄 स्वतः RD बचत किस्त - ${item.title}`,
+          description: isBusiness
+            ? `मासिक बिजनेस RD स्वतः जमा (${monthName}): ₹${instAmt} बचत खाते में जमा`
+            : `मासिक पर्सनल RD स्वतः जमा (${monthName}): ${member} के खाते में ₹${instAmt} जमा (पर्सनल खर्च)`,
+          amount: instAmt,
+          expenseType: isBusiness ? "operating" : "drawings",
+          category: "मासिक बचत व निवेश (RD/SIP/FD)",
+          familyMember: isBusiness ? "" : member,
+          paymentMethod: isBank ? "bank" : "cash",
+          paymentMode: isBank ? "BANK_TRANSFER" : "CASH_DRAWER",
+          date: effectiveExpDate,
+          forMonth: target.monthKey,
+          createdAt: now.toISOString(),
+          isAutoRdExpense: true,
+          savingsId: savId
+        };
+        newExpenses.push(autoExp);
       }
 
-      const explicitPaidCount = Number(item.alreadyPaidCount || 0);
-      const newPaidCount = Math.max(explicitPaidCount + 1, existingInsts.length);
-      const newTotalDeposited = Number(item.totalDeposited || 0) + instAmt;
-
-      // Expense object for shop cash / ledger
-      const autoExp = {
-        id: "exp_rd_auto_" + Date.now() + "_" + Math.floor(Math.random() * 1000),
-        _id: "exp_rd_auto_" + Date.now() + "_" + Math.floor(Math.random() * 1000),
-        companyId: String(companyId || "").trim(),
-        title: `🔄 स्वतः RD बचत किस्त - ${item.title}`,
-        description: `मासिक RD स्वतः जमा (${monthName}): दुकान गल्ले से ₹${instAmt} बचत खाते में जमा`,
-        amount: instAmt,
-        expenseType: "business",
-        category: "मासिक बचत व निवेश (RD/SIP/FD)",
-        familyMember: "खुद (Self)",
-        paymentMode: "CASH_DRAWER",
-        date: todayStr,
-        createdAt: now.toISOString(),
-        isAutoRdExpense: true,
-        savingsId: item._id || item.id
-      };
-      newExpenses.push(autoExp);
-
-      return {
-        ...item,
-        isAutoDebitEnabled: true,
-        dueDayOfMonth: dueDay,
-        installments: existingInsts,
-        alreadyPaidCount: newPaidCount,
-        alreadyDepositedAmount: newTotalDeposited,
-        totalDeposited: newTotalDeposited,
-        currentValue: newTotalDeposited,
-        lastAutoDebitMonth: currentMonthKey,
-        lastPaidDate: todayStr
-      };
+      workingItem.lastAutoDebitMonth = target.monthKey;
+      workingItem.lastPaidDate = effectiveExpDate;
     }
 
-    return item;
+    if (!itemModified) return item;
+
+    if (savId) debitedIds.add(savId);
+
+    const existingSum = existingInsts.reduce((s, x) => s + Number(x.amount || 0), 0);
+    const prevBaseTotal = Math.max(Number(item.totalDeposited || item.principalAmount || 0), Number(item.alreadyDepositedAmount || 0));
+    const newTotalDeposited = addedCount > 0 ? Math.max(prevBaseTotal + addedDeposit, existingSum) : prevBaseTotal;
+    const explicitPaidCount = Number(item.alreadyPaidCount || 0);
+    const newPaidCount = Math.max(explicitPaidCount + addedCount, existingInsts.length);
+
+    return {
+      ...workingItem,
+      isAutoDebitEnabled: true,
+      dueDayOfMonth: dueDay,
+      familyMember: normalizeRdFamilyMember(item.classification || "personal", item.familyMember),
+      installments: existingInsts,
+      alreadyPaidCount: newPaidCount,
+      alreadyDepositedAmount: newTotalDeposited,
+      totalDeposited: newTotalDeposited,
+      currentValue: newTotalDeposited
+    };
   });
 
   if (hasChanges) {
@@ -142,6 +250,7 @@ export const processAutoSavingsDebits = async (list, companyId, onExpenseAdded) 
     if (newExpenses.length > 0) {
       try {
         let localExp = JSON.parse(localStorage.getItem("vb_local_expenses") || "[]");
+        if (!Array.isArray(localExp)) localExp = [];
         localExp = [...newExpenses, ...localExp];
         localStorage.setItem("vb_local_expenses", JSON.stringify(localExp));
         if (companyId) {
@@ -158,8 +267,8 @@ export const processAutoSavingsDebits = async (list, companyId, onExpenseAdded) 
     }
 
     updatedList.forEach(item => {
-      if (item.lastAutoDebitMonth === currentMonthKey) {
-        const id = item._id || item.id;
+      const id = String(item._id || item.id || item.clientId || "");
+      if (debitedIds.has(id)) {
         api.put(`/api/savings/${id}`, item).catch(() => {});
       }
     });
@@ -215,15 +324,32 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
     }
   };
 
+  const parseYmdLocal = (dateStr) => {
+    if (!dateStr) return null;
+    const raw = String(dateStr).slice(0, 10);
+    if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+      const [y, m, d] = raw.split("-").map(Number);
+      return new Date(y, m - 1, d);
+    }
+    const parsed = new Date(dateStr);
+    return isNaN(parsed.getTime()) ? null : parsed;
+  };
+
   const getElapsedMonths = (startDateStr, dueDayStr, maxMonths) => {
     if (!startDateStr) return 0;
     try {
-      const start = new Date(startDateStr);
+      const start = parseYmdLocal(startDateStr);
       const now = new Date();
-      if (isNaN(start.getTime()) || start > now) return 0;
+      if (!start) return 0;
+      const startMid = new Date(start.getFullYear(), start.getMonth(), start.getDate());
+      const nowMid = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      if (startMid > nowMid) return 0;
+
       let months = (now.getFullYear() - start.getFullYear()) * 12 + (now.getMonth() - start.getMonth());
-      const dueDay = Number(dueDayStr || 26);
-      if (now.getDate() >= dueDay) {
+      const dueDay = Math.min(31, Math.max(1, Number(dueDayStr || start.getDate() || 26)));
+      const daysInNowMonth = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
+      const effectiveDue = Math.min(dueDay, daysInNowMonth);
+      if (now.getDate() >= effectiveDue) {
         months += 1;
       }
       const limit = Number(maxMonths) || 360;
@@ -270,16 +396,22 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
 
   const generatePastInstallments = (startDateStr, paidCount, instAmt, fundSource, dueDayOfMonth, totalPastAmt) => {
     const result = [];
-    const base = startDateStr ? new Date(startDateStr) : new Date();
-    const dueDay = Number(dueDayOfMonth || 5);
+    const base = parseYmdLocal(startDateStr) || new Date();
+    const startY = base.getFullYear();
+    const startM = base.getMonth();
+    const dueDay = Math.min(31, Math.max(1, Number(dueDayOfMonth || base.getDate() || 26)));
     const count = Number(paidCount || 0);
     const total = Number(totalPastAmt || 0);
     const perInst = Number(instAmt || 0);
 
     for (let i = 0; i < count; i++) {
-      const instDate = new Date(base);
-      instDate.setMonth(base.getMonth() + i);
-      instDate.setDate(dueDay);
+      const targetY = startY + Math.floor((startM + i) / 12);
+      const targetM = (startM + i) % 12;
+      const maxDay = new Date(targetY, targetM + 1, 0).getDate();
+      const clampedDay = Math.min(dueDay, maxDay);
+      const instDate = new Date(targetY, targetM, clampedDay);
+      const monthKey = `${targetY}-${String(targetM + 1).padStart(2, "0")}`;
+      const dateStr = `${monthKey}-${String(clampedDay).padStart(2, "0")}`;
 
       let thisAmt = perInst;
       if (i === count - 1 && total > 0) {
@@ -291,7 +423,8 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
 
       result.push({
         amount: thisAmt > 0 ? thisAmt : perInst,
-        date: instDate.toISOString().split("T")[0],
+        date: dateStr,
+        monthKey,
         sourceOfFund: fundSource || "business_salary",
         notes: `किस्त #${i + 1} (${instDate.toLocaleDateString("hi-IN", { month: "short", year: "numeric" })})`
       });
@@ -462,14 +595,16 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
     institutionName: "",
     accountNumber: "",
     classification: "personal",
+    familyMember: "Self",
     fundSource: "business_salary",
     frequency: "monthly",
     installmentAmount: "",
     initialDeposit: "",
     interestRate: "",
-    startDate: new Date().toISOString().split("T")[0],
+    startDate: toLocalDateStr(),
     tenureYears: "1",
     isOldOngoingAccount: false,
+    autoPaidTillToday: true,
     alreadyDepositedAmount: "",
     alreadyPaidCount: "",
     maturityDate: "",
@@ -513,12 +648,12 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
 
   // Reactive date & tenure handlers for Add/Edit Form
   const handleStartDateChange = (newDate) => {
-    const sD = new Date(newDate);
+    const sD = parseYmdLocal(newDate) || new Date(newDate);
     let newMatDate = formData.maturityDate;
     let newTenure = Number(formData.tenureYears || 1);
 
     if (formData.maturityDate) {
-      const mD = new Date(formData.maturityDate);
+      const mD = parseYmdLocal(formData.maturityDate) || new Date(formData.maturityDate);
       if (!isNaN(sD.getTime()) && !isNaN(mD.getTime()) && mD > sD) {
         const diffMonths = (mD.getFullYear() - sD.getFullYear()) * 12 + (mD.getMonth() - sD.getMonth());
         newTenure = Math.max(1, Math.round(diffMonths / 12));
@@ -527,18 +662,23 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
       newMatDate = calculateMaturity(newDate, newTenure);
     }
 
-    const elapsed = getElapsedMonths(newDate, formData.dueDayOfMonth, newTenure * 12);
+    const parsedDueFromStart = !isNaN(sD.getTime()) ? String(sD.getDate()) : formData.dueDayOfMonth;
+    const effectiveDue = formData.dueDayOfMonth || parsedDueFromStart || "26";
+    const elapsed = getElapsedMonths(newDate, effectiveDue, Math.max(newTenure * 12, 360));
     const inst = Number(formData.installmentAmount || 0);
 
-    setFormData(prev => ({
-      ...prev,
-      startDate: newDate,
-      maturityDate: newMatDate,
-      tenureYears: String(newTenure),
-      isOldOngoingAccount: prev.isOldOngoingAccount || elapsed > 0,
-      alreadyPaidCount: prev.alreadyPaidCount ? prev.alreadyPaidCount : (elapsed > 0 ? String(elapsed) : ""),
-      alreadyDepositedAmount: prev.alreadyDepositedAmount ? prev.alreadyDepositedAmount : (elapsed > 0 && inst > 0 ? String(elapsed * inst) : "")
-    }));
+    setFormData(prev => {
+      const shouldAutoCalc = prev.autoPaidTillToday !== false || !prev.alreadyPaidCount;
+      return {
+        ...prev,
+        startDate: newDate,
+        maturityDate: newMatDate,
+        tenureYears: String(newTenure),
+        isOldOngoingAccount: prev.isOldOngoingAccount || elapsed > 0,
+        alreadyPaidCount: shouldAutoCalc ? (elapsed > 0 ? String(elapsed) : "0") : prev.alreadyPaidCount,
+        alreadyDepositedAmount: shouldAutoCalc && inst > 0 ? String(elapsed * inst) : prev.alreadyDepositedAmount
+      };
+    });
   };
 
   const handleMaturityDateChange = (newMatDate) => {
@@ -699,6 +839,7 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
   const fetchSavings = async () => {
     setLoading(true);
     try {
+      const currentCoId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
       let serverData = [];
       try {
         const res = await api.get("/api/savings");
@@ -710,10 +851,9 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
       let localData = [];
       try {
         if (typeof localStorage !== "undefined") {
-          const currentCoId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
           const candidateKeys = [
-            "vb_local_savings",
             currentCoId ? `vb_local_savings_${currentCoId}` : null,
+            "vb_local_savings",
             "savings",
             "local_savings"
           ].filter(Boolean);
@@ -722,27 +862,79 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
             if (raw) {
               try {
                 const parsed = JSON.parse(raw);
-                if (Array.isArray(parsed) && parsed.length > 0) localData.push(...parsed);
+                if (Array.isArray(parsed) && parsed.length > 0) {
+                  const coFiltered = parsed.filter(item => {
+                    if (!currentCoId || !item.companyId) return true;
+                    return String(item.companyId).trim() === currentCoId;
+                  });
+                  localData.push(...coFiltered);
+                }
               } catch (e) {}
             }
           }
         }
       } catch (e) {}
 
-      // Resilient ID extraction
+      // Smart merge: dedupe by _id / clientId / id / title+type and NEVER let a stale/stripped record overwrite a richer one
+      const normalizeItem = (raw) => {
+        if (!raw) return raw;
+        const cls = raw.classification || raw.savingsCategory || "personal";
+        return {
+          ...raw,
+          savingsType: raw.savingsType || raw.type || "RD",
+          classification: cls,
+          fundSource: raw.fundSource || raw.sourceOfFunds || "business_salary",
+          institutionName: raw.institutionName || raw.bankOrPlatform || "",
+          installmentAmount: Number(raw.installmentAmount || raw.monthlyInstallment || 0),
+          dueDayOfMonth: Number(raw.dueDayOfMonth || raw.monthlyDueDay || 26),
+          familyMember: normalizeRdFamilyMember(cls, raw.familyMember)
+        };
+      };
+
+      const scoreRichness = (it) => {
+        const instLen = Array.isArray(it?.installments) ? it.installments.length : 0;
+        const paid = Number(it?.alreadyPaidCount || 0);
+        const total = Number(it?.totalDeposited || it?.alreadyDepositedAmount || it?.principalAmount || 0);
+        return instLen * 1000 + paid * 10 + (total > 0 ? 1 : 0);
+      };
+
       const map = new Map();
-      const getSavKey = (item, idx) => String(item._id || item.id || item.accountNumber || (item.title ? `${item.title}_${item.savingsType || ''}` : '') || `sav_${idx}`);
-      (Array.isArray(serverData) ? serverData : []).forEach((item, idx) => {
-        const id = getSavKey(item, idx);
-        if (id) map.set(id, item);
-      });
-      (Array.isArray(localData) ? localData : []).forEach((item, idx) => {
-        const id = getSavKey(item, idx);
-        if (id && !map.has(id)) map.set(id, item);
-      });
+      const aliasToKey = new Map();
+
+      const mergeRecord = (rawItem, idx, preferServerId = false) => {
+        const item = normalizeItem(rawItem);
+        const aliases = [item._id, item.id, item.clientId, item.accountNumber ? `acc_${item.accountNumber}` : null].filter(Boolean).map(String);
+        let matchKey = aliases.map(a => aliasToKey.get(a)).find(Boolean);
+        if (!matchKey) {
+          matchKey = aliases[0] || (item.title ? `${item.title}_${item.savingsType || ""}` : `sav_${idx}`);
+        }
+        aliases.forEach(a => aliasToKey.set(a, matchKey));
+
+        const existing = map.get(matchKey);
+        if (!existing) {
+          map.set(matchKey, item);
+          return;
+        }
+
+        const existingScore = scoreRichness(existing);
+        const incomingScore = scoreRichness(item);
+        const canonicalIds = {
+          _id: preferServerId ? (item._id || existing._id) : (existing._id || item._id),
+          id: preferServerId ? (item._id || item.id || existing.id) : (existing._id || existing.id || item.id),
+          clientId: item.clientId || existing.clientId
+        };
+
+        if (incomingScore > existingScore) {
+          map.set(matchKey, { ...existing, ...item, ...canonicalIds });
+        } else {
+          map.set(matchKey, { ...item, ...existing, ...canonicalIds });
+        }
+      };
+
+      (Array.isArray(serverData) ? serverData : []).forEach((item, idx) => mergeRecord(item, idx, true));
+      (Array.isArray(localData) ? localData : []).forEach((item, idx) => mergeRecord(item, idx, false));
 
       const list = Array.from(map.values());
-      const currentCoId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
       const { updatedList } = await processAutoSavingsDebits(list, currentCoId, onExpenseAdded);
       const finalList = updatedList || list;
       setSavingsList(finalList);
@@ -768,31 +960,45 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
       return;
     }
 
+    const currentCoId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
     const type = formData.savingsType || "RD";
     const instAmt = Number(formData.installmentAmount || 0);
     const initDeposit = Number(formData.initialDeposit || 0);
-    const pastAmt = Number(formData.alreadyDepositedAmount || 0);
-    const pastCount = Number(formData.alreadyPaidCount || 0);
+    const dueDay = Math.min(31, Math.max(1, Number(formData.dueDayOfMonth || 26)));
 
     // Compute elapsed months up to today from Start Date
-    const elapsedMonths = getElapsedMonths(formData.startDate, formData.dueDayOfMonth, 360);
+    const elapsedMonths = getElapsedMonths(formData.startDate, dueDay, 360);
 
-    // Effective paid count: directly preserve user input (42, 36, 30, etc.)
-    const effectivePaidCount = type === "FD"
-      ? 1
-      : (pastCount > 0 ? pastCount : (pastAmt > 0 && instAmt > 0 ? Math.round(pastAmt / instAmt) : 0));
+    const pastAmtInput = Number(formData.alreadyDepositedAmount || 0);
+    const pastCountInput = Number(formData.alreadyPaidCount || 0);
+
+    // If user enabled "Auto-Calc Paid Till Today" or left paid count empty on an ongoing past RD, auto-fill from startDate till today!
+    let effectivePaidCount = 1;
+    if (type !== "FD") {
+      if (formData.autoPaidTillToday && elapsedMonths > 0) {
+        effectivePaidCount = Math.max(elapsedMonths, pastCountInput);
+      } else if (pastCountInput > 0) {
+        effectivePaidCount = pastCountInput;
+      } else if (pastAmtInput > 0 && instAmt > 0) {
+        effectivePaidCount = Math.round(pastAmtInput / instAmt);
+      } else {
+        effectivePaidCount = elapsedMonths;
+      }
+    }
 
     // Effective deposited amount
     const computedTotal = type === "FD"
-      ? (initDeposit > 0 ? initDeposit : pastAmt)
-      : (pastAmt > 0 ? pastAmt : effectivePaidCount * instAmt);
+      ? (initDeposit > 0 ? initDeposit : pastAmtInput)
+      : (formData.autoPaidTillToday && instAmt > 0
+          ? effectivePaidCount * instAmt
+          : (pastAmtInput > 0 ? pastAmtInput : effectivePaidCount * instAmt));
 
     // Compute dynamic tenure from Start Date to Maturity Date
     let calcMonthsFromMaturity = 0;
     if (formData.startDate && formData.maturityDate) {
       try {
-        const sD = new Date(formData.startDate);
-        const mD = new Date(formData.maturityDate);
+        const sD = parseYmdLocal(formData.startDate) || new Date(formData.startDate);
+        const mD = parseYmdLocal(formData.maturityDate) || new Date(formData.maturityDate);
         if (!isNaN(sD.getTime()) && !isNaN(mD.getTime()) && mD > sD) {
           calcMonthsFromMaturity = (mD.getFullYear() - sD.getFullYear()) * 12 + (mD.getMonth() - sD.getMonth());
         }
@@ -820,11 +1026,19 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
           totalDeposited: computedTotal
         });
 
-    const dueDay = Number(formData.dueDayOfMonth || 26);
     const isAutoDebitEnabled = formData.isAutoDebitEnabled !== false;
+    const normalizedMember = normalizeRdFamilyMember(formData.classification || "personal", formData.familyMember);
+
+    // Avoid double-charging current month on immediate reload when startDate->today payments are already recorded
+    const now = new Date();
+    const curMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+    const prevMDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+    const prevMonthKey = `${prevMDate.getFullYear()}-${String(prevMDate.getMonth() + 1).padStart(2, "0")}`;
 
     const payload = {
       ...formData,
+      companyId: currentCoId,
+      familyMember: normalizedMember,
       isAutoDebitEnabled,
       dueDayOfMonth: dueDay,
       tenureYears,
@@ -843,59 +1057,73 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
     setSaving(true);
     try {
       if (editingId) {
-        // Update existing account
         const existing = savingsList.find(x => (x._id || x.id) === editingId);
         let updatedInsts = Array.isArray(existing?.installments) ? [...existing.installments] : [];
 
-        // If installments are fewer than paid count, generate full date-wise passbook entries
-        if (type !== "FD" && effectivePaidCount > 0 && instAmt > 0 && (updatedInsts.length < effectivePaidCount || pastAmt !== Number(existing?.totalDeposited))) {
+        if (type !== "FD" && effectivePaidCount > 0 && instAmt > 0 && (updatedInsts.length < effectivePaidCount || computedTotal !== Number(existing?.totalDeposited))) {
           updatedInsts = generatePastInstallments(payload.startDate, effectivePaidCount, instAmt, payload.fundSource, payload.dueDayOfMonth, computedTotal);
         }
 
+        const hasCurrentMonthInInst = updatedInsts.some(x => x.monthKey === curMonthKey || String(x.date || "").startsWith(curMonthKey));
+        const derivedLastAutoMonth = existing?.lastAutoDebitMonth || (hasCurrentMonthInInst ? curMonthKey : (effectivePaidCount >= elapsedMonths && elapsedMonths > 0 ? prevMonthKey : ""));
+
         const updatePayload = {
           ...payload,
+          lastAutoDebitMonth: derivedLastAutoMonth,
           installments: updatedInsts,
           totalDeposited: computedTotal,
           currentValue: computedTotal
         };
 
+        let serverSaved = null;
         try {
-          await api.put(`/api/savings/${editingId}`, updatePayload);
+          const putRes = await api.put(`/api/savings/${editingId}`, updatePayload);
+          serverSaved = putRes?.data?.data || putRes?.data || null;
         } catch (e) {}
 
-        let local = JSON.parse(localStorage.getItem("vb_local_savings") || "[]");
-        local = local.map(x => ((x._id || x.id) === editingId ? { ...x, ...updatePayload } : x));
+        const mergedUpdated = { ...existing, ...updatePayload, ...(serverSaved?._id ? { _id: serverSaved._id } : {}) };
+        let local = JSON.parse(localStorage.getItem(currentCoId ? `vb_local_savings_${currentCoId}` : "vb_local_savings") || localStorage.getItem("vb_local_savings") || "[]");
+        local = local.map(x => ((x._id || x.id) === editingId ? mergedUpdated : x));
         localStorage.setItem("vb_local_savings", JSON.stringify(local));
+        if (currentCoId) localStorage.setItem(`vb_local_savings_${currentCoId}`, JSON.stringify(local));
       } else {
-        // Create new account
-        const newId = "sav_" + Date.now();
+        const clientId = "sav_" + Date.now();
         const pastInstallments = type !== "FD" && effectivePaidCount > 0 && instAmt > 0
           ? generatePastInstallments(payload.startDate, effectivePaidCount, instAmt, payload.fundSource, payload.dueDayOfMonth, computedTotal)
           : (type === "FD" && initDeposit > 0
               ? [{
                   amount: initDeposit,
-                  date: payload.startDate || new Date().toISOString().split("T")[0],
+                  date: payload.startDate || toLocalDateStr(),
                   sourceOfFund: payload.fundSource,
                   notes: "FD Principal Deposit / फिक्स्ड डिपॉजिट जमा"
                 }]
               : []);
 
+        const hasCurrentMonthInInst = pastInstallments.some(x => x.monthKey === curMonthKey || String(x.date || "").startsWith(curMonthKey));
+        const derivedLastAutoMonth = hasCurrentMonthInInst ? curMonthKey : (effectivePaidCount >= elapsedMonths && elapsedMonths > 0 ? prevMonthKey : "");
+
         const newRecord = {
           ...payload,
-          _id: newId,
-          id: newId,
+          _id: clientId,
+          id: clientId,
+          clientId,
+          lastAutoDebitMonth: derivedLastAutoMonth,
           createdAt: new Date().toISOString(),
           status: "ACTIVE",
           installments: pastInstallments
         };
 
+        let createdDoc = null;
         try {
-          await api.post("/api/savings", newRecord);
+          const postRes = await api.post("/api/savings", newRecord);
+          createdDoc = postRes?.data?.data || postRes?.data || null;
         } catch (e) {}
 
-        let local = JSON.parse(localStorage.getItem("vb_local_savings") || "[]");
-        local.unshift(newRecord);
+        const storedRecord = createdDoc?._id ? { ...newRecord, _id: createdDoc._id, id: createdDoc._id, clientId } : newRecord;
+        let local = JSON.parse(localStorage.getItem(currentCoId ? `vb_local_savings_${currentCoId}` : "vb_local_savings") || localStorage.getItem("vb_local_savings") || "[]");
+        local.unshift(storedRecord);
         localStorage.setItem("vb_local_savings", JSON.stringify(local));
+        if (currentCoId) localStorage.setItem(`vb_local_savings_${currentCoId}`, JSON.stringify(local));
       }
 
       setIsFormOpen(false);
@@ -912,15 +1140,22 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
     const handleOpenEdit = (item) => {
     setEditingId(item._id || item.id);
     const m = getRdMetrics(item);
-    const sDate = item.startDate ? String(item.startDate).split("T")[0] : new Date().toISOString().split("T")[0];
+    const sDate = item.startDate ? String(item.startDate).split("T")[0] : toLocalDateStr();
     const tYrs = String(m.tenureYears || item.tenureYears || "1");
+    const cls = item.classification || "personal";
+    const due = String(item.dueDayOfMonth || "26");
+    const elapsed = getElapsedMonths(sDate, due, 360);
+    const effectivePaid = m.paidCount > 0 ? m.paidCount : elapsed;
+    const instAmt = Number(item.installmentAmount || 0);
+    const effectiveAmt = m.totalDeposited > 0 ? m.totalDeposited : (effectivePaid * instAmt);
 
     setFormData({
       title: item.title || "",
       savingsType: item.savingsType || "RD",
       institutionName: item.institutionName || "",
       accountNumber: item.accountNumber || "",
-      classification: item.classification || "personal",
+      classification: cls,
+      familyMember: normalizeRdFamilyMember(cls, item.familyMember),
       fundSource: item.fundSource || "business_salary",
       frequency: item.frequency || "monthly",
       installmentAmount: String(item.installmentAmount || ""),
@@ -928,11 +1163,12 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
       interestRate: String(item.interestRate || ""),
       startDate: sDate,
       tenureYears: tYrs,
-      isOldOngoingAccount: m.paidCount > 0,
-      alreadyDepositedAmount: String(m.totalDeposited || item.alreadyDepositedAmount || ""),
-      alreadyPaidCount: String(m.paidCount || item.alreadyPaidCount || ""),
+      isOldOngoingAccount: effectivePaid > 0,
+      autoPaidTillToday: effectivePaid >= elapsed,
+      alreadyDepositedAmount: effectiveAmt > 0 ? String(effectiveAmt) : "",
+      alreadyPaidCount: effectivePaid > 0 ? String(effectivePaid) : "",
       maturityDate: item.maturityDate ? String(item.maturityDate).split("T")[0] : calculateMaturity(sDate, tYrs),
-      dueDayOfMonth: String(item.dueDayOfMonth || "26"),
+      dueDayOfMonth: due,
       isAutoDebitEnabled: item.isAutoDebitEnabled !== false,
       autoDebitFundSource: item.autoDebitFundSource || "shop_cash",
       expectedMaturityAmount: String(item.expectedMaturityAmount || (m.expectedMaturity || "")),
@@ -942,13 +1178,14 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
   };
 
   const resetForm = () => {
-    const today = new Date().toISOString().split("T")[0];
+    const today = toLocalDateStr();
     setFormData({
       title: "",
       savingsType: "RD",
       institutionName: "",
       accountNumber: "",
       classification: "personal",
+      familyMember: "Self",
       fundSource: "business_salary",
       frequency: "monthly",
       installmentAmount: "",
@@ -957,6 +1194,7 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
       startDate: today,
       tenureYears: "1",
       isOldOngoingAccount: false,
+      autoPaidTillToday: true,
       alreadyDepositedAmount: "",
       alreadyPaidCount: "",
       maturityDate: calculateMaturity(today, 1),
@@ -1258,22 +1496,32 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
     };
 
     try {
-      // If paid from shop cash drawer or business salary or business capital, record as expense/drawing!
+      // If paid from shop cash drawer, business salary/drawings, business capital, or personal RD auto-expense
+      const isBusinessRd = item.classification === "business";
+      const memberName = normalizeRdFamilyMember(item.classification || "personal", item.familyMember);
       const isShopOutflow = payData.sourceOfFund === "shop_cash" || payData.sourceOfFund === "business_salary" || payData.sourceOfFund === "business_capital";
+      const recordAsPersonalExpense = !isBusinessRd || payData.sourceOfFund === "business_salary";
       let autoExp = null;
-      if (isShopOutflow) {
+      if (isShopOutflow || recordAsPersonalExpense) {
         const currentCoId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
+        const isPersonal = !isBusinessRd;
         autoExp = {
           id: "exp_sav_" + Date.now(),
           _id: "exp_sav_" + Date.now(),
           companyId: currentCoId,
           title: `बचत RD किस्त - ${item.title}`,
-          description: `दुकान गल्ले से बचत/RD किस्त जमा: ${item.title} (किस्त राशि: ₹${instAmt})`,
+          description: isPersonal
+            ? `पर्सनल बचत/RD किस्त जमा (${memberName}): ${item.title} (राशि: ₹${instAmt})`
+            : `बिजनेस बचत/RD किस्त जमा: ${item.title} (राशि: ₹${instAmt})`,
           amount: instAmt,
-          expenseType: payData.sourceOfFund === "business_salary" ? "drawings" : "business",
+          expenseType: isPersonal ? "drawings" : "operating",
           category: "मासिक बचत व निवेश (RD/SIP/FD)",
-          familyMember: "खुद (Self)",
-          paymentMode: "CASH_DRAWER",
+          familyMember: isPersonal ? memberName : "",
+          paymentMethod: payData.sourceOfFund === "bank_transfer" ? "bank" : "cash",
+          paymentMode: payData.sourceOfFund === "bank_transfer" ? "BANK_TRANSFER" : "CASH_DRAWER",
+          isAutoRdExpense: true,
+          savingsId: String(id),
+          forMonth: String(payData.date || "").slice(0, 7),
           date: payData.date,
           createdAt: new Date().toISOString()
         };
@@ -1283,6 +1531,9 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
         let localExp = JSON.parse(localStorage.getItem("vb_local_expenses") || "[]");
         localExp.unshift(autoExp);
         localStorage.setItem("vb_local_expenses", JSON.stringify(localExp));
+        if (currentCoId) {
+          localStorage.setItem(`vb_local_expenses_${currentCoId}`, JSON.stringify(localExp));
+        }
 
         if (typeof onExpenseAdded === "function") {
           onExpenseAdded(autoExp);
@@ -1295,15 +1546,19 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
       } catch (err) {}
 
       // Update local storage
-      let local = JSON.parse(localStorage.getItem("vb_local_savings") || "[]");
+      const currentCoId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
+      let local = JSON.parse(localStorage.getItem(currentCoId ? `vb_local_savings_${currentCoId}` : "vb_local_savings") || localStorage.getItem("vb_local_savings") || "[]");
       local = local.map(s => {
         if ((s._id || s.id) === id) {
           const instList = Array.isArray(s.installments) ? [...s.installments] : [];
-          instList.push(newInst);
+          instList.push({ ...newInst, monthKey: String(payData.date || "").slice(0, 7) });
           const newTotal = Number(s.totalDeposited || 0) + instAmt;
+          const newCount = Math.max(Number(s.alreadyPaidCount || 0) + 1, instList.length);
           return {
             ...s,
             installments: instList,
+            alreadyPaidCount: newCount,
+            alreadyDepositedAmount: newTotal,
             totalDeposited: newTotal,
             currentValue: Number(s.currentValue || 0) + instAmt,
             lastPaidDate: payData.date
@@ -1312,6 +1567,9 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
         return s;
       });
       localStorage.setItem("vb_local_savings", JSON.stringify(local));
+      if (currentCoId) {
+        localStorage.setItem(`vb_local_savings_${currentCoId}`, JSON.stringify(local));
+      }
 
       setIsPayOpen(false);
       setSelectedSavingForPay(null);
@@ -1778,12 +2036,14 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
                         <div>
                           <span className="font-extrabold text-[11px] block leading-tight">
                             {item.isAutoDebitEnabled !== false
-                              ? `हर माह ${item.dueDayOfMonth || 26} तारीख को गल्ले से स्वतः कटेगा`
-                              : `मैन्युअल मोड (दुकानदार खुद जमा करेगा)`}
+                              ? `हर माह ${item.dueDayOfMonth || 26} तारीख को स्वतः जमा`
+                              : `मैन्युअल मोड (स्वयं जमा करेंगे)`}
                           </span>
                           <span className="text-[10px] text-slate-500 font-medium block">
                             {item.isAutoDebitEnabled !== false
-                              ? `दुकान खर्च में ऑटो जुड़ेगा और गल्ले से घटेगा`
+                              ? (item.classification === "business"
+                                  ? `दुकान खर्च (Operating) में स्वतः जुड़ेगा`
+                                  : `पर्सनल खर्च (${normalizeRdFamilyMember("personal", item.familyMember)}) में स्वतः जुड़ेगा`)
                               : `ऑटो-कट बंद है`}
                           </span>
                         </div>
@@ -1997,13 +2257,17 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
                 </div>
               </div>
 
-              {/* Classification & Source of Funds */}
+              {/* Classification, Personal Account Owner & Source of Funds */}
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">खाते का उद्देश्य</label>
                   <select
                     value={formData.classification}
-                    onChange={e => setFormData({ ...formData, classification: e.target.value })}
+                    onChange={e => setFormData({
+                      ...formData,
+                      classification: e.target.value,
+                      familyMember: e.target.value === "business" ? "" : (formData.familyMember || "Self")
+                    })}
                     className="w-full text-xs font-bold px-2 py-2 rounded-xl border border-slate-200 bg-slate-50"
                   >
                     <option value="personal">👤 पर्सनल बचत (Personal)</option>
@@ -2025,6 +2289,24 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
                 </div>
               </div>
 
+              {formData.classification !== "business" && (
+                <div className="bg-indigo-50/70 p-2.5 rounded-xl border border-indigo-200 flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-black text-indigo-950">👤 किसके नाम / पर्सनल खर्च में जुड़े:</span>
+                  <select
+                    value={formData.familyMember || "Self"}
+                    onChange={e => setFormData({ ...formData, familyMember: e.target.value })}
+                    className="text-xs font-black px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-white text-indigo-900"
+                  >
+                    <option value="Self">👨‍💼 खुद (Self - मेरा पर्सनल खर्च)</option>
+                    <option value="Wife">👩 पत्नी (Wife)</option>
+                    <option value="Papa">👴 पापा (Papa)</option>
+                    <option value="Mummy">👵 मम्मी (Mummy)</option>
+                    <option value="Children">🧒 बच्चे (Children)</option>
+                    <option value="Family">🏡 परिवार (Family)</option>
+                  </select>
+                </div>
+              )}
+
               {/* Amounts & Due Day */}
               <div className="grid grid-cols-2 gap-2">
                 <div>
@@ -2038,7 +2320,10 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
                     onChange={e => {
                       const val = e.target.value;
                       const inst = Number(val || 0);
-                      const elapsed = Number(formData.alreadyPaidCount || 0);
+                      const elapsed = getElapsedMonths(formData.startDate, formData.dueDayOfMonth, 360);
+                      const effectiveCount = formData.autoPaidTillToday
+                        ? Math.max(elapsed, Number(formData.alreadyPaidCount || 0))
+                        : Number(formData.alreadyPaidCount || 0);
                       const expMaturity = calculateExpectedMaturity({
                         ...formData,
                         installmentAmount: inst,
@@ -2055,7 +2340,8 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
                           ...prev,
                           installmentAmount: val,
                           initialDeposit: "0",
-                          alreadyDepositedAmount: elapsed > 0 && inst > 0 ? String(elapsed * inst) : prev.alreadyDepositedAmount,
+                          alreadyPaidCount: prev.autoPaidTillToday ? String(effectiveCount) : prev.alreadyPaidCount,
+                          alreadyDepositedAmount: effectiveCount > 0 && inst > 0 ? String(effectiveCount * inst) : prev.alreadyDepositedAmount,
                           expectedMaturityAmount: !prev.expectedMaturityAmount || Number(prev.expectedMaturityAmount) <= 0 ? (expMaturity > 0 ? String(expMaturity) : "") : prev.expectedMaturityAmount
                         }));
                       }
@@ -2076,7 +2362,17 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
                     max="31"
                     placeholder="उदा. 26"
                     value={formData.dueDayOfMonth}
-                    onChange={e => setFormData({ ...formData, dueDayOfMonth: e.target.value })}
+                    onChange={e => {
+                      const newDue = e.target.value;
+                      const inst = Number(formData.installmentAmount || 0);
+                      const elapsed = getElapsedMonths(formData.startDate, newDue, 360);
+                      setFormData(prev => ({
+                        ...prev,
+                        dueDayOfMonth: newDue,
+                        alreadyPaidCount: prev.autoPaidTillToday ? String(elapsed) : prev.alreadyPaidCount,
+                        alreadyDepositedAmount: prev.autoPaidTillToday && inst > 0 ? String(elapsed * inst) : prev.alreadyDepositedAmount
+                      }));
+                    }}
                     className="w-full text-xs font-black px-2.5 py-2 rounded-xl border border-slate-200 bg-slate-50 text-slate-800"
                   />
                   <span className="text-[10px] text-slate-500 font-medium block mt-0.5">
@@ -2148,11 +2444,30 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
                       <p className="text-[11px] text-amber-950 font-bold leading-relaxed">
                         खाता शुरुआत (<b>{formatDateDisplay(formData.startDate)}</b>) से आज तक कुल <b>{elapsedMonths} महीने</b> की किस्तें बनती हैं (₹{expectedTotal.toLocaleString("en-IN")})।
                       </p>
+                      <label className="flex items-center gap-2 text-[11px] font-black text-emerald-950 bg-emerald-100/80 px-2.5 py-1.5 rounded-lg border border-emerald-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={formData.autoPaidTillToday !== false}
+                          onChange={e => {
+                            const checked = e.target.checked;
+                            setFormData(prev => ({
+                              ...prev,
+                              autoPaidTillToday: checked,
+                              alreadyPaidCount: checked ? String(elapsedMonths) : prev.alreadyPaidCount,
+                              alreadyDepositedAmount: checked && inst > 0 ? String(elapsedMonths * inst) : prev.alreadyDepositedAmount
+                            }));
+                          }}
+                          className="accent-emerald-700 w-4 h-4"
+                        />
+                        <span>✅ शुरुआत से आज तक सभी {elapsedMonths} किस्तें भरी जा चुकी हैं</span>
+                      </label>
+
                       <button
                         type="button"
                         onClick={() => {
                           setFormData(prev => ({
                             ...prev,
+                            autoPaidTillToday: true,
                             alreadyPaidCount: String(elapsedMonths),
                             alreadyDepositedAmount: inst > 0 ? String(elapsedMonths * inst) : prev.alreadyDepositedAmount
                           }));
@@ -2180,6 +2495,7 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
                               const numCount = Math.max(0, parseInt(newCount) || 0);
                               setFormData(prev => ({
                                 ...prev,
+                                autoPaidTillToday: numCount === elapsedMonths,
                                 alreadyPaidCount: newCount,
                                 alreadyDepositedAmount: inst > 0 ? String(numCount * inst) : prev.alreadyDepositedAmount
                               }));

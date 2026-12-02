@@ -15,11 +15,17 @@ export const addExpense = async (req, res) => {
       return res.status(400).json({ success: false, message: "Company ID is missing" });
     }
     const expanceData = { ...req.body, companyId: req.companyId };
+    if (expanceData._id && !mongoose.Types.ObjectId.isValid(String(expanceData._id))) {
+      delete expanceData._id;
+    }
 
     // Strict separation: Operating / Business expenses MUST NEVER carry a familyMember string (prevents Ghar Kharch misclassification)
-    if (!expanceData.expenseType || expanceData.expenseType === 'operating') {
+    if (!expanceData.expenseType || expanceData.expenseType === 'operating' || expanceData.expenseType === 'business') {
       expanceData.expenseType = 'operating';
       expanceData.familyMember = '';
+    } else if (expanceData.expenseType === 'drawings') {
+      const rawMem = String(expanceData.familyMember || '').trim();
+      expanceData.familyMember = (!rawMem || /^(खुद\s*\(self\)|self\s*\(खुद\)|self|खुद)$/i.test(rawMem)) ? 'Self' : rawMem;
     }
 
     // Auto-deduct from Bank / UPI Account if paymentMethod is 'upi' or 'bank'
@@ -182,11 +188,12 @@ export const updateExpense = async (req, res) => {
     const updateData = { ...req.body, companyId: req.companyId };
 
     // Strict separation: Operating expenses MUST NEVER carry a familyMember
-    if (!updateData.expenseType || updateData.expenseType === 'operating') {
+    if (!updateData.expenseType || updateData.expenseType === 'operating' || updateData.expenseType === 'business') {
       updateData.expenseType = 'operating';
       updateData.familyMember = '';
     } else if (updateData.expenseType === 'drawings') {
-      updateData.familyMember = updateData.familyMember || 'Self';
+      const rawMem = String(updateData.familyMember || '').trim();
+      updateData.familyMember = (!rawMem || /^(खुद\s*\(self\)|self\s*\(खुद\)|self|खुद)$/i.test(rawMem)) ? 'Self' : rawMem;
     }
 
     const isMongoId = Boolean(id && /^[0-9a-fA-F]{24}$/.test(id));
@@ -207,6 +214,9 @@ export const updateExpense = async (req, res) => {
             familyMember: updateData.familyMember || '',
             paymentMethod: updateData.paymentMethod || 'cash',
             transactionFlow: updateData.transactionFlow || 'given',
+            isAutoRdExpense: Boolean(updateData.isAutoRdExpense),
+            savingsId: updateData.savingsId ? String(updateData.savingsId) : undefined,
+            forMonth: updateData.forMonth ? String(updateData.forMonth) : undefined,
             staffId: updateData.staffId ? String(updateData.staffId) : undefined,
             staffTransactionId: updateData.staffTransactionId ? String(updateData.staffTransactionId) : undefined
           };
