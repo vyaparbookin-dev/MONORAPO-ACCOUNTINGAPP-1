@@ -328,8 +328,9 @@ function MobileVyaparAppContent() {
     };
     ensureSession();
 
-    // Sync companyId with selectedCompany or valid user company
-    const currentCo = localStorage.getItem("companyId");
+    // Sync companyId with selectedCompany or valid user company — NEVER assign primary company to other real users
+    const isGuestSession = localStorage.getItem("isGuestMode") === "true" || (localStorage.getItem("authToken") || localStorage.getItem("token") || "").includes("demo_guest");
+    const currentCo = localStorage.getItem("selectedCompany") || localStorage.getItem("companyId");
     if (!currentCo || currentCo === "demo_company_guest" || currentCo === "my_primary_company" || currentCo === "undefined" || currentCo === "null" || currentCo.startsWith("demo_") || currentCo.startsWith("custom_co_")) {
       if (selectedCompany?._id && !selectedCompany._id.startsWith("demo_")) {
         localStorage.setItem("companyId", selectedCompany._id);
@@ -338,7 +339,7 @@ function MobileVyaparAppContent() {
         const validCoId = companies[0]._id || companies[0].id;
         localStorage.setItem("companyId", validCoId);
         localStorage.setItem("selectedCompany", validCoId);
-      } else {
+      } else if (isGuestSession) {
         localStorage.setItem("companyId", "6a8314470d93e58ad0920950");
         localStorage.setItem("selectedCompany", "6a8314470d93e58ad0920950");
       }

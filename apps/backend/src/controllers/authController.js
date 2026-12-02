@@ -5,7 +5,7 @@ import { generateToken } from "../config/jwt.js";
 import sendEmail from "../utils/emailSender.js";
 import { OAuth2Client } from 'google-auth-library';
 import Company from "../model/company.js";
-import { syncUserToSupabase } from "../services/supabaseSyncService.js";
+import { syncUserToSupabase, syncCompanyToSupabase, awaitDualWrite } from "../services/supabaseSyncService.js";
 
 const client = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 const generateOtp = () => Math.floor(100000 + Math.random() * 900000).toString();
@@ -25,39 +25,30 @@ const extractPhoneMeta = (rawPhone) => {
 
 export const resolveUserCompanies = async (user) => {
   const coConditions = [{ user: user._id }];
-  if (user.email) {
+  const userEmail = String(user.email || "").trim().toLowerCase();
+  const isRealEmail = Boolean(userEmail && !userEmail.endsWith("@vyapar.local"));
+  if (isRealEmail) {
     coConditions.push(
-      { ownerEmail: user.email.toLowerCase() },
-      { email: user.email.toLowerCase() }
+      { ownerEmail: userEmail },
+      { email: userEmail }
     );
-  }
-  if (user.phone) {
-    const rawPhone = String(user.phone).trim();
-    const numericOnly = rawPhone.replace(/[^0-9]/g, "");
-    const last10 = numericOnly.length >= 10 ? numericOnly.slice(-10) : numericOnly;
-    if (numericOnly) {
-      coConditions.push(
-        { phone: rawPhone },
-        { phone: numericOnly },
-        { phone: last10 },
-        { phone: `+91${last10}` },
-        { phone: `91${last10}` }
-      );
-    }
   }
 
   let companies = await Company.find({ $or: coConditions })
-    .select('_id name user ownerName ownerEmail phone industryType businessType address gstin isDemo')
+    .select('_id name user ownerName ownerEmail phone industryType businessType modulesEnabled address gstNumber upiId isDemo')
+    .sort({ createdAt: 1 })
     .lean();
 
   if (companies.length === 0 && user.companyId) {
     const directCo = await Company.findById(user.companyId)
-      .select('_id name user ownerName ownerEmail phone industryType businessType address gstin isDemo')
+      .select('_id name user ownerName ownerEmail phone industryType businessType modulesEnabled address gstNumber upiId isDemo')
       .lean();
-    if (directCo) companies = [directCo];
+    if (directCo && (!directCo.user || directCo.user.toString() === user._id.toString())) {
+      companies = [directCo];
+    }
   }
 
-  // Ensure active companyId is set on user
+  // Ensure active companyId is set strictly on this user's own company
   let activeCompany = companies.find(c => c._id?.toString() === user.companyId?.toString());
   if (!activeCompany) {
     if (companies.length > 0) {
@@ -67,14 +58,15 @@ export const resolveUserCompanies = async (user) => {
     } else {
       const newCo = new Company({
         name: `${user.name || 'My'} Business`,
-        ownerName: user.name || user.email || "Owner",
-        ownerEmail: user.email || "",
+        ownerName: user.name || (isRealEmail ? userEmail : "Owner"),
+        ownerEmail: isRealEmail ? userEmail : "",
         user: user._id,
         phone: user.phone || "",
         industryType: "general",
         businessType: ["general"],
       });
       await newCo.save();
+      await awaitDualWrite(syncCompanyToSupabase(newCo), "resolveUserCompanies");
       user.companyId = newCo._id;
       await user.save();
       companies = [newCo.toObject()];
@@ -82,9 +74,9 @@ export const resolveUserCompanies = async (user) => {
     }
   }
 
-  // Link any unlinked company to this user
+  // Only link unowned legacy companies — NEVER overwrite an existing different owner!
   for (const c of companies) {
-    if (!c.user || c.user.toString() !== user._id.toString()) {
+    if (!c.user) {
       try {
         await Company.findByIdAndUpdate(c._id, { user: user._id });
       } catch (e) {}
@@ -226,6 +218,7 @@ export const register = async (req, res) => {
       businessType: [industryType || "general"],
     });
     await company.save();
+    await awaitDualWrite(syncCompanyToSupabase(company), "registerCompany");
 
     if (!needsOtp) {
       const token = generateToken(user._id, user.companyId);
@@ -419,6 +412,7 @@ export const magicLogin = async (req, res) => {
         businessType: ["general"],
       });
       await company.save();
+      await awaitDualWrite(syncCompanyToSupabase(company), "magicOrQuickCompany");
     }
     user.isVerified = true;
     const userCompanies = await resolveUserCompanies(user);
@@ -514,6 +508,7 @@ export const quickResetPassword = async (req, res) => {
         businessType: ["general"],
       });
       await company.save();
+      await awaitDualWrite(syncCompanyToSupabase(company), "magicOrQuickCompany");
     } else {
       user.password = await bcryptjs.hash(cleanNewPassword, 10);
       user.isVerified = true;
@@ -723,6 +718,7 @@ export const googleAuth = async (req, res) => {
         user: userId,
       });
       await company.save();
+      await awaitDualWrite(syncCompanyToSupabase(company), "magicOrQuickCompany");
     }
     user.isVerified = true;
     const userCompanies = await resolveUserCompanies(user);

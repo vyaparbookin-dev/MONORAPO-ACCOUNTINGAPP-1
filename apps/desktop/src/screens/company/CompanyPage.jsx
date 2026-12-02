@@ -1,11 +1,12 @@
 import React, { useState, useEffect } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { Edit, Save, X, Building2, Mail, Phone, MapPin, FileText, Plus, Trash2, Briefcase, CreditCard, UserCheck, Share2, QrCode, Star, Gift, Percent, Video, MessageCircle, ExternalLink, Smartphone, Printer, Copy, Check, Shield } from "lucide-react";
 import api from "../../services/api";
 import { useCompany } from "../../contexts/CompanyContext";
 import { getEffectiveCompanyContacts } from "@repo/shared";
 
 const CompanyPage = () => {
+  const navigate = useNavigate();
   const { companies, selectedCompany, selectCompany, addCompany, updateCompany, deleteCompany, refetchCompanies } = useCompany();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -243,9 +244,11 @@ const CompanyPage = () => {
     try {
       if (isAdding) {
         const response = await api.post("/api/company", formData);
-        addCompany(response.company || response);
+        const createdCo = response?.company || response?.data?.company || response;
+        addCompany(createdCo, true);
+        if (refetchCompanies) refetchCompanies();
         setIsAdding(false);
-        alert("Company added successfully!");
+        alert("नया बिज़नेस सफलतापूर्वक जुड़ गया और सक्रिय हो गया!");
       } else {
         const response = await api.put(`/api/company/${selectedCompany._id}`, formData);
         updateCompany(response.company || response);
@@ -254,7 +257,7 @@ const CompanyPage = () => {
       }
     } catch (err) {
       console.error("Failed to save company:", err);
-      alert("Failed to save company");
+      alert(err?.message || "Failed to save company");
     }
   };
 
@@ -809,12 +812,12 @@ const CompanyPage = () => {
             key={company._id}
             onClick={() => {
               selectCompany(company);
-              // Flush stale cache and hard reload to prevent ghost data
               localStorage.setItem("companyId", company._id);
+              localStorage.setItem("selectedCompany", company._id);
               localStorage.setItem("companyName", company.name);
               localStorage.removeItem("categories");
               localStorage.removeItem("subCategories");
-              window.location.href = "/dashboard";
+              navigate("/dashboard");
             }}
             className={`p-4 border rounded-lg cursor-pointer transition relative group ${
               selectedCompany && selectedCompany._id === company._id

@@ -652,9 +652,11 @@ export const syncCompanyToSupabase = async (company) => {
   if (!supabase || !company || !company.name) return;
   try {
     const cUuid = mongoIdToUuid(company._id || company.id);
-    const bTypeText = Array.isArray(company.businessType)
-      ? company.businessType.join(", ")
-      : (company.businessType || "");
+    const bTypeArr = Array.isArray(company.businessType)
+      ? company.businessType.map((v) => String(v || "").trim()).filter(Boolean)
+      : (typeof company.businessType === "string" && company.businessType.trim()
+          ? company.businessType.split(",").map((s) => s.trim()).filter(Boolean)
+          : []);
     const payload = {
       id: cUuid,
       name: company.name,
@@ -664,7 +666,7 @@ export const syncCompanyToSupabase = async (company) => {
       pan_number: company.panNumber || company.pan || null,
       address: company.address || null,
       upi_id: company.upiId || null,
-      business_type: bTypeText || null,
+      business_type: bTypeArr,
       industry_type: company.industryType || null,
       gst_type: company.gstType || null,
       ownership_type: company.ownershipType || null,

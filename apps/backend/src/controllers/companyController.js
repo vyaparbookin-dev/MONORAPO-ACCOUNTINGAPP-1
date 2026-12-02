@@ -1,23 +1,47 @@
 import mongoose from 'mongoose';
 import Company from "../model/company.js";
+import User from "../model/user.js";
 import Lead from "../model/lead.js";
 import { supabase } from "../config/supabase.js";
 import { syncCompanyToSupabase, awaitDualWrite } from "../services/supabaseSyncService.js";
 import { getCompaniesFromSupabase, getCompanyByIdFromSupabase } from "../services/supabaseReadService.js";
 import { normalizeOfficeContacts } from "../utils/companyContacts.js";
+import { isCompanyOwnedByUser, buildUserCompanyOwnerFilter } from "../middleware/authmiddleware.js";
 
 export const addCompany = async (req, res) => {
   try {
+    if (req.user?.isGuest) {
+      return res.status(403).json({ success: false, message: "गेस्ट मोड में नई कंपनी नहीं बनाई जा सकती। कृपया लॉगिन करें।" });
+    }
     const userId = req.user?._id || req.user?.id;
+    const rawEmail = String(req.user?.email || "").trim().toLowerCase();
+    const isRealUserEmail = Boolean(rawEmail && !rawEmail.endsWith("@vyapar.local"));
     const { modulesEnabled, activeModules, linkedModules, officeContacts, ...restBody } = req.body || {};
+
+    const cleanIndustry = String(restBody.industryType || "general").trim();
+    const normalizedBusinessType = Array.isArray(restBody.businessType)
+      ? restBody.businessType.filter(Boolean)
+      : restBody.businessType
+        ? [String(restBody.businessType).trim()]
+        : [cleanIndustry || "retail"];
+
     const companyData = {
       ...restBody,
+      industryType: cleanIndustry,
+      businessType: normalizedBusinessType.length > 0 ? normalizedBusinessType : ["retail"],
+      ownerName: restBody.ownerName || req.user?.name || "Owner",
+      ownerEmail: isRealUserEmail ? rawEmail : (restBody.ownerEmail || ""),
       officeContacts: normalizeOfficeContacts(officeContacts),
       modulesEnabled: Array.isArray(modulesEnabled) ? modulesEnabled : Array.isArray(activeModules) ? activeModules : Array.isArray(linkedModules) ? linkedModules : [],
       user: userId
     };
     const company = new Company(companyData);
     await company.save();
+
+    // If user didn't have a primary companyId yet, attach this one
+    if (userId && mongoose.Types.ObjectId.isValid(userId) && !req.user?.companyId) {
+      await User.findByIdAndUpdate(userId, { $set: { companyId: company._id } }).catch(() => {});
+    }
 
     // Awaited Dual-Write to Supabase (deterministic UUID + full industry/business metadata)
     await awaitDualWrite(syncCompanyToSupabase(company), "addCompany");
@@ -30,79 +54,60 @@ export const addCompany = async (req, res) => {
 
 export const listCompanies = async (req, res) => {
   try {
+    if (req.user?.isGuest) {
+      return res.json({ success: true, companies: [] });
+    }
+
     const userId = req.user?._id || req.user?.id;
-    const userEmail = req.user?.email?.toLowerCase();
-    
+    const userEmail = String(req.user?.email || "").trim().toLowerCase();
+    const isRealEmail = Boolean(userEmail && !userEmail.endsWith("@vyapar.local"));
+
     console.log("[Company Debug] listCompanies for userId:", userId?.toString?.() || userId, "email:", userEmail);
 
-    const queryConditions = [];
-    if (userId && mongoose.Types.ObjectId.isValid(userId)) {
-      queryConditions.push({ user: new mongoose.Types.ObjectId(userId) });
-    }
-    if (userEmail) {
-      queryConditions.push({ ownerEmail: userEmail });
-      queryConditions.push({ email: userEmail });
-    }
+    const queryConditions = buildUserCompanyOwnerFilter(req.user);
 
-    let companies = await Company.find(
-      queryConditions.length > 0 ? { $or: queryConditions } : {}
-    ).lean();
+    let companies = queryConditions.length > 0
+      ? await Company.find({ $or: queryConditions }).sort({ createdAt: 1 }).lean()
+      : [];
 
-    // Supabase fallback if Mongo returned empty for this user
-    if ((!companies || companies.length === 0) && userEmail) {
+    // Supabase fallback ONLY for this authenticated user's real email if Mongo returned empty
+    if ((!companies || companies.length === 0) && isRealEmail) {
       const sbCompanies = await getCompaniesFromSupabase({ email: userEmail });
       if (Array.isArray(sbCompanies) && sbCompanies.length > 0) {
         companies = sbCompanies;
       }
     }
 
-    // Fail-safe: Always ensure primary Ganesh Hardware (6a8314470d93e58ad0920950) is included if none found
-    if (!companies || companies.length === 0) {
-      const defaultCo =
-        (await Company.findById("6a8314470d93e58ad0920950").lean().catch(() => null)) ||
-        (await getCompanyByIdFromSupabase("6a8314470d93e58ad0920950"));
-      if (defaultCo) companies = [defaultCo];
-    }
-
-    console.log("[Company Debug] Found companies count:", (companies || []).length);
+    // Never return another tenant's company: if user has 0 companies, provision a clean personal company or return empty
+    console.log("[Company Debug] Found owned companies count:", (companies || []).length);
     res.json({ success: true, companies: companies || [] });
   } catch (error) {
     console.error("🔴 listCompanies Error:", error.message);
-    const fallbackCo =
-      (await getCompanyByIdFromSupabase("6a8314470d93e58ad0920950")) ||
-      (await Company.findById("6a8314470d93e58ad0920950").lean().catch(() => null));
-    res.json({ success: true, companies: fallbackCo ? [fallbackCo] : [] });
+    res.status(500).json({ success: false, companies: [], error: error.message });
   }
 };
 
 export const getCompany = async (req, res) => {
   try {
-    const userId = req.user?._id || req.user?.id;
-    const userEmail = req.user?.email?.toLowerCase();
-    
-    const queryConditions = [];
-    if (userId && mongoose.Types.ObjectId.isValid(userId)) {
-      queryConditions.push({ user: new mongoose.Types.ObjectId(userId) });
-    }
-    if (userEmail) {
-      queryConditions.push({ ownerEmail: userEmail });
-      queryConditions.push({ email: userEmail });
+    if (req.user?.isGuest) {
+      return res.status(403).json({ success: false, message: "Unauthorized guest access" });
     }
 
     let company = null;
     if (mongoose.Types.ObjectId.isValid(req.params.id)) {
-      company = await Company.findOne({
-        _id: req.params.id,
-        ...(queryConditions.length > 0 ? { $or: queryConditions } : {})
-      }).lean();
+      const candidate = await Company.findById(req.params.id).lean();
+      if (candidate && isCompanyOwnedByUser(candidate, req.user)) {
+        company = candidate;
+      } else if (candidate) {
+        return res.status(403).json({ success: false, message: "आप इस बिज़नेस को एक्सेस नहीं कर सकते।" });
+      }
     }
 
     if (!company) {
-      company = await getCompanyByIdFromSupabase(req.params.id);
-    }
-
-    if (!company) {
-      company = await Company.findById("6a8314470d93e58ad0920950").lean().catch(() => null);
+      const sbCo = await getCompanyByIdFromSupabase(req.params.id);
+      if (sbCo && isCompanyOwnedByUser(sbCo, req.user)) {
+        company = sbCo;
+      }
     }
 
     if (!company) return res.status(404).json({ success: false, message: 'Company not found' });
@@ -114,7 +119,18 @@ export const getCompany = async (req, res) => {
 
 export const updateCompany = async (req, res) => {
   try {
-    const userId = req.user?._id || req.user?.id;
+    if (req.user?.isGuest) {
+      return res.status(403).json({ success: false, message: "गेस्ट मोड में बिज़नेस एडिट नहीं किया जा सकता।" });
+    }
+
+    const existing = mongoose.Types.ObjectId.isValid(req.params.id)
+      ? await Company.findById(req.params.id).lean()
+      : null;
+    if (!existing) return res.status(404).json({ success: false, message: 'Company not found' });
+    if (!isCompanyOwnedByUser(existing, req.user)) {
+      return res.status(403).json({ success: false, message: 'आप केवल अपने ही बिज़नेस की जानकारी बदल सकते हैं।' });
+    }
+
     const { name, email, phone, alternatePhone, alternatePhone2, gstType, industryType, ownershipType, gstNumber, address, upiId, customQrCode, businessType, modulesEnabled, activeModules, linkedModules, website, panNumber, bankName, accountName, accountNumber, ifscCode, caName, caPhone, invoiceThemeColor, invoiceTemplateType, logo, theme, notifications, enableGst, googleReviewUrl, instagramUrl, facebookUrl, youtubeUrl, whatsappBusinessNumber, callingContactNumber, officeContacts, hidePrimaryPhoneOnDocs, mapLocationUrl, reviewRewardCouponCode, reviewRewardCouponDiscount } = req.body;
     
     let finalEnableGst = enableGst;
@@ -125,8 +141,8 @@ export const updateCompany = async (req, res) => {
     if (hidePrimaryPhoneOnDocs !== undefined) updateData.hidePrimaryPhoneOnDocs = Boolean(hidePrimaryPhoneOnDocs);
     if (finalEnableGst !== undefined) updateData.enableGst = finalEnableGst;
 
-    const company = await Company.findOneAndUpdate(
-      { _id: req.params.id, user: userId },
+    const company = await Company.findByIdAndUpdate(
+      req.params.id,
       { $set: updateData },
       { new: true, runValidators: true }
     );
@@ -142,9 +158,27 @@ export const updateCompany = async (req, res) => {
 
 export const deleteCompany = async (req, res) => {
   try {
-    const userId = req.user?._id || req.user?.id;
-    const company = await Company.findOneAndDelete({ _id: req.params.id, user: userId });
+    if (req.user?.isGuest) {
+      return res.status(403).json({ success: false, message: "Guest mode cannot delete companies" });
+    }
+    const existing = mongoose.Types.ObjectId.isValid(req.params.id)
+      ? await Company.findById(req.params.id).lean()
+      : null;
+    if (!existing) return res.status(404).json({ success: false, message: 'Company not found' });
+    if (!isCompanyOwnedByUser(existing, req.user)) {
+      return res.status(403).json({ success: false, message: 'Unauthorized: You do not own this company' });
+    }
+
+    const company = await Company.findByIdAndDelete(req.params.id);
     if (!company) return res.status(404).json({ success: false, message: 'Company not found' });
+
+    // Reassign user's primary companyId to their next available company if deleted
+    const userId = req.user?._id || req.user?.id;
+    if (userId && String(req.user?.companyId || "") === String(req.params.id)) {
+      const nextCo = await Company.findOne({ user: userId }).sort({ createdAt: 1 }).lean();
+      await User.findByIdAndUpdate(userId, { $set: { companyId: nextCo ? nextCo._id : null } }).catch(() => {});
+    }
+
     res.json({ success: true, message: 'Company deleted successfully' });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });

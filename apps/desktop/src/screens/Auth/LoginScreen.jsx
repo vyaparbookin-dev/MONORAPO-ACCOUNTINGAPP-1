@@ -26,14 +26,14 @@ export default function LoginScreen() {
     localStorage.removeItem("isDemoActive");
     localStorage.removeItem("real_backup_companyId");
 
-    // Clean stale offline cache from previous user sessions to ensure strict multi-tenant isolation
-    const legacyKeysToWipe = [
+    const staleKeysToWipe = [
+      "companyId", "selectedCompany", "categories", "subCategories",
       "vb_local_manual_bills", "vb_local_parties", "vb_local_expenses",
       "vb_local_products", "vb_local_purchases", "vb_local_party_txs",
       "vb_local_pagarbook_summary", "vb_local_bank_accounts",
       "bills", "parties", "expenses", "products", "inventory", "sales", "local_bills"
     ];
-    legacyKeysToWipe.forEach(k => {
+    staleKeysToWipe.forEach(k => {
       try { localStorage.removeItem(k); } catch (e) {}
     });
 
@@ -50,7 +50,7 @@ export default function LoginScreen() {
         company: rawCoId,
       };
 
-      if (rawCoId && rawCoId !== "6a8314470d93e58ad0920950" && rawCoId !== "demo_company_guest") {
+      if (rawCoId && rawCoId !== "demo_company_guest") {
         localStorage.setItem("companyId", String(rawCoId));
         localStorage.setItem("selectedCompany", String(rawCoId));
       } else {

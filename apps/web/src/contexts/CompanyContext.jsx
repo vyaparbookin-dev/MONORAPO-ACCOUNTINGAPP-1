@@ -108,9 +108,27 @@ export const CompanyProvider = ({ children }) => {
       fetchCompanies();
     };
 
+    const handleAuthChanged = (ev) => {
+      const action = ev?.detail?.type;
+      if (action === "logout") {
+        setCompanies([]);
+        setSelectedCompany(null);
+        setLoading(false);
+        return;
+      }
+      setCompanies([]);
+      setSelectedCompany(null);
+      setLoading(true);
+      fetchCompanies();
+    };
+
     checkAndFetch();
     window.addEventListener("storage", checkAndFetch);
-    return () => window.removeEventListener("storage", checkAndFetch);
+    window.addEventListener("vb-auth-changed", handleAuthChanged);
+    return () => {
+      window.removeEventListener("storage", checkAndFetch);
+      window.removeEventListener("vb-auth-changed", handleAuthChanged);
+    };
   }, []);
 
   const fetchCompanies = async () => {
@@ -162,83 +180,38 @@ export const CompanyProvider = ({ children }) => {
         const candidateCompanies = realCompanies.length > 0 ? realCompanies : serverCompanies;
         setCompanies(candidateCompanies);
 
-        // Check user object in localStorage for default companyId
-        let defaultCompanyId = localStorage.getItem("companyId") || localStorage.getItem("selectedCompany");
+        // Priority: 1. Explicit active switch in localStorage (if owned), 2. user.companyId, 3. first owned company
+        const explicitSelectedId = String(localStorage.getItem("selectedCompany") || localStorage.getItem("companyId") || "").trim();
+        let userDefaultCoId = "";
         try {
           const userStr = localStorage.getItem("user");
           if (userStr) {
             const u = JSON.parse(userStr);
-            if (u.companyId) defaultCompanyId = u.companyId;
+            if (u.companyId) userDefaultCoId = String(u.companyId).trim();
           }
         } catch (e) {}
 
-        const storedCoId = String(defaultCompanyId || '').trim();
-        const matchedCo = candidateCompanies.find(c => 
-          (c._id || c.id)?.toString() === storedCoId ||
-          (c._id || c.id)?.toString() === String(defaultCompanyId || '') ||
-          c.name === storedCoId
-        ) || candidateCompanies.find(c => !(c._id || c.id || '').toString().startsWith('demo_')) || candidateCompanies[0];
+        const matchedExplicit = explicitSelectedId
+          ? candidateCompanies.find(c => (c._id || c.id)?.toString() === explicitSelectedId || c.name === explicitSelectedId)
+          : null;
+        const matchedUserDefault = !matchedExplicit && userDefaultCoId
+          ? candidateCompanies.find(c => (c._id || c.id)?.toString() === userDefaultCoId)
+          : null;
+
+        const matchedCo = matchedExplicit || matchedUserDefault || candidateCompanies[0];
 
         setSelectedCompany(matchedCo);
-        localStorage.setItem("companyId", matchedCo._id || matchedCo.id);
-        localStorage.setItem("selectedCompany", matchedCo._id || matchedCo.id);
-      } else {
-        // Check if user is logged in
-        let userCo = null;
-        try {
-          const userStr = localStorage.getItem("user");
-          if (userStr) {
-            const u = JSON.parse(userStr);
-            if (u.companyId || u._id) {
-              userCo = {
-                _id: u.companyId || `co_${u._id}`,
-                name: u.businessName || `${u.name || 'मेरी'} दुकान`,
-                phone: u.phone || "",
-                businessType: u.businessType || "Hardware & Building Materials",
-                industryType: u.industryType || "hardware",
-                isDemo: false
-              };
-            }
-          }
-        } catch (e) {}
-
-        if (userCo) {
-          setCompanies([userCo]);
-          setSelectedCompany(userCo);
-          localStorage.setItem("companyId", userCo._id);
-        } else {
-          setCompanies([]);
-          setSelectedCompany(null);
-        }
-      }
-    } catch (error) {
-      console.warn('[CompanyContext] Error fetching companies:', error);
-      let userCo = null;
-      try {
-        const userStr = localStorage.getItem("user");
-        if (userStr) {
-          const u = JSON.parse(userStr);
-          if (u.companyId || u._id) {
-            userCo = {
-              _id: u.companyId || `co_${u._id}`,
-              name: u.businessName || `${u.name || 'मेरी'} दुकान`,
-              phone: u.phone || "",
-              businessType: u.businessType || "Hardware & Building Materials",
-              industryType: u.industryType || "hardware",
-              isDemo: false
-            };
-          }
-        }
-      } catch (e) {}
-
-      if (userCo) {
-        setCompanies([userCo]);
-        setSelectedCompany(userCo);
-        localStorage.setItem("companyId", userCo._id);
+        const resolvedId = String(matchedCo._id || matchedCo.id || "");
+        localStorage.setItem("companyId", resolvedId);
+        localStorage.setItem("selectedCompany", resolvedId);
       } else {
         setCompanies([]);
         setSelectedCompany(null);
       }
+    } catch (error) {
+      console.warn('[CompanyContext] Error fetching companies:', error);
+      setCompanies([]);
+      setSelectedCompany(null);
     } finally {
       setLoading(false);
     }
@@ -251,15 +224,36 @@ export const CompanyProvider = ({ children }) => {
 
     setSelectedCompany(fullCompany);
     if (coId) {
-      localStorage.setItem("companyId", coId);
-      localStorage.setItem("selectedCompany", coId);
+      localStorage.setItem("companyId", String(coId));
+      localStorage.setItem("selectedCompany", String(coId));
+      try {
+        localStorage.removeItem("categories");
+        localStorage.removeItem("subCategories");
+      } catch (e) {}
     }
   };
 
-  const addCompany = (company) => {
+  const addCompany = (company, makeActive = true) => {
     if (!company) return false;
-    setCompanies(prev => Array.isArray(prev) ? [...prev, company] : [company]);
-    if (!selectedCompany) setSelectedCompany(company);
+    const newId = String(company._id || company.id || "");
+    setCompanies(prev => {
+      const list = Array.isArray(prev) ? prev : [];
+      if (newId && list.some(c => String(c._id || c.id || "") === newId)) {
+        return list.map(c => String(c._id || c.id || "") === newId ? company : c);
+      }
+      return [...list, company];
+    });
+    if (makeActive || !selectedCompany) {
+      setSelectedCompany(company);
+      if (newId) {
+        localStorage.setItem("companyId", newId);
+        localStorage.setItem("selectedCompany", newId);
+        try {
+          localStorage.removeItem("categories");
+          localStorage.removeItem("subCategories");
+        } catch (e) {}
+      }
+    }
     return true;
   };
 

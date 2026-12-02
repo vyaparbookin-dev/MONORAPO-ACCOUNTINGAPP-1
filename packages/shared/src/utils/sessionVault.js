@@ -127,6 +127,11 @@ export const persistAuthSession = ({ token, user, companyId } = {}) => {
     if (typeof navigator !== "undefined" && navigator.storage?.persist) {
       navigator.storage.persist().catch(() => {});
     }
+    if (typeof window !== "undefined" && window.dispatchEvent) {
+      try {
+        window.dispatchEvent(new CustomEvent("vb-auth-changed", { detail: { type: "login", companyId: companyId || null } }));
+      } catch (e) {}
+    }
   } catch (e) {}
 };
 
@@ -204,5 +209,10 @@ export const clearAuthSession = () => {
     setCookie("vb_auth_co", "", 0);
     setCookie("vb_auth_user", "", 0);
     idbClearSession();
+    if (typeof window !== "undefined" && window.dispatchEvent) {
+      try {
+        window.dispatchEvent(new CustomEvent("vb-auth-changed", { detail: { type: "logout" } }));
+      } catch (e) {}
+    }
   } catch (e) {}
 };

@@ -49,6 +49,7 @@ import { SecurityTracker, restoreAuthSessionSync, restoreAuthSessionAsync, clear
 import CloudSyncToggel from "./CloudSyncToggel";
 import LanguageSwitchButton from "./LanguageSwitchButton";
 import { getBusinessSidebarMenu } from "../utils/businessMode";
+import api from "../services/api";
 
 // Resilient Page-Level Error Boundary to protect sidebar & topbar navigation
 class ContentErrorBoundary extends React.Component {
@@ -113,7 +114,7 @@ export default function DashboardLayout() {
   const [user, setUser] = useState(null);
   const navigate = useNavigate();
   const location = useLocation();
-  const { companies, selectedCompany, selectCompany, loading, enterDemoModule, exitDemoModule, allDemoCompanies } = useCompany() || {};
+  const { companies, selectedCompany, selectCompany, addCompany, loading, enterDemoModule, exitDemoModule, allDemoCompanies } = useCompany() || {};
   const { t, isEnglish } = useLanguage();
 
   useEffect(() => {
@@ -152,24 +153,34 @@ export default function DashboardLayout() {
     }
   }, [companies, selectedCompany]);
 
-  const handleQuickCreateBusiness = (e) => {
+  const handleQuickCreateBusiness = async (e) => {
     e.preventDefault();
     if (!newBusinessForm.name.trim()) return alert("कृपया व्यापार का नाम दर्ज करें!");
-    
-    const newCo = {
-      _id: `custom_co_${Date.now()}`,
-      name: newBusinessForm.name.trim(),
-      industryType: newBusinessForm.industryType,
-      businessType: newBusinessForm.industryType,
-      address: newBusinessForm.address.trim() || "Local Market",
-      phone: newBusinessForm.phone.trim() || "9876543210",
-      gstin: "07AAAAA0000A1Z5"
-    };
 
-    selectCompany(newCo);
-    setShowQuickCreateBusinessModal(false);
-    setNewBusinessForm({ name: "", industryType: "restaurant", address: "", phone: "" });
-    alert(`🎉 "${newCo.name}" सफलतापूर्वक बन गया और एक्टिव हो गया!`);
+    try {
+      const payload = {
+        name: newBusinessForm.name.trim(),
+        industryType: newBusinessForm.industryType,
+        businessType: [newBusinessForm.industryType || "retail"],
+        address: newBusinessForm.address.trim() || "Local Market",
+        phone: newBusinessForm.phone.trim() || "9876543210"
+      };
+      const res = await api.post("/api/company", payload);
+      const createdCo = res?.company || res?.data?.company || res?.data || res;
+      if (!createdCo || !createdCo._id) {
+        return alert(res?.message || "नया बिज़नेस सेव करने में समस्या आई। कृपया पुनः प्रयास करें।");
+      }
+      if (addCompany) {
+        addCompany(createdCo, true);
+      } else {
+        selectCompany(createdCo);
+      }
+      setShowQuickCreateBusinessModal(false);
+      setNewBusinessForm({ name: "", industryType: "restaurant", address: "", phone: "" });
+      alert(`🎉 "${createdCo.name}" सफलतापूर्वक बन गया और एक्टिव हो गया!`);
+    } catch (err) {
+      alert(err?.message || "नया बिज़नेस बनाने में त्रुटि हुई!");
+    }
   };
 
   const handleLogout = () => {

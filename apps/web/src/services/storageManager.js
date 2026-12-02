@@ -91,9 +91,11 @@ class StorageManager {
    * Generates a deterministic, company-scoped storage key
    */
   getKey(entity, companyId) {
-    let cid = String(companyId || (typeof localStorage !== "undefined" ? localStorage.getItem("companyId") : "") || "default").trim();
+    const lsToken = typeof localStorage !== "undefined" ? (localStorage.getItem("authToken") || localStorage.getItem("token") || "") : "";
+    const isGuest = (typeof localStorage !== "undefined" && localStorage.getItem("isGuestMode") === "true") || lsToken.includes("demo_guest");
+    let cid = String(companyId || (typeof localStorage !== "undefined" ? (localStorage.getItem("selectedCompany") || localStorage.getItem("companyId")) : "") || "default").trim();
     if (!cid || cid === "default" || cid === "demo_company_guest" || cid === "my_primary_company" || cid.startsWith("demo_") || cid.startsWith("custom_co_")) {
-      cid = "6a8314470d93e58ad0920950";
+      cid = isGuest ? "6a8314470d93e58ad0920950" : "isolated_pending";
     }
     return `vb_v2_${cid}_${entity}`;
   }

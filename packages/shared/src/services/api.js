@@ -596,18 +596,26 @@ api.interceptors.request.use(async (config) => {
   }
   
   let token = (await getStorage("authToken")) || (await getStorage("token"));
-  let rawCompanyId = (await getStorage("companyId")) || (await getStorage("selectedCompany"));
+  let rawCompanyId = (await getStorage("selectedCompany")) || (await getStorage("companyId"));
 
-  // Use transient guest fallback header if missing — NEVER overwrite authToken in storage!
+  const isGuestMode = typeof localStorage !== 'undefined' && localStorage.getItem("isGuestMode") === "true";
+
+  // Use transient guest fallback header ONLY when in explicit Guest/Demo mode
   if (!token || token === "null" || token === "undefined") {
     token = "demo_guest_token_2026_valid";
   }
   config.headers.Authorization = `Bearer ${token}`;
 
+  const isGuestSession = isGuestMode || token.includes("demo_guest");
   const DEFAULT_PRIMARY_COMPANY_ID = "6a8314470d93e58ad0920950";
-  // Default to primary company if guest token is active and no company is set or demo company
-  if (!rawCompanyId || rawCompanyId === "my_primary_company" || rawCompanyId === "demo_company_guest" || (typeof rawCompanyId === 'string' && (rawCompanyId.startsWith("demo_") || rawCompanyId.startsWith("custom_co_")))) {
-    rawCompanyId = DEFAULT_PRIMARY_COMPANY_ID;
+
+  // STRICT TENANT ISOLATION: NEVER inject primary company ID for authenticated real users
+  if (isGuestSession) {
+    if (!rawCompanyId || rawCompanyId === "my_primary_company" || rawCompanyId === "demo_company_guest" || (typeof rawCompanyId === 'string' && (rawCompanyId.startsWith("demo_") || rawCompanyId.startsWith("custom_co_")))) {
+      rawCompanyId = DEFAULT_PRIMARY_COMPANY_ID;
+    }
+  } else if (typeof rawCompanyId === 'string' && (rawCompanyId === "my_primary_company" || rawCompanyId === "demo_company_guest" || rawCompanyId.startsWith("demo_") || rawCompanyId.startsWith("custom_co_"))) {
+    rawCompanyId = "";
   }
 
   let companyId = rawCompanyId;

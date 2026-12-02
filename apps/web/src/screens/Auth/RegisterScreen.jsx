@@ -34,18 +34,22 @@ export default function RegisterScreen() {
 
     localStorage.removeItem("isGuestMode");
     localStorage.removeItem("isDemoActive");
+    localStorage.removeItem("companyId");
+    localStorage.removeItem("selectedCompany");
+    localStorage.removeItem("categories");
+    localStorage.removeItem("subCategories");
     localStorage.setItem("authToken", token);
     localStorage.setItem("token", token);
     localStorage.setItem("last_login_timestamp", String(Date.now()));
 
     if (userObj) {
       const rawCoId = userObj.companyId || userObj.company;
-      localStorage.setItem("user", JSON.stringify({ ...userObj, _id: userObj._id || userObj.id, companyId: rawCoId }));
-      persistAuthSession({ token, user: { ...userObj, _id: userObj._id || userObj.id, companyId: rawCoId }, companyId: rawCoId });
       if (rawCoId) {
         localStorage.setItem("companyId", String(rawCoId));
         localStorage.setItem("selectedCompany", String(rawCoId));
       }
+      localStorage.setItem("user", JSON.stringify({ ...userObj, _id: userObj._id || userObj.id, companyId: rawCoId }));
+      persistAuthSession({ token, user: { ...userObj, _id: userObj._id || userObj.id, companyId: rawCoId }, companyId: rawCoId });
     } else {
       persistAuthSession({ token });
     }
