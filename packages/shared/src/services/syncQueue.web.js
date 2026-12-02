@@ -14,7 +14,10 @@ const isElectron = typeof window !== 'undefined' && !!window.electron;
 const getQueue = async () => {
   try {
     if (isElectron && window.electron?.db?.getSyncQueue) {
-      return await window.electron.db.getSyncQueue();
+      try {
+        const ipcQueue = await window.electron.db.getSyncQueue();
+        if (Array.isArray(ipcQueue) && ipcQueue.length > 0) return ipcQueue;
+      } catch (ipcErr) {}
     }
 
     const queue = readLocalJson(['sync_queue', 'vb_offline_sync_queue'], []);
@@ -26,12 +29,15 @@ const getQueue = async () => {
 };
 
 const saveQueue = async (queue) => {
+  const safeQueue = Array.isArray(queue) ? queue : [];
   try {
+    // Always keep localStorage mirrored as resilient secondary backup
+    writeLocalJson(['sync_queue', 'vb_offline_sync_queue'], safeQueue);
     if (isElectron && window.electron?.db?.saveSyncQueue) {
-      return await window.electron.db.saveSyncQueue(queue);
+      try {
+        await window.electron.db.saveSyncQueue(safeQueue);
+      } catch (ipcErr) {}
     }
-
-    writeLocalJson(['sync_queue', 'vb_offline_sync_queue'], Array.isArray(queue) ? queue : []);
   } catch (e) {
     console.error("Failed to save sync queue", e);
   }
@@ -76,24 +82,31 @@ const processQueue = async () => {
 
   console.log(`Connection restored. Processing ${queue.length} items from sync queue...`);
 
+  const deferredCustomItems = [];
   // We process one-by-one to maintain order
   while (queue.length > 0) {
     const request = queue.shift();
+    if (!request || !request.url) {
+      // Custom-typed mobile offline queue item handled by MobileVyaparApp's own processor
+      if (request && request.type) deferredCustomItems.push(request);
+      await saveQueue([...deferredCustomItems, ...queue]);
+      continue;
+    }
     try {
-      await api({ method: request.method, url: request.url, data: request.data });
+      await api({ method: request.method || 'POST', url: request.url, data: request.data });
       console.log(`Successfully synced: ${request.method} ${request.url}`);
-      await saveQueue(queue); // Save after each successful request
+      await saveQueue([...deferredCustomItems, ...queue]); // Save after each successful request
     } catch (error) {
       const status = Number(error?.status || error?.response?.status || 0);
       const isPermanentClientError = status >= 400 && status < 500 && status !== 401 && status !== 408 && status !== 429;
       if (isPermanentClientError) {
         console.warn(`Dropping permanent ${status} sync item (${request.method} ${request.url}):`, error?.message || error?.error);
-        await saveQueue(queue);
+        await saveQueue([...deferredCustomItems, ...queue]);
         continue;
       }
       console.error(`Failed to sync: ${request.method} ${request.url}. Re-queuing.`, error);
       queue.unshift(request); // Add it back to the front
-      await saveQueue(queue);
+      await saveQueue([...deferredCustomItems, ...queue]);
       isProcessing = false;
       return; // Stop processing on network/server failure to avoid data loss
     }
@@ -103,9 +116,14 @@ const processQueue = async () => {
   console.log("Sync queue processed.");
 };
 
-// Listen for online/offline status changes
+// Listen for online/offline status changes and run periodic background retry
 if (typeof window !== 'undefined') {
   window.addEventListener('online', processQueue);
+  setInterval(() => {
+    if (typeof navigator === 'undefined' || navigator.onLine) {
+      processQueue();
+    }
+  }, 30000);
 }
 
 // Initial check

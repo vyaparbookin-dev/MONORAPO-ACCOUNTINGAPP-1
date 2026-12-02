@@ -1,63 +1,57 @@
 import { db } from '../database/db.js';
 import axios from 'axios';
 
-// API क्लाइंट बनाएँ
+const CLOUD_BASE_URL = process.env.VITE_API_URL || process.env.API_BASE_URL || 'https://monorapo-accountingapp-1.onrender.com';
+
 const api = axios.create({
-  baseURL: 'http://localhost:5000', // आपका बैकएंड सर्वर URL
-  timeout: 10000, // 10 सेकंड का टाइमआउट
+  baseURL: CLOUD_BASE_URL,
+  timeout: 15000,
 });
 
 export const startSyncService = () => {
-  console.log('🚀 Background Sync Service Started');
-
-  // हर 30 सेकंड में सिंक चलाएं
+  console.log('🚀 Desktop Background Sync Service Started ->', CLOUD_BASE_URL);
   setInterval(runSync, 30 * 1000);
-  
-  // ऐप खुलते ही एक बार तुरंत चलाएं
-  runSync();
+  setTimeout(runSync, 5000);
 };
 
 const runSync = async () => {
   try {
-    // सुनिश्चित करें कि db ऑब्जेक्ट मौजूद है
-    if (!db) {
-      console.error('❌ Sync Error: Database connection is not available.');
+    if (!db) return;
+
+    // Check if auth context exists in local SQLite settings before pushing unauthenticated records
+    let authHeaders = {};
+    try {
+      const tokenRow = db.prepare("SELECT value FROM settings WHERE key = 'auth_token'").get();
+      const coRow = db.prepare("SELECT value FROM settings WHERE key = 'active_company_id'").get();
+      if (!tokenRow?.value) return; // Renderer syncQueue handles active authenticated sessions
+      authHeaders = {
+        Authorization: `Bearer ${tokenRow.value}`,
+        ...(coRow?.value ? { 'x-company-id': coRow.value } : {})
+      };
+    } catch (e) {
       return;
     }
 
-    // --- 1. CUSTOMERS SYNC ---
-    // वो कस्टमर ढूँढें जो अभी तक सिंक नहीं हुए (is_synced = 0)
-    const unsyncedCustomers = db.prepare('SELECT * FROM customers WHERE is_synced = 0').all();
+    const unsyncedCustomers = db.prepare('SELECT * FROM customers WHERE is_synced = 0 AND is_deleted = 0').all();
+    for (const customer of unsyncedCustomers) {
+      try {
+        const response = await api.post('/api/party', {
+          name: customer.name,
+          mobileNumber: customer.phone || '',
+          billingAddress: customer.address || '',
+          gstNumber: customer.gstin || '',
+          partyType: customer.party_type || 'customer',
+          openingBalance: Number(customer.balance || 0)
+        }, { headers: authHeaders });
 
-    if (unsyncedCustomers.length > 0) {
-      console.log(`🔄 Found ${unsyncedCustomers.length} unsynced customers. Syncing...`);
-
-      for (const customer of unsyncedCustomers) {
-        try {
-          // 1. सर्वर पर नया ग्राहक डेटा भेजें (POST रिक्वेस्ट)
-          const response = await api.post('/api/parties', customer);
-
-          // 2. अगर सर्वर से सफलता का संकेत मिलता है (status 200-299)
-          if (response.status >= 200 && response.status < 300) {
-            // लोकल डेटाबेस को अपडेट करें कि यह सिंक हो चुका है
-            db.prepare('UPDATE customers SET is_synced = 1 WHERE uuid = ?').run(customer.uuid);
-            console.log(`✅ Synced Customer: ${customer.name}`);
-          }
-        } catch (apiError) {
-          // अगर सर्वर से कोई एरर आता है (जैसे 400, 500, या नेटवर्क एरर)
-          const errorMessage = apiError.response ? JSON.stringify(apiError.response.data) : apiError.message;
-          console.error(`❌ Failed to sync customer ${customer.name}:`, errorMessage);
+        if (response.status >= 200 && response.status < 300) {
+          db.prepare('UPDATE customers SET is_synced = 1 WHERE uuid = ?').run(customer.uuid);
         }
+      } catch (apiError) {
+        console.warn(`⚠️ Background sync paused for ${customer.name}:`, apiError?.message);
       }
     }
-
-    // --- 2. INVOICES SYNC ---
-    // इसी तरह इनवॉइस के लिए भी लॉजिक लगेगा
-    // const unsyncedInvoices = db.prepare('SELECT * FROM invoices WHERE is_synced = 0').all();
-    // ... logic ...
-
   } catch (error) {
-    // SQLite या अन्य अप्रत्याशित एरर को यहाँ पकड़ें
-    console.error('❌ Uncaught Sync Error:', error);
+    console.error('❌ Background Sync Service Notice:', error?.message || error);
   }
 };

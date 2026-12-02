@@ -13,15 +13,21 @@ export default function CloudSyncToggel() {
   const plan = getCurrentPlan(selectedCompany);
 
   useEffect(() => {
-    const checkStatus = () => setPendingCount(syncQueue.getQueue().length);
+    let active = true;
+    const checkStatus = async () => {
+      try {
+        const q = await syncQueue.getQueue();
+        if (active) setPendingCount(Array.isArray(q) ? q.length : 0);
+      } catch (e) {}
+    };
     
     const handleOnline = async () => {
       setIsOnline(true);
       if (plan.features.cloudSync) {
         setIsSyncing(true);
         await syncQueue.processQueue();
-        checkStatus();
-        setIsSyncing(false);
+        await checkStatus();
+        if (active) setIsSyncing(false);
       }
     };
 
@@ -34,6 +40,7 @@ export default function CloudSyncToggel() {
     const interval = setInterval(checkStatus, 5000);
 
     return () => {
+      active = false;
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
       clearInterval(interval);
@@ -44,7 +51,8 @@ export default function CloudSyncToggel() {
     if (isOnline && plan.features.cloudSync) {
       setIsSyncing(true);
       await syncQueue.processQueue();
-      setPendingCount(syncQueue.getQueue().length);
+      const q = await syncQueue.getQueue();
+      setPendingCount(Array.isArray(q) ? q.length : 0);
       setIsSyncing(false);
     }
   };

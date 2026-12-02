@@ -419,6 +419,43 @@ export const setupHandlers = () => {
     db.prepare(`INSERT INTO staff_transactions (uuid, staff_uuid, type, debit, credit, notes, date, status, is_synced) VALUES (@uuid, @staff_uuid, @type, @debit, @credit, @notes, @date, @status, 0)`).run(data);
     return { success: true };
   });
+
+  // --- OFFLINE SYNC QUEUE & AUDIT HANDLERS ---
+  ipcMain.handle('db:get-sync-queue', () => {
+    try {
+      db.prepare(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)`).run();
+      const row = db.prepare(`SELECT value FROM settings WHERE key = 'offline_sync_queue'`).get();
+      if (!row?.value) return [];
+      const parsed = JSON.parse(row.value);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (e) {
+      return [];
+    }
+  });
+
+  ipcMain.handle('db:save-sync-queue', (_, queue) => {
+    try {
+      db.prepare(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)`).run();
+      const safeQueue = Array.isArray(queue) ? queue : [];
+      db.prepare(`INSERT OR REPLACE INTO settings (key, value) VALUES ('offline_sync_queue', ?)`).run(JSON.stringify(safeQueue));
+      return { success: true, count: safeQueue.length };
+    } catch (e) {
+      return { success: false, error: e.message };
+    }
+  });
+
+  ipcMain.handle('db:save-audit-log', (_, logEntry) => {
+    try {
+      db.prepare(`CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)`).run();
+      const row = db.prepare(`SELECT value FROM settings WHERE key = 'local_audit_logs'`).get();
+      const existing = row?.value ? JSON.parse(row.value) : [];
+      const nextLogs = [logEntry, ...(Array.isArray(existing) ? existing : [])].slice(0, 200);
+      db.prepare(`INSERT OR REPLACE INTO settings (key, value) VALUES ('local_audit_logs', ?)`).run(JSON.stringify(nextLogs));
+      return { success: true };
+    } catch (e) {
+      return { success: false };
+    }
+  });
 };
 
 // AUTO-INITIALIZE: Ensures handlers are registered even if main.cjs just imports this file
