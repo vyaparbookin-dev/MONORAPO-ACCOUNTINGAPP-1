@@ -88,27 +88,37 @@ export const mapSupabaseSalesToBill = (row) => ({
   updatedAt: row.updated_at
 });
 
-export const mapSupabasePartyToParty = (row) => ({
-  _id: row.id,
-  id: row.id,
-  companyId: row.company_id,
-  name: row.name,
-  partyType: row.party_type,
-  type: row.party_type,
-  mobileNumber: row.mobile_number || "",
-  phone: row.mobile_number || "",
-  address: row.billing_address || "",
-  billingAddress: row.billing_address || "",
-  gstNumber: row.gst_number || "",
-  pan: row.pan_number || "",
-  openingBalance: Number(row.opening_balance || 0),
-  currentBalance: Number(row.current_balance || 0),
-  balance: Number(row.current_balance || 0),
-  creditLimit: Number(row.credit_limit || 0),
-  isActive: Boolean(row.is_active),
-  createdAt: row.created_at,
-  updatedAt: row.updated_at
-});
+export const mapSupabasePartyToParty = (row) => {
+  const rawNotes = String(row.notes || "");
+  const opTagMatch = rawNotes.match(/\[OPDATE:(\d{4}-\d{2}-\d{2})\]/) || rawNotes.match(/बकाया दिनांक:\s*(\d{4}-\d{2}-\d{2})/);
+  const extractedOpDate = opTagMatch ? `${opTagMatch[1]}T12:00:00+05:30` : null;
+  const cleanNotes = rawNotes.replace(/\[OPDATE:\d{4}-\d{2}-\d{2}\]\s*/g, "").trim();
+  const opBal = Number(row.opening_balance || 0);
+
+  return {
+    _id: row.id,
+    id: row.id,
+    companyId: row.company_id,
+    name: row.name,
+    partyType: row.party_type,
+    type: row.party_type,
+    mobileNumber: row.mobile_number || "",
+    phone: row.mobile_number || "",
+    address: row.billing_address || "",
+    billingAddress: row.billing_address || "",
+    gstNumber: row.gst_number || "",
+    pan: row.pan_number || "",
+    openingBalance: opBal,
+    openingBalanceDate: extractedOpDate || (opBal > 0 ? row.created_at : null),
+    currentBalance: Number(row.current_balance || 0),
+    balance: Number(row.current_balance || 0),
+    creditLimit: Number(row.credit_limit || 0),
+    notes: cleanNotes,
+    isActive: Boolean(row.is_active),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+};
 
 export const mapSupabasePartyTxToTx = (row) => ({
   _id: row.id,

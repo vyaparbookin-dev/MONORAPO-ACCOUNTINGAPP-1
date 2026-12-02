@@ -1236,7 +1236,13 @@ export default function PartiesPage() {
       priceLevel: party.priceLevel || 'retail',
       creditLimit: party.creditLimit || '',
       openingBalance: rawOpening > 0 ? String(rawOpening) : '',
-      openingBalanceDate: party.openingBalanceDate ? new Date(party.openingBalanceDate).toISOString().split('T')[0] : (party.asOfDate ? new Date(party.asOfDate).toISOString().split('T')[0] : ''),
+      openingBalanceDate: (() => {
+        const rawD = party.openingBalanceDate || party.asOfDate || party.openingDate || (rawOpening > 0 ? party.createdAt : null);
+        if (!rawD) return '';
+        const dt = new Date(rawD);
+        if (isNaN(dt.getTime())) return '';
+        return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+      })(),
       balanceDir: defaultDir
     });
     setShowEditModal(true);
@@ -1302,10 +1308,16 @@ export default function PartiesPage() {
 
       await api.put(`/api/party/${pId}`, payload).catch(() => api.put(`/api/parties/${pId}`, payload));
 
-      if (Math.abs(rawBal) !== oldOpeningRaw) {
+      const oldOpDateRaw = editingParty.openingBalanceDate || editingParty.asOfDate || editingParty.openingDate;
+      const oldOpYmd = oldOpDateRaw && !isNaN(new Date(oldOpDateRaw).getTime())
+        ? `${new Date(oldOpDateRaw).getFullYear()}-${String(new Date(oldOpDateRaw).getMonth() + 1).padStart(2, '0')}-${String(new Date(oldOpDateRaw).getDate()).padStart(2, '0')}`
+        : '';
+
+      if (Math.abs(rawBal) !== oldOpeningRaw || (editFormData.openingBalanceDate && editFormData.openingBalanceDate !== oldOpYmd)) {
         await api.post(`/api/party/${pId}/opening-balance`, {
           amount: Math.abs(rawBal),
           direction: balanceDir,
+          date: editFormData.openingBalanceDate || oldOpYmd || undefined,
           notes: "Updated from Edit Party"
         }).catch(() => {});
       }

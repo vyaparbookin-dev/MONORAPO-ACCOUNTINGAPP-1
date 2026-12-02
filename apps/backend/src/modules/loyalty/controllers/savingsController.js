@@ -49,6 +49,14 @@ const normalizeSavingsPayload = (raw = {}) => {
   data.bankOrPlatform = instName;
 
   data.familyMember = normalizeFamilyMemberForSavings(cls, data.familyMember);
+  data.skipExpenseLogging = Boolean(data.skipExpenseLogging);
+  if (!data.expenseTarget) {
+    data.expenseTarget = data.skipExpenseLogging
+      ? "no_expense"
+      : (cls === "business"
+          ? "shop_expense"
+          : (data.familyMember && data.familyMember !== "Self" ? `ghar_kharch:${data.familyMember}` : "ghar_kharch_self"));
+  }
 
   const initDep = Number(data.initialDeposit || 0);
   const totalDep = Number(data.totalDeposited ?? data.alreadyDepositedAmount ?? data.principalAmount ?? initDep ?? 0);

@@ -1431,6 +1431,9 @@ function MobileVyaparAppContent() {
   const handleTogglePagarBook = (show) => {
     setShowPagarBookModal(show);
     sessionStorage.setItem("mobile_show_pagarbook", show ? "true" : "false");
+    if (!show && typeof fetchGharKharchData === "function") {
+      fetchGharKharchData();
+    }
   };
 
   const handleToggleGharKharchEntry = (show) => {
@@ -1936,13 +1939,19 @@ function MobileVyaparAppContent() {
     const desc = String(e.description || e.notes || '').toLowerCase();
     const mem = String(e.familyMember || e.member || '').trim();
 
-    // 🛑 If assigned to a family member (not Admin/Shop), it is ALWAYS Personal / Drawings!
-    if (mem && mem.toLowerCase() !== 'admin' && mem.toLowerCase() !== 'shop') {
+    // Explicit drawings / personal
+    if (t === 'drawings' || t === 'ghar_kharch' || t === 'personal') {
       return true;
     }
 
-    // Explicit drawings / personal
-    if (t === 'drawings' || t === 'ghar_kharch' || t === 'personal') {
+    // 🛑 Staff Salary / Advance / Bonus & Operating Shop Expenses are ALWAYS Shop Expenses (NEVER Personal/Ghar Kharch)
+    if (c === 'salary' || c === 'स्टाफ सैलरी' || e.staffId || e.staffTransactionId ||
+        tit.includes('वेतन भुगतान') || tit.includes('स्टाफ वेतन') || tit.includes('स्टाफ एडवांस') || tit.includes('स्टाफ बोनस')) {
+      return false;
+    }
+
+    // 🛑 If assigned to a family member (not Admin/Shop), it is ALWAYS Personal / Drawings!
+    if (mem && mem.toLowerCase() !== 'admin' && mem.toLowerCase() !== 'shop') {
       return true;
     }
 
@@ -2030,8 +2039,20 @@ function MobileVyaparAppContent() {
       e.preventDefault();
       setInstallPrompt(e);
     };
+    const handleExpenseUpdated = (ev) => {
+      const exp = ev?.detail;
+      if (exp) {
+        setGharKharchList(prev => deduplicateExpenses([exp, ...(prev || [])]));
+      } else if (typeof fetchGharKharchData === "function") {
+        fetchGharKharchData();
+      }
+    };
     window.addEventListener("beforeinstallprompt", handleBeforeInstall);
-    return () => window.removeEventListener("beforeinstallprompt", handleBeforeInstall);
+    window.addEventListener("vb-expense-updated", handleExpenseUpdated);
+    return () => {
+      window.removeEventListener("beforeinstallprompt", handleBeforeInstall);
+      window.removeEventListener("vb-expense-updated", handleExpenseUpdated);
+    };
   }, [selectedCompany]);
 
   useEffect(() => {
@@ -2414,30 +2435,31 @@ function MobileVyaparAppContent() {
 
     setSavingStaffAction(true);
     try {
+      let staffExpRes = null;
       if (actionType === "advance") {
         if (!actionAmount || Number(actionAmount) <= 0) {
           alert("कृपया सही एडवांस राशि (₹) दर्ज करें!");
           return;
         }
-        await api.post("/api/staff/advance", {
+        staffExpRes = await api.post("/api/staff/advance", {
           staffId: actionStaffTarget._id,
           amount: Number(actionAmount),
           notes: actionNotes.trim() || "Advance Payment",
           date: new Date()
         });
-        alert(`💵 ₹${actionAmount} एडवांस दर्ज हो गया!`);
+        alert(`💵 ₹${actionAmount} एडवांस दर्ज हो गया (दुकान खर्च में भी जुड़ गया)!`);
       } else if (actionType === "bonus") {
         if (!actionAmount || Number(actionAmount) <= 0) {
           alert("कृपया सही बोनस/इनाम राशि (₹) दर्ज करें!");
           return;
         }
-        await api.post("/api/staff/bonus", {
+        staffExpRes = await api.post("/api/staff/bonus", {
           staffId: actionStaffTarget._id,
           amount: Number(actionAmount),
           notes: actionNotes.trim() || "त्योहार बोनस / इनाम (सैलरी से नहीं कटेगा)",
           date: new Date()
         });
-        alert(`🎁 ₹${actionAmount} बोनस/इनाम दर्ज हो गया! (सैलरी से नहीं कटेगा)`);
+        alert(`🎁 ₹${actionAmount} बोनस/इनाम दर्ज हो गया! (दुकान खर्च में जुड़ गया, सैलरी से नहीं कटेगा)`);
       } else if (actionType === "overtime") {
         await api.post("/api/staff/overtime", {
           staffId: actionStaffTarget._id,
@@ -2459,6 +2481,19 @@ function MobileVyaparAppContent() {
           date: new Date()
         });
         alert(`🎯 कमीशन दर्ज हो गया!`);
+      }
+
+      if (staffExpRes?.data?.linkedExpense) {
+        const linked = staffExpRes.data.linkedExpense;
+        setGharKharchList(prev => deduplicateExpenses([linked, ...(prev || [])]));
+        try {
+          const coId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
+          const curLocal = JSON.parse(localStorage.getItem("vb_local_expenses") || "[]");
+          storageManager.saveExpenses(coId, [linked, ...(Array.isArray(curLocal) ? curLocal : [])]);
+        } catch (e) {}
+      }
+      if (typeof fetchGharKharchData === "function" && (actionType === "advance" || actionType === "bonus")) {
+        fetchGharKharchData();
       }
 
       setShowStaffActionModal(false);
@@ -2976,6 +3011,15 @@ function MobileVyaparAppContent() {
         const bAmt = Number(b.finalAmount ?? b.amount ?? b.total ?? b.totalAmount ?? b.grandTotal ?? 0) ||
           ((b.items && Array.isArray(b.items)) ? b.items.reduce((sum, it) => sum + (Number(it.total || (it.quantity * it.price)) || 0), 0) : 0);
         const pMode = (b.paymentMode || b.paymentType || b.type || "CASH").toUpperCase();
+        const nonTodayDate = b.date && !/^(today|आज)$/i.test(String(b.date).trim()) ? b.date : null;
+        const parsedBillDt = parseAnyDate(b.rawDate || nonTodayDate || b.createdAt);
+        const rawBillIso = parsedBillDt ? parsedBillDt.toISOString() : (b.rawDate || b.createdAt || new Date().toISOString());
+        const displayDateStr = parsedBillDt
+          ? (getLocalYmd(parsedBillDt) === getLocalYmd()
+              ? "Today"
+              : parsedBillDt.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }))
+          : (b.date ? String(b.date) : "Today");
+
         return {
           _id: b._id || b.id || `BILL-${Date.now()}`,
           id: bNo,
@@ -2998,8 +3042,9 @@ function MobileVyaparAppContent() {
           paymentMethod: (pMode === "UDHAR" || pMode === "CREDIT") ? "credit" : "cash",
           paymentStatus: b.paymentStatus || (pMode === "UDHAR" ? "unpaid" : "paid"),
           status: b.status || (pMode === "UDHAR" ? "issued" : "paid"),
-          date: b.date ? (String(b.date).includes("-") || String(b.date).includes("/") ? new Date(b.date).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }) : String(b.date)) : "Today",
-          rawDate: b.rawDate || b.date || b.createdAt || new Date().toISOString(),
+          date: displayDateStr,
+          rawDate: rawBillIso,
+          createdAt: b.createdAt || rawBillIso,
           items: b.items || [],
           notes: b.notes || "",
           billImageUrl: b.billImageUrl || (Array.isArray(b.billImageUrls) && b.billImageUrls[0]) || "",
@@ -3057,6 +3102,10 @@ function MobileVyaparAppContent() {
           balance: bal,
           currentBalance: bal,
           openingBalance: op,
+          openingBalanceDate: p.openingBalanceDate || p.asOfDate || p.openingDate || (op > 0 ? p.createdAt : null) || null,
+          balanceType: p.balanceType || "",
+          createdAt: p.createdAt || null,
+          updatedAt: p.updatedAt || null,
           type: isSupplier ? "supplier" : (p.partyType || p.type || "customer"),
           partyType: isSupplier ? "supplier" : (p.partyType || p.type || "customer"),
           address: p.address || "",
@@ -3186,19 +3235,26 @@ function MobileVyaparAppContent() {
 
   const getBillDateObj = (b) => {
     if (!b) return null;
+    if (b.rawDate) {
+      const parsedRaw = parseAnyDate(b.rawDate);
+      if (parsedRaw) return parsedRaw;
+    }
+    if (b.date) {
+      const str = String(b.date).trim().toLowerCase();
+      if (str !== "today" && str !== "आज") {
+        const parsedDate = parseAnyDate(b.date);
+        if (parsedDate) return parsedDate;
+      }
+    }
+    if (b.createdAt) {
+      const parsedCreated = parseAnyDate(b.createdAt);
+      if (parsedCreated) return parsedCreated;
+    }
     if (b.date) {
       const str = String(b.date).trim().toLowerCase();
       if (str === "today" || str === "आज") {
         return new Date();
       }
-    }
-    const raw = b.rawDate || b.createdAt;
-    if (raw) {
-      const parsed = parseAnyDate(raw);
-      if (parsed) return parsed;
-    }
-    if (b.date) {
-      return parseAnyDate(b.date);
     }
     return null;
   };
@@ -4023,13 +4079,17 @@ function MobileVyaparAppContent() {
         // Accurately adjust current balance by delta of opening balance
         const updatedBal = oldCurBal - oldOpSigned + signedBal;
 
+        const effectiveOpDateIso = newPartyOpeningBalanceDate
+          ? toSafeIsoDate(newPartyOpeningBalanceDate)
+          : (editingParty.openingBalanceDate || editingParty.asOfDate || (Math.abs(rawBal) > 0 ? (editingParty.createdAt || new Date().toISOString()) : undefined));
+
         const payload = {
           name: trimmedName,
           mobileNumber: newPartyPhone.trim(),
           alternatePhone: newPartyAltPhone.trim() || undefined,
           openingBalance: Math.abs(rawBal),
-          openingBalanceDate: newPartyOpeningBalanceDate || undefined,
-          date: newPartyOpeningBalanceDate || undefined,
+          openingBalanceDate: effectiveOpDateIso,
+          date: effectiveOpDateIso,
           currentBalance: updatedBal,
           balanceType: signedBal < 0 ? "PAY" : "RECEIVE",
           balanceDir: newPartyBalanceDir,
@@ -4039,11 +4099,14 @@ function MobileVyaparAppContent() {
 
         await api.put(`/api/party/${pId}`, payload).catch(() => api.put(`/api/parties/${pId}`, payload));
 
-        if (Math.abs(rawBal) !== oldOpRaw || newPartyOpeningBalanceDate) {
-          api.post(`/api/party/${pId}/opening-balance`, {
+        const oldOpYmd = (editingParty.openingBalanceDate || editingParty.asOfDate || editingParty.createdAt)
+          ? getLocalYmd(editingParty.openingBalanceDate || editingParty.asOfDate || editingParty.createdAt)
+          : "";
+        if (Math.abs(rawBal) !== oldOpRaw || (newPartyOpeningBalanceDate && newPartyOpeningBalanceDate !== oldOpYmd)) {
+          await api.post(`/api/party/${pId}/opening-balance`, {
             amount: Math.abs(rawBal),
             direction: newPartyBalanceDir,
-            date: newPartyOpeningBalanceDate ? toSafeIsoDate(newPartyOpeningBalanceDate) : undefined,
+            date: effectiveOpDateIso,
             notes: "Opening balance updated via party edit"
           }).catch(() => {});
         }
@@ -4058,6 +4121,8 @@ function MobileVyaparAppContent() {
           balance: updatedBal,
           currentBalance: updatedBal,
           openingBalance: Math.abs(rawBal),
+          openingBalanceDate: effectiveOpDateIso || editingParty.openingBalanceDate || null,
+          createdAt: effectiveOpDateIso || editingParty.createdAt || new Date().toISOString(),
           balanceType: payload.balanceType,
           type: payload.partyType,
           partyType: payload.partyType,
@@ -4087,6 +4152,9 @@ function MobileVyaparAppContent() {
           }
         }
         const savedId = res?.data?.party?._id || res?.data?._id || `party-${Date.now()}`;
+        const createdOpDateIso = newPartyOpeningBalanceDate
+          ? toSafeIsoDate(newPartyOpeningBalanceDate)
+          : (Math.abs(rawBal) > 0 ? new Date().toISOString() : undefined);
         const createdParty = {
           id: savedId,
           _id: savedId,
@@ -4098,6 +4166,9 @@ function MobileVyaparAppContent() {
           balance: signedBal,
           currentBalance: signedBal,
           openingBalance: Math.abs(rawBal),
+          openingBalanceDate: res?.data?.party?.openingBalanceDate || createdOpDateIso || null,
+          createdAt: res?.data?.party?.createdAt || createdOpDateIso || new Date().toISOString(),
+          balanceType: payload.balanceType,
           type: payload.partyType,
           partyType: payload.partyType,
           address: payload.address,
@@ -4182,7 +4253,7 @@ function MobileVyaparAppContent() {
     }
     // Prefill with opening balance if present; if 0, leave empty for easy entry
     setNewPartyBalance(op > 0 ? String(op) : "");
-    const opDate = party.openingBalanceDate || party.asOfDate;
+    const opDate = party.openingBalanceDate || party.asOfDate || party.openingDate || (op > 0 ? party.createdAt : null);
     setNewPartyOpeningBalanceDate(opDate ? getLocalYmd(opDate) : "");
     const dir = (party.balanceType === "PAY" || curBal < 0 || isSupplier) ? "negative" : "positive";
     setNewPartyBalanceDir(dir);

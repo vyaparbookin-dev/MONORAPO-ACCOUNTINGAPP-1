@@ -7,6 +7,7 @@ const salarySchema = new mongoose.Schema({
   synced: { type: Boolean, default: false },
   companyId: { type: mongoose.Schema.Types.ObjectId, ref: "Company" },
   staffId: { type: mongoose.Schema.Types.ObjectId, ref: "Staff" },
+  expenseId: { type: mongoose.Schema.Types.ObjectId, ref: "Expense" },
   isDeleted: { type: Boolean, default: false }
 }, { timestamps: true });
 

@@ -1860,9 +1860,14 @@ export const setPartyOpeningBalance = async (req, res) => {
     party.currentBalance = updatedBalance;
     party.balance = updatedBalance;
     if (notes !== undefined) party.notes = notes;
-    if (date) {
-      party.openingBalanceDate = new Date(date);
-      party.createdAt = new Date(date);
+    const parsedOpDate = (() => {
+      if (!date) return null;
+      const ymd = String(date).trim().match(/^(\d{4}-\d{2}-\d{2})$/);
+      return ymd ? new Date(`${ymd[1]}T12:00:00+05:30`) : new Date(date);
+    })();
+    if (parsedOpDate && !isNaN(parsedOpDate.getTime())) {
+      party.openingBalanceDate = parsedOpDate;
+      party.createdAt = parsedOpDate;
     }
     if (billImageUrl) {
       party.billImageUrl = billImageUrl;
@@ -2174,7 +2179,10 @@ export const listParties = async (req, res) => {
 
         // 🛡️ ENRICHMENT: Reconcile with MongoDB balances so if MongoDB has more recent or non-zero balances, they are never wiped
         try {
-          const mParties = await Party.find({ companyId: req.companyId, isActive: true }, { _id: 1, name: 1, currentBalance: 1, balance: 1, mobileNumber: 1 }).lean();
+          const mParties = await Party.find(
+            { companyId: req.companyId, isActive: true },
+            { _id: 1, name: 1, currentBalance: 1, balance: 1, mobileNumber: 1, openingBalanceDate: 1, openingBalance: 1, createdAt: 1, balanceType: 1 }
+          ).lean();
           const mMap = new Map();
           mParties.forEach(mp => {
             const mNorm = String(mp.name || '').trim().toLowerCase();
@@ -2186,6 +2194,15 @@ export const listParties = async (req, res) => {
             const mp = mMap.get(String(sp._id || sp.id)) || mMap.get(spNorm);
             if (mp) {
               sp.mongoId = String(mp._id);
+              if (mp.openingBalanceDate && !sp.openingBalanceDate) {
+                sp.openingBalanceDate = mp.openingBalanceDate;
+              }
+              if (mp.balanceType && !sp.balanceType) {
+                sp.balanceType = mp.balanceType;
+              }
+              if (mp.createdAt && !sp.createdAt) {
+                sp.createdAt = mp.createdAt;
+              }
               const mBal = Number(mp.currentBalance ?? mp.balance ?? 0);
               const sBal = Number(sp.currentBalance ?? sp.balance ?? 0);
               if (mBal !== 0 && sBal === 0) {
@@ -2220,7 +2237,7 @@ export const listParties = async (req, res) => {
 
     // FIXED: Include openingBalance, currentBalance so balance shows up properly in list
     const parties = await Party.find(filter).select(
-      "_id name mobileNumber phone address gstNumber partyType openingBalance currentBalance creditLimit notes"
+      "_id name mobileNumber phone address gstNumber partyType openingBalance openingBalanceDate currentBalance creditLimit balanceType notes createdAt updatedAt"
     );
 
     // Auto-heal suppliers whose openingBalance was saved with 0 or positive currentBalance
@@ -2372,11 +2389,19 @@ export const updateParty = async (req, res) => {
         req.body.balance = req.body.currentBalance;
       }
 
-      if (req.body.openingBalanceDate) {
-        req.body.openingBalanceDate = new Date(req.body.openingBalanceDate);
-      } else if (!existingParty?.openingBalanceDate && newOpVal > 0) {
-        req.body.openingBalanceDate = new Date();
+      const explicitOpDate = req.body.openingBalanceDate || req.body.asOfDate || req.body.openingDate || req.body.date;
+      if (explicitOpDate) {
+        const ymd = String(explicitOpDate).trim().match(/^(\d{4}-\d{2}-\d{2})$/);
+        req.body.openingBalanceDate = ymd ? new Date(`${ymd[1]}T12:00:00+05:30`) : new Date(explicitOpDate);
+      } else if (existingParty?.openingBalanceDate) {
+        // Preserve existing historical opening date if edit modal didn't resend it
+        req.body.openingBalanceDate = existingParty.openingBalanceDate;
+      } else if (newOpVal > 0) {
+        req.body.openingBalanceDate = existingParty?.createdAt || new Date();
+      } else {
+        delete req.body.openingBalanceDate;
       }
+      delete req.body.date;
     } else if (isSupplier && isNegative) {
       if (req.body.currentBalance !== undefined && req.body.currentBalance !== null) {
         req.body.currentBalance = -Math.abs(Number(req.body.currentBalance));

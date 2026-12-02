@@ -573,18 +573,49 @@ export default function PagarBookHub({ onClose, initialStaffId = null }) {
         date: paymentDate ? new Date(paymentDate) : new Date()
       };
 
+      let apiRes = null;
       try {
         if (isBonus) {
-          await api.post("/api/staff/bonus", payload).catch(() => api.post("/staff/bonus", payload));
+          apiRes = await api.post("/api/staff/bonus", payload).catch(() => api.post("/staff/bonus", payload));
         } else {
-          await api.post("/api/staff/advance", payload).catch(() => api.post("/staff/advance", payload));
+          apiRes = await api.post("/api/staff/advance", payload).catch(() => api.post("/staff/advance", payload));
         }
       } catch (postErr) {
         console.warn("Online advance failed, saving offline locally:", postErr.message);
       }
 
-      // Optimistically update local staff advance balance
       const coId = localStorage.getItem("companyId") || "default";
+      const staffObj = (summaryData?.staff || []).find(s => (s._id || s.id) === selectedStaffId);
+      const staffName = staffObj?.name || "Staff";
+
+      // ALWAYS record this Salary / Advance / Bonus payout into Shop Expenses locally too (online & offline sync)
+      try {
+        const srvExp = apiRes?.data?.linkedExpense;
+        const shopExp = srvExp && (srvExp._id || srvExp.id) ? srvExp : {
+          _id: "exp_staff_" + Date.now(),
+          id: "exp_staff_" + Date.now(),
+          companyId: coId,
+          title: isBonus ? `स्टाफ बोनस / इनाम - ${staffName}` : isSettlement ? `वेतन भुगतान - ${staffName}` : `स्टाफ एडवांस - ${staffName}`,
+          amount: Number(advanceAmount),
+          category: "Salary",
+          expenseType: "operating",
+          familyMember: "",
+          paymentMethod: String(advancePaymentMode || "cash").toLowerCase(),
+          date: payload.date instanceof Date ? payload.date.toISOString() : new Date(payload.date || Date.now()).toISOString(),
+          description: `PagarBook से दर्ज: ${staffName} (${finalNotes})`,
+          staffId: selectedStaffId,
+          staffTransactionId: apiRes?.data?.transaction?._id || undefined,
+          createdAt: new Date().toISOString()
+        };
+        const existingLocal = JSON.parse(localStorage.getItem("vb_local_expenses") || "[]");
+        const nextLocal = [shopExp, ...(Array.isArray(existingLocal) ? existingLocal : [])];
+        storageManager.saveExpenses(coId, nextLocal);
+        window.dispatchEvent(new CustomEvent("vb-expense-updated", { detail: shopExp }));
+      } catch (expSyncErr) {
+        console.warn("Local shop expense sync warning:", expSyncErr);
+      }
+
+      // Optimistically update local staff advance balance
       setSummaryData(prev => {
         const amt = Number(advanceAmount) || 0;
         const updatedStaff = (prev.staff || []).map(s => {

@@ -736,12 +736,13 @@ export const addStaffAdvance = async (req, res) => {
     await advanceTx.save();
 
     // Auto-record as Shop Expense (Operating) under Salary category for 2-way sync
+    let linkedExpense = null;
     try {
       const expTitle = isSalarySettlement 
         ? `वेतन भुगतान - ${staff.name}` 
         : `स्टाफ एडवांस - ${staff.name}`;
 
-      const linkedExpense = await Expense.create({
+      linkedExpense = await Expense.create({
         companyId: req.companyId,
         title: expTitle,
         amount: Number(amount),
@@ -757,7 +758,7 @@ export const addStaffAdvance = async (req, res) => {
       await deductBankForStaffExpense(req.companyId, paymentMode, amount, expTitle, staff._id, linkedExpense);
       advanceTx.expenseId = linkedExpense._id;
       await advanceTx.save();
-      syncExpenseToSupabase(linkedExpense).catch(() => {});
+      await awaitDualWrite(syncExpenseToSupabase(linkedExpense), "addStaffAdvanceExpense");
     } catch (expErr) {
       console.warn("Auto shop expense creation warning for staff advance/settlement:", expErr.message);
     }
@@ -774,7 +775,8 @@ export const addStaffAdvance = async (req, res) => {
     res.status(201).json({ 
       success: true, 
       message: `₹${amount} ${isSalarySettlement ? 'वेतन भुगतान' : 'एडवांस'} सफलतापूर्वक दर्ज हुआ!`, 
-      transaction: advanceTx 
+      transaction: advanceTx,
+      linkedExpense
     });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
@@ -893,8 +895,9 @@ export const addStaffBonus = async (req, res) => {
     await bonusTx.save();
 
     // Auto-record as Shop Expense (Operating) under Salary category for 2-way sync
+    let linkedExpense = null;
     try {
-      const linkedExpense = await Expense.create({
+      linkedExpense = await Expense.create({
         companyId: req.companyId,
         title: `स्टाफ बोनस / इनाम - ${staff.name}`,
         amount: Number(amount),
@@ -911,7 +914,7 @@ export const addStaffBonus = async (req, res) => {
       bonusTx.expenseId = linkedExpense._id;
       bonusTx.referenceExpenseId = linkedExpense._id;
       await bonusTx.save();
-      syncExpenseToSupabase(linkedExpense).catch(() => {});
+      await awaitDualWrite(syncExpenseToSupabase(linkedExpense), "addStaffBonusExpense");
     } catch (expErr) {
       console.warn("Auto shop expense creation warning for staff bonus:", expErr.message);
     }
@@ -927,7 +930,8 @@ export const addStaffBonus = async (req, res) => {
     res.status(201).json({ 
       success: true, 
       message: `₹${amount} बोनस/इनाम सफलतापूर्वक दर्ज हुआ! (सैलरी से नहीं कटेगा)`, 
-      transaction: bonusTx 
+      transaction: bonusTx,
+      linkedExpense
     });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
@@ -973,6 +977,7 @@ export const addPayment = async (req, res) => {
     await transaction.save();
 
     // 2-Way Sync: Create linked Expense for debit transactions
+    let linkedExpense = null;
     if (debit > 0) {
       try {
         const typeLabels = {
@@ -982,7 +987,7 @@ export const addPayment = async (req, res) => {
           deduction: 'स्टाफ कटौती'
         };
         const expTitle = `${typeLabels[paymentType] || 'स्टाफ भुगतान'} - ${staff.name}`;
-        const linkedExpense = await Expense.create({
+        linkedExpense = await Expense.create({
           companyId: req.companyId,
           title: expTitle,
           amount: Number(amount),
@@ -998,7 +1003,7 @@ export const addPayment = async (req, res) => {
         await deductBankForStaffExpense(req.companyId, paymentMode, amount, expTitle, staff._id, linkedExpense);
         transaction.expenseId = linkedExpense._id;
         await transaction.save();
-        syncExpenseToSupabase(linkedExpense).catch(() => {});
+        await awaitDualWrite(syncExpenseToSupabase(linkedExpense), "addStaffPaymentExpense");
       } catch (expErr) {
         console.warn("Auto expense creation warning for staff payment:", expErr.message);
       }
@@ -1007,7 +1012,7 @@ export const addPayment = async (req, res) => {
     await staff.save();
     syncStaffTxToSupabase(transaction).catch(() => {});
     syncStaffToSupabase(staff).catch(() => {});
-    res.status(201).json({ success: true, transaction });
+    res.status(201).json({ success: true, transaction, linkedExpense });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }

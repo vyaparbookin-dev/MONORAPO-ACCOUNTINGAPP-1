@@ -157,6 +157,15 @@ const savingsSchema = new mongoose.Schema(
       trim: true,
       default: "Self",
     },
+    expenseTarget: {
+      type: String,
+      trim: true,
+      default: "ghar_kharch_self",
+    },
+    skipExpenseLogging: {
+      type: Boolean,
+      default: false,
+    },
     maturityAmount: {
       type: Number,
       default: 0,

@@ -152,6 +152,13 @@ export const syncPartyToSupabase = async (party) => {
   if (!supabase || !party || !party.name) return;
   try {
     const pUuid = mongoIdToUuid(party._id || party.id);
+    const rawOpDate = party.openingBalanceDate ? new Date(party.openingBalanceDate) : null;
+    const validOpYmd = rawOpDate && !isNaN(rawOpDate.getTime()) ? rawOpDate.toISOString().split("T")[0] : "";
+    const cleanPartyNotes = String(party.notes || "").replace(/\[OPDATE:\d{4}-\d{2}-\d{2}\]\s*/g, "").trim();
+    const encodedNotes = validOpYmd
+      ? `[OPDATE:${validOpYmd}] ${cleanPartyNotes || `बकाया दिनांक: ${validOpYmd}`}`.trim()
+      : (cleanPartyNotes || null);
+
     const partyPayload = {
       id: pUuid,
       company_id: mongoIdToUuid(party.companyId),
@@ -165,9 +172,9 @@ export const syncPartyToSupabase = async (party) => {
       opening_balance: Number(party.openingBalance || 0),
       current_balance: Number(party.currentBalance ?? party.balance ?? 0),
       credit_limit: Number(party.creditLimit || 0),
-      notes: party.notes || (party.openingBalanceDate ? `बकाया दिनांक: ${new Date(party.openingBalanceDate).toISOString().split('T')[0]}` : null),
+      notes: encodedNotes,
       is_active: party.isActive !== false,
-      created_at: party.openingBalanceDate ? new Date(party.openingBalanceDate).toISOString() : (party.createdAt ? new Date(party.createdAt).toISOString() : new Date().toISOString()),
+      created_at: validOpYmd ? rawOpDate.toISOString() : (party.createdAt ? new Date(party.createdAt).toISOString() : new Date().toISOString()),
       updated_at: new Date().toISOString()
     };
     const { error } = await supabase.from("parties").upsert(partyPayload, { onConflict: "id" });

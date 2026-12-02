@@ -140,7 +140,7 @@ class StorageManager {
       balance: finalBal,
       currentBalance: finalBal,
       openingBalance: opBal,
-      openingBalanceDate: p.openingBalanceDate || p.asOfDate || p.openingDate || null,
+      openingBalanceDate: p.openingBalanceDate || p.asOfDate || p.openingDate || (opBal > 0 ? p.createdAt : null) || null,
       partyType: isSupplier ? "supplier" : (pType === "personal" ? "personal" : (pType === "both" ? "both" : "customer")),
       type: isSupplier ? "supplier" : (pType === "personal" ? "personal" : (pType === "both" ? "both" : "customer")),
       address: p.address || "",
@@ -465,15 +465,23 @@ class StorageManager {
       return null;
     };
 
-    const parsedDateObj = parseStorageDate(b.rawDate) || parseStorageDate(b.createdAt) || parseStorageDate(b.date);
+    const hasNonTodayBillDate = b.date && !/^(today|आज)$/i.test(String(b.date).trim());
+    const parsedDateObj = parseStorageDate(b.rawDate) || (hasNonTodayBillDate ? parseStorageDate(b.date) : null) || parseStorageDate(b.createdAt) || parseStorageDate(b.date);
     const resolvedRawDate = (b.rawDate && String(b.rawDate).includes("T"))
       ? b.rawDate
       : (parsedDateObj ? parsedDateObj.toISOString() : (b.rawDate || b.createdAt || new Date().toISOString()));
-    const resolvedDateDisplay = (b.date === "Today" || b.date === "आज")
-      ? "Today"
-      : (parsedDateObj
-          ? parsedDateObj.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })
-          : (b.date || "Today"));
+    const todayLocalYmd = (() => {
+      const n = new Date();
+      return `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, "0")}-${String(n.getDate()).padStart(2, "0")}`;
+    })();
+    const parsedLocalYmd = parsedDateObj
+      ? `${parsedDateObj.getFullYear()}-${String(parsedDateObj.getMonth() + 1).padStart(2, "0")}-${String(parsedDateObj.getDate()).padStart(2, "0")}`
+      : "";
+    const resolvedDateDisplay = parsedDateObj
+      ? (parsedLocalYmd === todayLocalYmd
+          ? "Today"
+          : parsedDateObj.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" }))
+      : (b.date || "Today");
 
     const rawImages = (b.billImageUrls && Array.isArray(b.billImageUrls) && b.billImageUrls.length > 0)
       ? b.billImageUrls
@@ -716,8 +724,14 @@ class StorageManager {
       category: e.category || "विविध खर्च",
       expenseType: e.expenseType || (e.familyMember ? "drawings" : "operating"),
       familyMember: e.familyMember || "",
+      description: e.description || "",
       staffId: e.staffId || null,
+      staffTransactionId: e.staffTransactionId || null,
       paymentMethod: e.paymentMethod || "CASH",
+      paymentMode: e.paymentMode || "",
+      isAutoRdExpense: Boolean(e.isAutoRdExpense),
+      savingsId: e.savingsId || "",
+      forMonth: e.forMonth || "",
       date: e.date || new Date().toISOString(),
       notes: e.notes || "",
       createdAt: e.createdAt || new Date().toISOString()

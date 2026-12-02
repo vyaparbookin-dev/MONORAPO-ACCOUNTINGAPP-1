@@ -52,6 +52,33 @@ export const normalizeRdFamilyMember = (classification, familyMember) => {
   return raw;
 };
 
+export const resolveRdExpenseTarget = (item = {}) => {
+  const target = String(item.expenseTarget || "").trim();
+  if (target === "no_expense" || item.skipExpenseLogging) {
+    return { target: "no_expense", skip: true, isBusiness: false, familyMember: "" };
+  }
+  if (target === "shop_expense" || item.classification === "business") {
+    return { target: "shop_expense", skip: false, isBusiness: true, familyMember: "" };
+  }
+  if (target.startsWith("ghar_kharch:")) {
+    const rawM = target.slice("ghar_kharch:".length).trim();
+    const normM = normalizeRdFamilyMember("personal", rawM);
+    return {
+      target: normM === "Self" ? "ghar_kharch_self" : `ghar_kharch:${normM}`,
+      skip: false,
+      isBusiness: false,
+      familyMember: normM
+    };
+  }
+  const normM = normalizeRdFamilyMember(item.classification || "personal", item.familyMember);
+  return {
+    target: normM === "Self" ? "ghar_kharch_self" : `ghar_kharch:${normM}`,
+    skip: false,
+    isBusiness: false,
+    familyMember: normM
+  };
+};
+
 // 🔄 Auto-Debit Execution Engine for Recurring Savings (RD, SIP, PPF, etc.)
 export const processAutoSavingsDebits = async (list, companyId, onExpenseAdded) => {
   if (!Array.isArray(list) || list.length === 0) return { updatedList: list, debitedCount: 0, newExpenses: [] };
@@ -174,9 +201,11 @@ export const processAutoSavingsDebits = async (list, companyId, onExpenseAdded) 
       };
       existingInsts.push(newInst);
 
-      const isBusiness = item.classification === "business";
-      const member = normalizeRdFamilyMember(item.classification || "personal", item.familyMember);
+      const targetInfo = resolveRdExpenseTarget(item);
+      const isBusiness = targetInfo.isBusiness;
+      const member = targetInfo.familyMember;
       const alreadyHasExp =
+        targetInfo.skip ||
         existingLocalExp.some(
           e => (String(e.savingsId || "") === savId && (e.forMonth === target.monthKey || String(e.date || "").startsWith(target.monthKey)))
         ) ||
@@ -195,8 +224,8 @@ export const processAutoSavingsDebits = async (list, companyId, onExpenseAdded) 
           companyId: String(companyId || "").trim(),
           title: `🔄 स्वतः RD बचत किस्त - ${item.title}`,
           description: isBusiness
-            ? `मासिक बिजनेस RD स्वतः जमा (${monthName}): ₹${instAmt} बचत खाते में जमा`
-            : `मासिक पर्सनल RD स्वतः जमा (${monthName}): ${member} के खाते में ₹${instAmt} जमा (पर्सनल खर्च)`,
+            ? `मासिक बिजनेस RD स्वतः जमा (${monthName}): ₹${instAmt} दुकान खर्च में जुड़ा`
+            : `मासिक पर्सनल RD स्वतः जमा (${monthName}): ${member} के घर खर्च में ₹${instAmt} जुड़ा`,
           amount: instAmt,
           expenseType: isBusiness ? "operating" : "drawings",
           category: "मासिक बचत व निवेश (RD/SIP/FD)",
@@ -262,6 +291,11 @@ export const processAutoSavingsDebits = async (list, companyId, onExpenseAdded) 
         if (typeof onExpenseAdded === "function") {
           onExpenseAdded(exp);
         }
+        try {
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(new CustomEvent("vb-expense-updated", { detail: exp }));
+          }
+        } catch (e) {}
         api.post("/api/expense", exp).catch(() => {});
       });
     }
@@ -596,6 +630,8 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
     accountNumber: "",
     classification: "personal",
     familyMember: "Self",
+    expenseTarget: "ghar_kharch_self",
+    skipExpenseLogging: false,
     fundSource: "business_salary",
     frequency: "monthly",
     installmentAmount: "",
@@ -1156,6 +1192,8 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
       accountNumber: item.accountNumber || "",
       classification: cls,
       familyMember: normalizeRdFamilyMember(cls, item.familyMember),
+      expenseTarget: resolveRdExpenseTarget(item).target,
+      skipExpenseLogging: Boolean(item.skipExpenseLogging),
       fundSource: item.fundSource || "business_salary",
       frequency: item.frequency || "monthly",
       installmentAmount: String(item.installmentAmount || ""),
@@ -1186,6 +1224,8 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
       accountNumber: "",
       classification: "personal",
       familyMember: "Self",
+      expenseTarget: "ghar_kharch_self",
+      skipExpenseLogging: false,
       fundSource: "business_salary",
       frequency: "monthly",
       installmentAmount: "",
@@ -1496,13 +1536,14 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
     };
 
     try {
-      // If paid from shop cash drawer, business salary/drawings, business capital, or personal RD auto-expense
-      const isBusinessRd = item.classification === "business";
-      const memberName = normalizeRdFamilyMember(item.classification || "personal", item.familyMember);
+      // Record installment into configured Expense Target (Ghar Kharch - Self/Member OR Shop Expense, or skip if "no_expense")
+      const targetInfo = resolveRdExpenseTarget(item);
+      const isBusinessRd = targetInfo.isBusiness;
+      const memberName = targetInfo.familyMember;
       const isShopOutflow = payData.sourceOfFund === "shop_cash" || payData.sourceOfFund === "business_salary" || payData.sourceOfFund === "business_capital";
-      const recordAsPersonalExpense = !isBusinessRd || payData.sourceOfFund === "business_salary";
+      const shouldLogExpense = !targetInfo.skip && (isShopOutflow || !isBusinessRd);
       let autoExp = null;
-      if (isShopOutflow || recordAsPersonalExpense) {
+      if (shouldLogExpense) {
         const currentCoId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
         const isPersonal = !isBusinessRd;
         autoExp = {
@@ -1538,6 +1579,11 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
         if (typeof onExpenseAdded === "function") {
           onExpenseAdded(autoExp);
         }
+        try {
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(new CustomEvent("vb-expense-updated", { detail: autoExp }));
+          }
+        } catch (e) {}
       }
 
       // Try server API
@@ -2040,11 +2086,16 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
                               : `मैन्युअल मोड (स्वयं जमा करेंगे)`}
                           </span>
                           <span className="text-[10px] text-slate-500 font-medium block">
-                            {item.isAutoDebitEnabled !== false
-                              ? (item.classification === "business"
-                                  ? `दुकान खर्च (Operating) में स्वतः जुड़ेगा`
-                                  : `पर्सनल खर्च (${normalizeRdFamilyMember("personal", item.familyMember)}) में स्वतः जुड़ेगा`)
-                              : `ऑटो-कट बंद है`}
+                            {(() => {
+                              const tInfo = resolveRdExpenseTarget(item);
+                              if (tInfo.skip) return "केवल बचत खाता (खर्च में नहीं जुड़ेगा)";
+                              if (item.isAutoDebitEnabled !== false) {
+                                return tInfo.isBusiness
+                                  ? `दुकान खर्च (Shop Expense) में स्वतः जुड़ेगा`
+                                  : `घर खर्च (${tInfo.familyMember}) में स्वतः जुड़ेगा`;
+                              }
+                              return `ऑटो-कट बंद है (मैन्युअल पर ${tInfo.isBusiness ? "दुकान खर्च" : `घर खर्च (${tInfo.familyMember})`})`;
+                            })()}
                           </span>
                         </div>
                       </div>
@@ -2257,17 +2308,23 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
                 </div>
               </div>
 
-              {/* Classification, Personal Account Owner & Source of Funds */}
+              {/* Classification & Source of Funds */}
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="block text-xs font-bold text-slate-700 mb-1">खाते का उद्देश्य</label>
                   <select
                     value={formData.classification}
-                    onChange={e => setFormData({
-                      ...formData,
-                      classification: e.target.value,
-                      familyMember: e.target.value === "business" ? "" : (formData.familyMember || "Self")
-                    })}
+                    onChange={e => {
+                      const cls = e.target.value;
+                      setFormData(prev => ({
+                        ...prev,
+                        classification: cls,
+                        familyMember: cls === "business" ? "" : (prev.familyMember || "Self"),
+                        expenseTarget: prev.skipExpenseLogging
+                          ? "no_expense"
+                          : (cls === "business" ? "shop_expense" : (prev.familyMember && prev.familyMember !== "Self" ? `ghar_kharch:${prev.familyMember}` : "ghar_kharch_self"))
+                      }));
+                    }}
                     className="w-full text-xs font-bold px-2 py-2 rounded-xl border border-slate-200 bg-slate-50"
                   >
                     <option value="personal">👤 पर्सनल बचत (Personal)</option>
@@ -2289,23 +2346,59 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
                 </div>
               </div>
 
-              {formData.classification !== "business" && (
-                <div className="bg-indigo-50/70 p-2.5 rounded-xl border border-indigo-200 flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-black text-indigo-950">👤 किसके नाम / पर्सनल खर्च में जुड़े:</span>
-                  <select
-                    value={formData.familyMember || "Self"}
-                    onChange={e => setFormData({ ...formData, familyMember: e.target.value })}
-                    className="text-xs font-black px-2.5 py-1.5 rounded-lg border border-indigo-300 bg-white text-indigo-900"
-                  >
-                    <option value="Self">👨‍💼 खुद (Self - मेरा पर्सनल खर्च)</option>
-                    <option value="Wife">👩 पत्नी (Wife)</option>
-                    <option value="Papa">👴 पापा (Papa)</option>
-                    <option value="Mummy">👵 मम्मी (Mummy)</option>
-                    <option value="Children">🧒 बच्चे (Children)</option>
-                    <option value="Family">🏡 परिवार (Family)</option>
-                  </select>
-                </div>
-              )}
+              {/* Unified Dropdown: Select Exact Target Expense Bucket (Ghar Kharch Self / Family Member / Shop Expense / None) */}
+              {(() => {
+                let extraMembers = ["Wife", "Papa", "Mummy", "Bhai", "Sister", "Children", "Family"];
+                try {
+                  const stored = JSON.parse(localStorage.getItem("saved_family_members") || "[]");
+                  if (Array.isArray(stored)) {
+                    extraMembers = Array.from(new Set([...extraMembers, ...stored]))
+                      .filter(m => m && !/^(self|खुद|खुद\s*\(self\))$/i.test(String(m).trim()));
+                  }
+                } catch (e) {}
+                const currentTarget = formData.expenseTarget || resolveRdExpenseTarget(formData).target;
+
+                return (
+                  <div className="bg-indigo-50/80 p-3 rounded-xl border border-indigo-200 space-y-1.5">
+                    <label className="block text-[11px] font-black text-indigo-950">
+                      💸 यह RD / बचत किस्त किस खर्च में जुड़ेगी? (1-बार चुनें)
+                    </label>
+                    <select
+                      value={currentTarget}
+                      onChange={e => {
+                        const val = e.target.value;
+                        if (val === "no_expense") {
+                          setFormData(prev => ({ ...prev, expenseTarget: "no_expense", skipExpenseLogging: true }));
+                        } else if (val === "shop_expense") {
+                          setFormData(prev => ({ ...prev, expenseTarget: "shop_expense", skipExpenseLogging: false, classification: "business", familyMember: "" }));
+                        } else if (val === "ghar_kharch_self") {
+                          setFormData(prev => ({ ...prev, expenseTarget: "ghar_kharch_self", skipExpenseLogging: false, classification: "personal", familyMember: "Self" }));
+                        } else if (val.startsWith("ghar_kharch:")) {
+                          const mem = val.slice("ghar_kharch:".length);
+                          setFormData(prev => ({ ...prev, expenseTarget: val, skipExpenseLogging: false, classification: "personal", familyMember: mem }));
+                        }
+                      }}
+                      className="w-full text-xs font-black px-2.5 py-2 rounded-lg border border-indigo-300 bg-white text-indigo-900 cursor-pointer"
+                    >
+                      <option value="ghar_kharch_self">🏡 घर खर्च - खुद (Self / मेरा पर्सनल खर्च)</option>
+                      {extraMembers.map(mem => (
+                        <option key={mem} value={`ghar_kharch:${mem}`}>
+                          👤 घर खर्च - {mem} ({mem === "Wife" ? "पत्नी" : mem === "Papa" ? "पापा" : mem === "Mummy" ? "मम्मी" : mem === "Children" ? "बच्चे" : "फैमिली मेंबर"})
+                        </option>
+                      ))}
+                      <option value="shop_expense">🏪 दुकान खर्च (Shop / Business Expense)</option>
+                      <option value="no_expense">🚫 किसी खर्च में न जोड़ें (केवल बचत रिकॉर्ड)</option>
+                    </select>
+                    <p className="text-[10px] text-indigo-700 font-bold">
+                      {currentTarget === "shop_expense"
+                        ? "✅ हर किस्त स्वतः आपके दुकान खर्च (Shop Expenses) में जुड़ेगी।"
+                        : currentTarget === "no_expense"
+                          ? "ℹ️ किस्त केवल बचत खाते में दिखेगी, खर्च में नहीं जुड़ेगी।"
+                          : `✅ हर किस्त स्वतः आपके घर खर्च (${currentTarget === "ghar_kharch_self" ? "Self" : currentTarget.replace("ghar_kharch:", "")}) में जुड़ेगी।`}
+                    </p>
+                  </div>
+                );
+              })()}
 
               {/* Amounts & Due Day */}
               <div className="grid grid-cols-2 gap-2">

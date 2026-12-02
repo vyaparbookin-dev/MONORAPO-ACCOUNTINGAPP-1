@@ -36,6 +36,24 @@ import { scanBillToEntry } from "../bill-scanner/index.js";
 import { parseBillMetadata, parseLineItems, parseStatementRows, parseStatementReport } from "../bill-scanner/ocrExtractor.js";
 import { findSmartHardwareMatch as sharedFindHardwareMatch, findHardwareCandidates as sharedFindCandidates } from "../../../../packages/shared/src/utils/hardwareProductMatcher.js";
 
+const parseBillDateSafe = (val, fallback = undefined) => {
+  if (!val) return fallback;
+  if (val instanceof Date) return isNaN(val.getTime()) ? fallback : val;
+  const s = String(val).trim();
+  if (!s) return fallback;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    return new Date(`${s}T12:00:00+05:30`);
+  }
+  const dmy = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+  if (dmy) {
+    const mm = String(dmy[2]).padStart(2, "0");
+    const dd = String(dmy[1]).padStart(2, "0");
+    return new Date(`${dmy[3]}-${mm}-${dd}T12:00:00+05:30`);
+  }
+  const d = new Date(s);
+  return isNaN(d.getTime()) ? fallback : d;
+};
+
 export const createBill = async (req, res) => {
   try {
     let resolvedCompanyId = req.companyId || req.body?.companyId;
@@ -286,10 +304,12 @@ _(नोट: कृपया अपने मोबाइल पर उपरो
       };
     });
 
+    const parsedCreateBillDate = parseBillDateSafe(date || req.body.billDate || req.body.rawDate, new Date());
     const bill = new Bill({
       ...req.body,
       companyId: req.companyId,
       partyId: resolvedPartyId,
+      date: parsedCreateBillDate,
       items: normalizedItems,
       discountAmount: Number(discountAmount ?? discount ?? 0),
       customerName: pName || req.body.customerName || "नकद ग्राहक",
@@ -751,23 +771,28 @@ export const updateBill = async (req, res) => {
       }
     }
 
+    const updateBody = { ...req.body };
+    if (updateBody.date) {
+      updateBody.date = parseBillDateSafe(updateBody.date, new Date());
+    }
+
     let bill = null;
     if (isMongoId) {
       bill = await Bill.findOneAndUpdate(
         { _id: id, companyId: req.companyId },
-        { ...req.body },
+        updateBody,
         { new: true }
       );
     } else if (oldBill._id && /^[0-9a-fA-F]{24}$/.test(String(oldBill._id))) {
       bill = await Bill.findOneAndUpdate(
         { _id: oldBill._id, companyId: req.companyId },
-        { ...req.body },
+        updateBody,
         { new: true }
       );
     } else {
       bill = {
         ...(oldBill.toObject ? oldBill.toObject() : oldBill),
-        ...req.body,
+        ...updateBody,
         _id: id,
         id: id,
         companyId: req.companyId,
