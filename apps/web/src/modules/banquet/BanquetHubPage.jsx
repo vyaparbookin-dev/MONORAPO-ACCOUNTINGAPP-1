@@ -62,6 +62,7 @@ export default function BanquetHubPage() {
 
   // Modals
   const [showWizardModal, setShowWizardModal] = useState(false);
+  const [selectedInquiryForBooking, setSelectedInquiryForBooking] = useState(null);
   const [selectedBookingForBeo, setSelectedBookingForBeo] = useState(null);
   const [selectedBookingForIndent, setSelectedBookingForIndent] = useState(null);
   
@@ -245,7 +246,7 @@ export default function BanquetHubPage() {
       fetchBanquetData();
       setShowPlateSlipModal(true);
     } catch (err) {
-      alert(err.response?.data?.message || "त्रुटि हुई।");
+      alert(err?.message || err?.error || err?.response?.data?.message || "त्रुटि हुई।");
     }
   };
 
@@ -266,7 +267,7 @@ export default function BanquetHubPage() {
       setShowAddExpenseModal(false);
       fetchBanquetData();
     } catch (err) {
-      alert(err.response?.data?.message || "खर्च दर्ज करने में त्रुटि हुई।");
+      alert(err?.message || err?.error || err?.response?.data?.message || "खर्च दर्ज करने में त्रुटि हुई।");
     }
   };
 
@@ -282,7 +283,7 @@ export default function BanquetHubPage() {
       setCancellationReason("");
       fetchBanquetData();
     } catch (err) {
-      alert(err.response?.data?.message || "रद्द करने में त्रुटि हुई।");
+      alert(err?.message || err?.error || err?.response?.data?.message || "रद्द करने में त्रुटि हुई।");
     }
   };
 
@@ -295,7 +296,7 @@ export default function BanquetHubPage() {
       setShowNewInquiryModal(false);
       fetchInquiries();
     } catch (err) {
-      alert(err.response?.data?.message || "पूछताछ दर्ज करने में त्रुटि हुई।");
+      alert(err?.message || err?.error || err?.response?.data?.message || "पूछताछ दर्ज करने में त्रुटि हुई।");
     }
   };
 
@@ -946,6 +947,7 @@ export default function BanquetHubPage() {
                       </span>
                       <button
                         onClick={() => {
+                          setSelectedInquiryForBooking(inq);
                           setShowWizardModal(true);
                         }}
                         className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg font-bold flex items-center gap-1 transition"
@@ -3456,15 +3458,21 @@ export default function BanquetHubPage() {
       )}
 
       {/* 9. WIZARD MODAL */}
-      <BanquetBookingWizardModal
-        isOpen={showWizardModal}
-        onClose={() => setShowWizardModal(false)}
-        onBookingSuccess={() => {
-          fetchBanquetData();
-          fetchInquiries();
-        }}
-        halls={halls}
-      />
+      {showWizardModal && (
+        <BanquetBookingWizardModal
+          isOpen={showWizardModal}
+          onClose={() => {
+            setShowWizardModal(false);
+            setSelectedInquiryForBooking(null);
+          }}
+          onBookingSuccess={() => {
+            fetchBanquetData();
+            fetchInquiries();
+          }}
+          halls={halls}
+          initialInquiry={selectedInquiryForBooking}
+        />
+      )}
     </div>
   );
 }

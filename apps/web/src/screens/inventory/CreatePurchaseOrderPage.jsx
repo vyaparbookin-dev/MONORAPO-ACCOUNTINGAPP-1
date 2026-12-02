@@ -57,7 +57,7 @@ const CreatePurchaseOrderPage = () => {
       // This endpoint needs to be created in the backend
       await api.post('/api/purchase-orders', payload); 
       alert('Purchase Order Created Successfully!');
-      navigate('/inventory/purchase-orders'); // Redirect to PO list page
+      navigate('/inventory/purchase'); // Redirect to purchase entry page
     } catch (error) {
       console.error("Failed to create PO:", error);
       alert('Error creating Purchase Order.');

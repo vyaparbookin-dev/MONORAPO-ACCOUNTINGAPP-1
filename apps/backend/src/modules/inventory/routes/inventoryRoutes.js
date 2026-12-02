@@ -1,6 +1,7 @@
 import express from "express";
 import { addProduct, listProducts, getProductById, updateProduct, deleteProduct, adjustStock, getStockAdjustments, updateStock, getProductByBarcode, getInventorySummary, addPurchaseEntry, bulkImportProducts, exportProductsCSV, bulkDeleteProducts, getImportBatches, voiceBatchAdd } from "../controllers/inventoryController.js";
 import { protect, requireCompany } from "../../../middleware/authmiddleware.js";
+import { createReturn } from "../../../controllers/returnController.js";
 
 const router = express.Router();
 
@@ -12,6 +13,7 @@ router.use(requireCompany);
 router.post("/voice-batch-add", voiceBatchAdd);
 router.post("/import", bulkImportProducts);
 router.post("/purchase", addPurchaseEntry);
+router.post("/purchase-return", createReturn);
 router.post("/bulk-delete", bulkDeleteProducts);
 router.get("/import-batches", getImportBatches);
 router.get("/export/csv", exportProductsCSV);

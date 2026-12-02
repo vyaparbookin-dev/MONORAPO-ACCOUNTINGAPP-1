@@ -23,7 +23,12 @@ import {
   updateCelebrationFollowup
 } from "../controllers/banquetController.js";
 
+import { protect, requireCompany } from "../../../middleware/authmiddleware.js";
+
 const router = express.Router();
+
+router.use(protect);
+router.use(requireCompany);
 
 // Hall registry routes
 router.get("/halls", getHalls);

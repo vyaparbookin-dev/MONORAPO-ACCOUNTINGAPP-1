@@ -51,10 +51,12 @@ export default function GamezoneStationModal({ isOpen, onClose, onApplyItems, in
     { id: "PRZ-5", name: "LED Fidget Spinner & Glow Band", ticketsNeeded: 40, inStock: 30, icon: "✨" },
   ];
 
+  const coScope = (typeof window !== "undefined" && (localStorage.getItem("companyId") || "default")) || "default";
+  const stationsStorageKey = `gamezone_stations_${coScope}`;
   const [activeTab, setActiveTab] = useState("stations"); // 'stations' | 'tokens' | 'rfid_wallet' | 'redemption'
   const [stations, setStations] = useState(() => {
     try {
-      const saved = localStorage.getItem("gamezone_stations");
+      const saved = localStorage.getItem(stationsStorageKey);
       return saved ? JSON.parse(saved) : defaultStations;
     } catch (e) {
       return defaultStations;
@@ -83,7 +85,7 @@ export default function GamezoneStationModal({ isOpen, onClose, onApplyItems, in
           }
           return st;
         });
-        localStorage.setItem("gamezone_stations", JSON.stringify(updated));
+        localStorage.setItem(stationsStorageKey, JSON.stringify(updated));
         return updated;
       });
     }, 1000);

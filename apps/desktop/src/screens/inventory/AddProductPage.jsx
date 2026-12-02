@@ -51,11 +51,13 @@ const AddProductPage = () => {
     warrantyPeriod: "",
   });
   const [inventory, setInventory] = useState([]);
+  const [showRecipeBuilder, setShowRecipeBuilder] = useState(false);
+  const [recipeRows, setRecipeRows] = useState([]);
 
   const gstRates = [0, 5, 12, 18, 28];
 
   // Make dropdowns dynamic
-  const [units, setUnits] = useState([]); // Initialized as empty, will be populated from API/DB
+  const [units, setUnits] = useState(["pcs", "kg", "gm", "ltr", "ml", "ft", "mtr", "dozen", "box", "bag", "nag", "cartoon", "set", "pair"]);
   const [categories, setCategories] = useState([]);
   const [subCategories, setSubCategories] = useState([]);
   const [brands, setBrands] = useState([]);
@@ -283,7 +285,19 @@ const AddProductPage = () => {
       makingChargeType: "fixed", makingCharge: "", brand: "", dimensions: "",
       materialType: "", ageGroup: "", certification: "", warrantyPeriod: "",
     });
+    setRecipeRows([]);
+    setShowRecipeBuilder(false);
   };
+
+  const getCleanRecipe = () =>
+    (Array.isArray(recipeRows) ? recipeRows : [])
+      .filter((r) => (r.rawMaterialId || r.name) && Number(r.quantity) > 0)
+      .map((r) => ({
+        rawMaterialId: r.rawMaterialId || undefined,
+        name: r.name || "",
+        quantity: Number(r.quantity),
+        unit: r.unit || "pcs",
+      }));
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -317,7 +331,7 @@ const AddProductPage = () => {
       
       const finalSku = form.sku || form.hsnCode || `SKU-${Date.now().toString().slice(-6)}`;
       const finalBarcode = form.barcode || `BAR-${finalSku}`;
-      const payload = { ...form, name: cleanName, dpl: parseFloat(form.dpl) || 0, category: formatMasterValue(form.category, categories) || "General", subCategory: formatMasterValue(form.subCategory, subCategories), brand: formatMasterValue(form.brand, brands), sku: finalSku, barcode: finalBarcode, hsnCode: form.hsnCode || "0000" };
+      const payload = { ...form, name: cleanName, dpl: parseFloat(form.dpl) || 0, category: formatMasterValue(form.category, categories) || "General", subCategory: formatMasterValue(form.subCategory, subCategories), brand: formatMasterValue(form.brand, brands), sku: finalSku, barcode: finalBarcode, hsnCode: form.hsnCode || "0000", recipe: getCleanRecipe() };
 
       // Desktop: Local SQLite Offline Guarantee
       if (window.electron && window.electron.db) {
@@ -372,7 +386,7 @@ const AddProductPage = () => {
       
       const finalSku = form.sku || form.hsnCode || `SKU-${Date.now().toString().slice(-6)}`;
       const finalBarcode = form.barcode || `BAR-${finalSku}`;
-      const payload = { ...form, name: cleanName, category: formatMasterValue(form.category, categories) || "General", subCategory: formatMasterValue(form.subCategory, subCategories), brand: formatMasterValue(form.brand, brands), sku: finalSku, barcode: finalBarcode, hsnCode: form.hsnCode || "0000" };
+      const payload = { ...form, name: cleanName, category: formatMasterValue(form.category, categories) || "General", subCategory: formatMasterValue(form.subCategory, subCategories), brand: formatMasterValue(form.brand, brands), sku: finalSku, barcode: finalBarcode, hsnCode: form.hsnCode || "0000", recipe: getCleanRecipe() };
 
       // Desktop: Local SQLite Offline Guarantee
       if (window.electron && window.electron.db) {
@@ -733,6 +747,106 @@ const AddProductPage = () => {
               />
             </div>
           </div>
+
+          {!form.isRawMaterial && (
+            <div className="mt-4 p-4 rounded-xl border border-amber-200 bg-amber-50/50">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-sm font-bold text-amber-950">📦 Raw Materials / Recipe (BOM)</h4>
+                  <p className="text-xs text-amber-800">
+                    बिल कटते ही नीचे जोड़े गए कच्चे माल / सामग्री स्टॉक से अपने-आप घटेंगे (Auto-Deduct on Sale)।
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !showRecipeBuilder;
+                    setShowRecipeBuilder(next);
+                    if (next && recipeRows.length === 0) {
+                      setRecipeRows([{ rawMaterialId: "", name: "", quantity: "", unit: "kg" }]);
+                    }
+                  }}
+                  className="px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white transition"
+                >
+                  {showRecipeBuilder ? "Recipe छुपाएं" : `+ Recipe / BOM जोड़ें (${recipeRows.filter(r => r.rawMaterialId).length})`}
+                </button>
+              </div>
+
+              {showRecipeBuilder && (
+                <div className="mt-3 space-y-2">
+                  {recipeRows.map((row, idx) => (
+                    <div key={idx} className="grid grid-cols-12 gap-2 items-center bg-white p-2 rounded-lg border border-amber-200">
+                      <select
+                        className="col-span-6 border p-1.5 rounded text-xs font-medium"
+                        value={row.rawMaterialId}
+                        onChange={(e) => {
+                          const picked = inventory.find((p) => String(p._id || p.id) === e.target.value);
+                          setRecipeRows((prev) =>
+                            prev.map((item, i) =>
+                              i === idx
+                                ? {
+                                    ...item,
+                                    rawMaterialId: e.target.value,
+                                    name: picked?.name || "",
+                                    unit: picked?.unit || item.unit || "pcs",
+                                  }
+                                : item
+                            )
+                          );
+                        }}
+                      >
+                        <option value="">-- Raw Material / Item चुनें --</option>
+                        {[...inventory]
+                          .sort((a, b) => Number(Boolean(b.isRawMaterial)) - Number(Boolean(a.isRawMaterial)))
+                          .map((p) => (
+                            <option key={p._id || p.id} value={p._id || p.id}>
+                              {p.isRawMaterial ? "🧂 " : ""}{p.name} ({p.stock ?? 0} {p.unit || "pcs"})
+                            </option>
+                          ))}
+                      </select>
+                      <input
+                        type="number"
+                        step="0.001"
+                        min="0"
+                        placeholder="Qty"
+                        className="col-span-2 border p-1.5 rounded text-xs"
+                        value={row.quantity}
+                        onChange={(e) =>
+                          setRecipeRows((prev) => prev.map((item, i) => (i === idx ? { ...item, quantity: e.target.value } : item)))
+                        }
+                      />
+                      <select
+                        className="col-span-3 border p-1.5 rounded text-xs"
+                        value={row.unit}
+                        onChange={(e) =>
+                          setRecipeRows((prev) => prev.map((item, i) => (i === idx ? { ...item, unit: e.target.value } : item)))
+                        }
+                      >
+                        {units.map((u) => (
+                          <option key={u} value={u}>{u}</option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={() => setRecipeRows((prev) => prev.filter((_, i) => i !== idx))}
+                        className="col-span-1 text-red-600 hover:bg-red-50 p-1 rounded flex justify-center"
+                        title="Remove"
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setRecipeRows((prev) => [...prev, { rawMaterialId: "", name: "", quantity: "", unit: "kg" }])}
+                    className="text-xs font-bold text-amber-800 hover:underline"
+                  >
+                    + एक और सामग्री जोड़ें (Add Ingredient)
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
         </div>
 
         {/* Industry Specific Details */}

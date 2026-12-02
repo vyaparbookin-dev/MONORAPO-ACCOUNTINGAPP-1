@@ -26,7 +26,8 @@ import { logActivity } from "../utils/logger.js";
 import { getPrimaryDocumentPhone, getEffectiveCompanyContacts } from "../utils/companyContacts.js";
 import { sendAutoWhatsappMessage } from "../services/whatsappService.js";
 import { processStampAwardOnBill } from "./stampController.js";
-import { syncBillToSupabase, syncBillDeleteToSupabase, syncPartyToSupabase, awaitDualWrite, mongoIdToUuid } from "../services/supabaseSyncService.js";
+import { adjustStockForLineItems } from "../utils/stockUnitHelper.js";
+import { syncBillToSupabase, syncBillDeleteToSupabase, syncPartyToSupabase, syncPartyTxToSupabase, awaitDualWrite, mongoIdToUuid } from "../services/supabaseSyncService.js";
 import { supabase } from "../config/supabase.js";
 import { getBillsFromSupabase, getBillByIdFromSupabase } from "../services/supabaseReadService.js";
 import { scanBillToEntry } from "../bill-scanner/index.js";
@@ -65,12 +66,48 @@ export const createBill = async (req, res) => {
     }
     // --- END LICENSING CHECK ---
 
-    const { billNumber, companyId, partyId, customerName, customerMobile, customerAddress, customerGst, siteName, date, dueDate, items, total, tax, discountPercent, discountAmount, finalAmount, paymentMethod, paymentMode, notes, status, billImageUrl } = req.body;
+    const { billNumber, companyId, partyId, customerName, customerMobile, customerAddress, customerGst, siteName, date, dueDate, items, total, tax, discountPercent, discountAmount, discount, finalAmount, paymentMethod, paymentMode, notes, status, billImageUrl } = req.body;
     const rawMode = String(paymentMode || paymentMethod || req.body.type || "CASH").toUpperCase();
-    const finalBillAmount = Number(finalAmount || total || 0);
+    const finalBillAmount = Number(finalAmount ?? total ?? 0);
 
-    const isUdhar = rawMode === "UDHAR" || rawMode === "CREDIT" || req.body.paymentStatus === "unpaid" || String(req.body.paymentMethod || "").toLowerCase() === "credit" || Boolean(req.body.isCredit);
-    const pMode = isUdhar ? "UDHAR" : rawMode;
+    // Split / Partial payment resolution (supports Cash + UPI + Udhar combo)
+    const sp = req.body.splitPayments && typeof req.body.splitPayments === "object" ? req.body.splitPayments : null;
+    const splitCash = sp ? Math.max(0, Number(sp.cash || 0)) : 0;
+    const splitUpi = sp ? Math.max(0, Number(sp.upi || 0)) : 0;
+    const splitUdhar = sp ? Math.max(0, Number(sp.udhar ?? sp.credit ?? 0)) : 0;
+    const explicitReceived = req.body.receivedAmount !== undefined ? Math.max(0, Number(req.body.receivedAmount || 0)) : null;
+    const explicitBalance = req.body.balanceAmount !== undefined ? Math.max(0, Number(req.body.balanceAmount || 0)) : null;
+
+    const isExplicitPartial = rawMode === "SPLIT" || rawMode === "PARTIAL" || String(req.body.paymentStatus || "").toUpperCase() === "PARTIAL" || Boolean(sp && (splitCash > 0 || splitUpi > 0) && splitUdhar > 0);
+    const isExplicitUdhar = rawMode === "UDHAR" || rawMode === "CREDIT" || String(req.body.paymentStatus || "").toLowerCase() === "unpaid" || String(req.body.paymentMethod || "").toLowerCase() === "credit" || Boolean(req.body.isCredit);
+
+    let udharAmount = 0;
+    let receivedAmt = finalBillAmount;
+    let upiCreditAmt = 0;
+
+    if (sp && (splitCash > 0 || splitUpi > 0 || splitUdhar > 0)) {
+      udharAmount = Math.min(finalBillAmount, splitUdhar);
+      receivedAmt = Math.max(0, finalBillAmount - udharAmount);
+      upiCreditAmt = splitUpi;
+    } else if (explicitBalance !== null && explicitBalance > 0) {
+      udharAmount = Math.min(finalBillAmount, explicitBalance);
+      receivedAmt = explicitReceived !== null ? explicitReceived : Math.max(0, finalBillAmount - udharAmount);
+      upiCreditAmt = (rawMode === "UPI" || rawMode === "ONLINE") ? receivedAmt : 0;
+    } else if (isExplicitPartial && explicitReceived !== null) {
+      receivedAmt = Math.min(finalBillAmount, explicitReceived);
+      udharAmount = Math.max(0, finalBillAmount - receivedAmt);
+      upiCreditAmt = (rawMode === "UPI" || rawMode === "ONLINE") ? receivedAmt : 0;
+    } else if (isExplicitUdhar) {
+      udharAmount = finalBillAmount;
+      receivedAmt = 0;
+    } else {
+      udharAmount = 0;
+      receivedAmt = finalBillAmount;
+      upiCreditAmt = (rawMode === "UPI" || rawMode === "ONLINE") ? finalBillAmount : 0;
+    }
+
+    const isUdhar = udharAmount > 0;
+    const pMode = (udharAmount > 0 && receivedAmt > 0) ? "PARTIAL" : isUdhar ? "UDHAR" : rawMode;
     const udharThreshold = Number(req.body.udharOtpThreshold ?? company.udharOtpThreshold ?? 500);
 
     // --- LOOKUP MATCHED PARTY UPFRONT FOR CREDIT LINE / LIMIT CHECK ---
@@ -227,22 +264,44 @@ _(नोट: कृपया अपने मोबाइल पर उपरो
       }
     }
 
-    const normalizedMethod = (pMode.toLowerCase() === "upi" || pMode.toLowerCase() === "online") ? "online" 
-                           : (pMode.toLowerCase() === "udhar" || pMode.toLowerCase() === "credit") ? "credit" 
-                           : "cash";
+    const normalizedMethod = isExplicitPartial || pMode === "PARTIAL" || pMode === "SPLIT"
+      ? "split"
+      : (pMode.toLowerCase() === "upi" || pMode.toLowerCase() === "online")
+        ? "online"
+        : (pMode.toLowerCase() === "udhar" || pMode.toLowerCase() === "credit")
+          ? "credit"
+          : "cash";
+
+    const normalizedItems = (Array.isArray(items) ? items : []).map((it) => {
+      const qty = Number(it.quantity || it.qty || 1);
+      const r = Number(it.rate ?? it.price ?? 0);
+      return {
+        ...it,
+        quantity: qty,
+        rate: r,
+        price: r,
+        total: Number(it.total ?? (qty * r))
+      };
+    });
 
     const bill = new Bill({
       ...req.body,
       companyId: req.companyId,
       partyId: resolvedPartyId,
+      items: normalizedItems,
+      discountAmount: Number(discountAmount ?? discount ?? 0),
       customerName: pName || req.body.customerName || "नकद ग्राहक",
       customerMobile: pMobile || req.body.customerMobile || req.body.customerPhone || "",
       customerPhone: pMobile || req.body.customerPhone || req.body.customerMobile || "",
       paymentMode: pMode,
       paymentMethod: normalizedMethod,
-      paymentStatus: isUdhar ? "unpaid" : "paid",
-      status: req.body.status || (isUdhar ? "issued" : "paid"),
+      paymentStatus: udharAmount >= finalBillAmount && finalBillAmount > 0 ? "unpaid" : udharAmount > 0 ? "partial" : "paid",
+      status: req.body.status || (udharAmount >= finalBillAmount && finalBillAmount > 0 ? "issued" : udharAmount > 0 ? "partial" : "paid"),
+      total: Number(total ?? normalizedItems.reduce((s, i) => s + Number(i.total || 0), 0)),
       finalAmount: finalBillAmount,
+      receivedAmount: receivedAmt,
+      balanceAmount: udharAmount,
+      splitPayments: sp ? { cash: splitCash, upi: splitUpi, udhar: splitUdhar } : { cash: normalizedMethod === "cash" ? receivedAmt : 0, upi: upiCreditAmt, udhar: udharAmount },
       billImageUrl: req.body.billImageUrl || req.body.handoverPhotoUrl || "",
       handoverPhotoUrl: req.body.handoverPhotoUrl || req.body.billImageUrl || "",
       handoverGeoLocation: req.body.handoverGeoLocation || null,
@@ -261,21 +320,19 @@ _(नोट: कृपया अपने मोबाइल पर उपरो
     });
     await bill.save();
 
-    // --- AWAITED DUAL-WRITE SYNC TO SUPABASE ---
-    await awaitDualWrite(syncBillToSupabase(bill), "createBill");
-
     // --- AUTO-UPDATE PARTY UDHAR (CREDIT) BALANCE & PENDING GATEKEEPER ---
     try {
-      if (isUdhar && matchedParty) {
-        matchedParty.currentBalance = (Number(matchedParty.currentBalance) || 0) + finalBillAmount;
-        matchedParty.updatedAt = new Date();
+      let activeParty = matchedParty;
+      if (isUdhar && activeParty) {
+        activeParty.currentBalance = (Number(activeParty.currentBalance) || 0) + udharAmount;
+        activeParty.updatedAt = new Date();
         if (isCreditLineActive && shouldProtectWithOtp) {
-          matchedParty.hasPendingBillApproval = true;
-          matchedParty.pendingApprovalBillId = bill._id;
-          matchedParty.creditLimitLockedReason = `बिल #${bill.billNumber} स्वीकृति पेंडिंग`;
+          activeParty.hasPendingBillApproval = true;
+          activeParty.pendingApprovalBillId = bill._id;
+          activeParty.creditLimitLockedReason = `बिल #${bill.billNumber} स्वीकृति पेंडिंग`;
         }
-        await matchedParty.save();
-        syncPartyToSupabase(matchedParty).catch(() => {});
+        await activeParty.save();
+        syncPartyToSupabase(activeParty).catch(() => {});
       } else if (isUdhar && pName && !["नकद ग्राहक", "walk-in customer", "walk-in guest"].includes(pName.toLowerCase())) {
         const dummyPhone = pMobile || `9${Math.floor(100000000 + Math.random() * 900000000)}`;
         const autoP = await Party.create({
@@ -285,12 +342,13 @@ _(नोट: कृपया अपने मोबाइल पर उपरो
           address: customerAddress || "Local",
           partyType: "customer",
           openingBalance: 0,
-          currentBalance: finalBillAmount
+          currentBalance: udharAmount
         }).catch(pErr => {
           console.warn("Auto-create party warning:", pErr.message);
           return null;
         });
         if (autoP) {
+          activeParty = autoP;
           syncPartyToSupabase(autoP).catch(() => {});
           if (!bill.partyId) {
             bill.partyId = autoP._id;
@@ -299,13 +357,29 @@ _(नोट: कृपया अपने मोबाइल पर उपरो
         }
       }
 
+      // Create linked PartyTransaction ledger entry for credit/partial bills
+      if (isUdhar && activeParty?._id) {
+        const billTx = await PartyTransaction.create({
+          partyId: activeParty._id,
+          companyId: req.companyId,
+          date: bill.date || new Date(),
+          details: `Sale Bill #${bill.billNumber}`,
+          billNumber: bill.billNumber,
+          referenceBillId: bill._id,
+          debit: udharAmount,
+          credit: 0,
+          type: 'bill'
+        }).catch(() => null);
+        if (billTx) syncPartyTxToSupabase(billTx, activeParty._id).catch(() => {});
+      }
+
       // Dual-write Udhar balance update directly to Supabase parties table
       if (isUdhar && supabase) {
-        const resolvedPartyUuid = mongoIdToUuid(partyId || matchedParty?._id || matchedParty?.id);
+        const resolvedPartyUuid = mongoIdToUuid(partyId || activeParty?._id || activeParty?.id);
         if (resolvedPartyUuid) {
           const { data: curSbP } = await supabase.from("parties").select("current_balance").eq("id", resolvedPartyUuid).maybeSingle();
           if (curSbP) {
-            const updatedBal = (Number(curSbP.current_balance) || 0) + finalBillAmount;
+            const updatedBal = (Number(curSbP.current_balance) || 0) + udharAmount;
             await supabase.from("parties").update({ current_balance: updatedBal, updated_at: new Date().toISOString() }).eq("id", resolvedPartyUuid);
           }
         }
@@ -314,8 +388,11 @@ _(नोट: कृपया अपने मोबाइल पर उपरो
       console.error("Party Udhar Balance Sync Error:", partySyncErr.message);
     }
 
-    // Auto-credit default UPI Bank Account if paid via UPI / Online
-    if (normalizedMethod === "online" || pMode === "UPI") {
+    // --- AWAITED DUAL-WRITE SYNC TO SUPABASE (AFTER partyId resolution) ---
+    await awaitDualWrite(syncBillToSupabase(bill), "createBill");
+
+    // Auto-credit default UPI Bank Account for the UPI portion (full or split)
+    if (upiCreditAmt > 0) {
       try {
         const upiBank = await BankAccount.findOne({
           companyId: req.companyId,
@@ -327,15 +404,15 @@ _(नोट: कृपया अपने मोबाइल पर उपरो
           isDeleted: { $ne: true }
         });
 
-        if (upiBank && finalBillAmount > 0) {
+        if (upiBank) {
           upiBank.transactions.push({
             date: bill.date ? new Date(bill.date) : new Date(),
             type: 'deposit',
-            amount: finalBillAmount,
+            amount: upiCreditAmt,
             note: `UPI सेल बिल #${bill.billNumber} (${bill.customerName || 'नकद ग्राहक'})`,
             referenceNo: `BILL-${bill.billNumber}`
           });
-          upiBank.currentBalance = (Number(upiBank.currentBalance) || 0) + finalBillAmount;
+          upiBank.currentBalance = (Number(upiBank.currentBalance) || 0) + upiCreditAmt;
           await upiBank.save();
         }
       } catch (upiBankErr) {
@@ -343,55 +420,41 @@ _(नोट: कृपया अपने मोबाइल पर उपरो
       }
     }
     
-    // Auto Raw Material Deduction & Standard Stock Update / Auto-Create Missing Products
-    if (items && items.length > 0) {
-      for (const item of items) {
-        let product = null;
-        if (item.productId && mongoose.Types.ObjectId.isValid(item.productId)) {
-          product = await Product.findById(item.productId);
-        } else if (item.autoCreateInInventory || req.body.autoCreateNewProducts) {
-          const itemName = (item.name || "").trim();
-          if (itemName) {
-            product = await Product.findOne({
+    // Auto Raw Material BOM Deduction & Compound Unit Stock Update + Supabase Sync
+    if (normalizedItems.length > 0) {
+      // Optionally auto-create voice/quick products if flagged
+      for (const item of normalizedItems) {
+        if (!item.productId && (item.autoCreateInInventory || req.body.autoCreateNewProducts) && item.name?.trim()) {
+          const itemName = item.name.trim();
+          let existing = await Product.findOne({
+            companyId: req.companyId,
+            name: new RegExp(`^${itemName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, "i")
+          });
+          if (!existing) {
+            const sellPrice = Number(item.rate || item.price || 0);
+            existing = await Product.create({
               companyId: req.companyId,
-              name: new RegExp(`^${itemName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, "i")
-            });
-            if (!product) {
-              const sellPrice = Number(item.rate || item.price || 0);
-              product = await Product.create({
-                companyId: req.companyId,
-                name: itemName,
-                category: item.category || "General",
-                unit: item.unit || "Pcs",
-                sellingPrice: sellPrice,
-                costPrice: Number(item.costPrice) || Math.round(sellPrice * 0.75),
-                mrp: sellPrice,
-                currentStock: 100, // Initial default stock for voice-created item
-                sku: `SKU-${Date.now().toString().slice(-6)}`,
-                barcode: `890${Math.floor(1000000000 + Math.random() * 9000000000)}`,
-                brand: "General"
-              }).catch(err => console.warn("Voice auto-create product error:", err.message));
-            }
-            if (product) {
-              item.productId = product._id;
-            }
+              name: itemName,
+              category: item.category || "General",
+              unit: item.unit || "Pcs",
+              sellingPrice: sellPrice,
+              costPrice: Number(item.costPrice) || Math.round(sellPrice * 0.75),
+              mrp: sellPrice,
+              currentStock: 100,
+              sku: `SKU-${Date.now().toString().slice(-6)}`,
+              barcode: `890${Math.floor(1000000000 + Math.random() * 9000000000)}`,
+              brand: "General"
+            }).catch(() => null);
           }
-        }
-
-        if (product) {
-          if (product.recipe && product.recipe.length > 0) {
-            for (const reqMat of product.recipe) {
-              if (reqMat.rawMaterialId) {
-                await Product.findByIdAndUpdate(reqMat.rawMaterialId, {
-                  $inc: { currentStock: -(reqMat.quantity * item.quantity) }
-                });
-              }
-            }
-          } else {
-            await Product.findByIdAndUpdate(product._id, { $inc: { currentStock: -item.quantity } });
-          }
+          if (existing) item.productId = existing._id;
         }
       }
+      await adjustStockForLineItems({
+        companyId: req.companyId,
+        items: normalizedItems,
+        sign: -1,
+        contextLabel: "createBillStock"
+      });
     }
 
     // Staff Incentive Calculation
@@ -619,25 +682,40 @@ export const updateBill = async (req, res) => {
 
     if (!oldBill) return res.status(404).json({ success: false, error: "Bill not found" });
 
-    // Revert old stock: add back old quantities to inventory
-    if (Array.isArray(oldBill.items)) {
-      for (const item of oldBill.items) {
-        if (item.productId && /^[0-9a-fA-F]{24}$/.test(String(item.productId))) {
-          await Product.findByIdAndUpdate(item.productId, {
-            $inc: { currentStock: Number(item.quantity || 0) }
-          });
-        }
+    // Helper to determine exact Udhar (unpaid credit) amount on a bill
+    const getBillUdharAmount = (b) => {
+      if (!b) return 0;
+      const mode = String(b.paymentMode || b.paymentMethod || "").toLowerCase();
+      const status = String(b.status || b.paymentStatus || "").toLowerCase();
+      if (Number(b.balanceAmount) > 0) return Number(b.balanceAmount);
+      if (b.splitPayments && Number(b.splitPayments.udhar) > 0) return Number(b.splitPayments.udhar);
+      if (["udhar", "credit"].includes(mode) || ["unpaid", "issued", "credit"].includes(status)) {
+        return Number(b.finalAmount || b.total || 0);
       }
+      return 0;
+    };
+
+    // Revert old stock + BOM raw materials cleanly
+    if (Array.isArray(oldBill.items) && oldBill.items.length > 0) {
+      await adjustStockForLineItems({
+        companyId: req.companyId,
+        items: oldBill.items,
+        sign: 1,
+        contextLabel: "updateBillRevertStock"
+      });
     }
 
-    // Revert old party balance
-    if (oldBill.partyId || oldBill.customer) {
+    // Revert old party balance ONLY if oldBill was Udhar/Partial credit
+    const oldUdharAmt = getBillUdharAmount(oldBill);
+    if (oldUdharAmt > 0 && (oldBill.partyId || oldBill.customer)) {
       const oldPartyId = oldBill.partyId || oldBill.customer;
-      const oldFinalAmt = Number(oldBill.finalAmount || oldBill.total || 0);
-      if (oldFinalAmt > 0 && /^[0-9a-fA-F]{24}$/.test(String(oldPartyId))) {
-        await Party.findByIdAndUpdate(oldPartyId, {
-          $inc: { currentBalance: -oldFinalAmt }
-        });
+      if (/^[0-9a-fA-F]{24}$/.test(String(oldPartyId))) {
+        const upOldParty = await Party.findByIdAndUpdate(
+          oldPartyId,
+          { $inc: { currentBalance: -oldUdharAmt } },
+          { new: true }
+        );
+        if (upOldParty) syncPartyToSupabase(upOldParty).catch(() => {});
       }
     }
 
@@ -665,25 +743,27 @@ export const updateBill = async (req, res) => {
       };
     }
     
-    // Apply new stock: deduct new quantities from inventory
-    if (bill && Array.isArray(bill.items)) {
-      for (const item of bill.items) {
-        if (item.productId && /^[0-9a-fA-F]{24}$/.test(String(item.productId))) {
-          await Product.findByIdAndUpdate(item.productId, {
-            $inc: { currentStock: -Number(item.quantity || 0) }
-          });
-        }
-      }
+    // Apply new stock + BOM raw materials cleanly
+    if (bill && Array.isArray(bill.items) && bill.items.length > 0) {
+      await adjustStockForLineItems({
+        companyId: req.companyId,
+        items: bill.items,
+        sign: -1,
+        contextLabel: "updateBillApplyStock"
+      });
     }
 
-    // Apply new party balance
-    if (bill && (bill.partyId || bill.customer)) {
+    // Apply new party balance ONLY if updated bill is Udhar/Partial credit
+    const newUdharAmt = getBillUdharAmount(bill);
+    if (bill && newUdharAmt > 0 && (bill.partyId || bill.customer)) {
       const newPartyId = bill.partyId || bill.customer;
-      const newFinalAmt = Number(bill.finalAmount || bill.total || 0);
-      if (newFinalAmt > 0 && /^[0-9a-fA-F]{24}$/.test(String(newPartyId))) {
-        await Party.findByIdAndUpdate(newPartyId, {
-          $inc: { currentBalance: newFinalAmt }
-        });
+      if (/^[0-9a-fA-F]{24}$/.test(String(newPartyId))) {
+        const upNewParty = await Party.findByIdAndUpdate(
+          newPartyId,
+          { $inc: { currentBalance: newUdharAmt } },
+          { new: true }
+        );
+        if (upNewParty) syncPartyToSupabase(upNewParty).catch(() => {});
       }
     }
 
@@ -816,24 +896,31 @@ export const deleteBill = async (req, res) => {
     }
     if (!oldBill) return res.status(404).json({ success: false, error: "Bill not found" });
 
-    // Revert stock: add back quantities to inventory
-    if (Array.isArray(oldBill.items)) {
-      for (const item of oldBill.items) {
-        if (item.productId && /^[0-9a-fA-F]{24}$/.test(String(item.productId))) {
-          await Product.findByIdAndUpdate(item.productId, {
-            $inc: { currentStock: Number(item.quantity || 0) }
-          });
-        }
-      }
+    // Revert stock & BOM raw materials: add back quantities to inventory + Supabase sync
+    if (Array.isArray(oldBill.items) && oldBill.items.length > 0) {
+      await adjustStockForLineItems({
+        companyId: req.companyId,
+        items: oldBill.items,
+        sign: 1,
+        contextLabel: "deleteBillStock"
+      });
     }
 
-    // Revert party balance: remove sale debit
+    // Revert party balance ONLY if this bill was Udhar / Partial unpaid credit
     if (oldBill.partyId || oldBill.customer) {
       const partyId = oldBill.partyId || oldBill.customer;
-      const finalAmt = Number(oldBill.finalAmount || oldBill.total || 0);
-      if (finalAmt > 0 && /^[0-9a-fA-F]{24}$/.test(String(partyId))) {
+      const mode = String(oldBill.paymentMode || oldBill.paymentMethod || "").toLowerCase();
+      const status = String(oldBill.status || oldBill.paymentStatus || "").toLowerCase();
+      const udharAmt = Number(oldBill.balanceAmount) > 0
+        ? Number(oldBill.balanceAmount)
+        : (oldBill.splitPayments && Number(oldBill.splitPayments.udhar) > 0)
+          ? Number(oldBill.splitPayments.udhar)
+          : (["udhar", "credit"].includes(mode) || ["unpaid", "issued", "credit"].includes(status))
+            ? Number(oldBill.finalAmount || oldBill.total || 0)
+            : 0;
+      if (udharAmt > 0 && /^[0-9a-fA-F]{24}$/.test(String(partyId))) {
         const updatedParty = await Party.findByIdAndUpdate(partyId, {
-          $inc: { currentBalance: -finalAmt, balance: -finalAmt }
+          $inc: { currentBalance: -udharAmt, balance: -udharAmt }
         }, { new: true });
         if (updatedParty) {
           syncPartyToSupabase(updatedParty).catch(e => console.warn("[Supabase Dual-Write] deleteBill party sync note:", e.message));

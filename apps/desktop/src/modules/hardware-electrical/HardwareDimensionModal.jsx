@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { X, Calculator, Layers, Paintbrush, Ruler, CheckCircle2, ArrowRight } from "lucide-react";
 
-export default function HardwareDimensionModal({ isOpen, onClose, onApplyItem }) {
+export default function HardwareDimensionModal({ isOpen, onClose, onApplyItem, inventory = [] }) {
   const [activeTab, setActiveTab] = useState("area"); // "area" | "steel" | "paint"
 
   // 1. Area / Dimension State (Plywood, Tiles, Glass, Granite)
@@ -107,11 +107,23 @@ export default function HardwareDimensionModal({ isOpen, onClose, onApplyItem })
   const steelResult = calculateSteelWeight();
   const paintResult = calculatePaint();
 
+  const findMatchedHwProd = (text) => {
+    const clean = String(text || "").trim().toLowerCase();
+    if (!clean) return null;
+    return (inventory || []).find((p) => {
+      const pn = String(p?.name || "").trim().toLowerCase();
+      return pn === clean || (clean.length >= 4 && pn.includes(clean));
+    }) || null;
+  };
+
   // Apply to Bill handlers
   const handleApplyArea = () => {
+    const matched = findMatchedHwProd(areaForm.materialName);
     onApplyItem({
+      productId: matched?._id || "",
+      gstRate: Number(matched?.gstRate || 0),
       name: `${areaForm.materialName} (${areaForm.length}x${areaForm.width} ${areaForm.unitType}, ${areaForm.pieces} pcs)`,
-      category: "Hardware & Plywood",
+      category: matched?.category || "Hardware & Plywood",
       quantity: parseFloat(areaResult.totalSqFt),
       unit: "sqft",
       rate: parseFloat(areaForm.ratePerSqFt) || 0,
@@ -122,9 +134,12 @@ export default function HardwareDimensionModal({ isOpen, onClose, onApplyItem })
   };
 
   const handleApplySteel = () => {
+    const matched = findMatchedHwProd(`${steelForm.brand} ${steelForm.diameter}mm`);
     onApplyItem({
+      productId: matched?._id || "",
+      gstRate: Number(matched?.gstRate || 0),
       name: `${steelForm.brand} ${steelForm.diameter}mm TMT (${steelForm.pieces} pcs / ${steelForm.lengthMeters}m)`,
-      category: "Building Materials & Steel",
+      category: matched?.category || "Building Materials & Steel",
       quantity: parseFloat(steelResult.totalWeightKg),
       unit: "kg",
       rate: parseFloat(steelForm.ratePerKg) || 0,
@@ -135,9 +150,12 @@ export default function HardwareDimensionModal({ isOpen, onClose, onApplyItem })
   };
 
   const handleApplyPaint = () => {
+    const matched = findMatchedHwProd(`${paintForm.brand} ${paintForm.productLine}`);
     onApplyItem({
+      productId: matched?._id || "",
+      gstRate: Number(matched?.gstRate || 0),
       name: `${paintForm.brand} ${paintForm.productLine} [Shade: ${paintForm.shadeCode} - ${paintForm.shadeName}] (${paintForm.paintBase})`,
-      category: "Paints & Wall Finishes",
+      category: matched?.category || "Paints & Wall Finishes",
       quantity: parseFloat(paintForm.packQuantity),
       unit: `${paintForm.packSize}L Pack`,
       rate: parseFloat(paintForm.ratePerPack) || 0,

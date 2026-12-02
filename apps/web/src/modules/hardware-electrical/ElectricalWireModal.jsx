@@ -18,22 +18,33 @@ export default function ElectricalWireModal({ isOpen, onClose, onApplyWireItem, 
 
   if (!isOpen) return null;
 
-  // Rate calculations
-  const perMeterRate = Math.round((parseFloat(coilRate) / parseFloat(coilLength)) * 1.15 * 10) / 10; // 15% loose cut margin
-  const appliedRate = sellingMode === "coil" ? parseFloat(coilRate) || 0 : perMeterRate;
+  // Rate calculations (LED / Bulb mode uses direct per-piece rate; wire mode uses coil/meter conversion)
+  const perMeterRate = Math.round((parseFloat(coilRate) / Math.max(1, parseFloat(coilLength) || 90)) * 1.15 * 10) / 10; // 15% loose cut margin
+  const appliedRate = isBulbReplacement
+    ? (parseFloat(coilRate) || 0)
+    : (sellingMode === "coil" ? (parseFloat(coilRate) || 0) : perMeterRate);
+  const effectiveUnit = isBulbReplacement ? "PCS" : (sellingMode === "coil" ? "COIL" : "MTR");
   const totalAmount = Math.round((parseFloat(quantity) || 1) * appliedRate * 100) / 100;
 
   const handleApply = () => {
     if (!wireName.trim()) return alert("कृपया तार या इलेक्ट्रिकल आइटम का नाम दर्ज करें!");
 
+    const cleanSearch = wireName.trim().toLowerCase();
+    const matchedProd = (inventory || []).find((p) => {
+      const n = String(p?.name || "").toLowerCase();
+      return n === cleanSearch || (cleanSearch.length >= 4 && n.includes(cleanSearch));
+    });
+
     const finalItem = {
+      productId: matchedProd?._id || "",
+      gstRate: Number(matchedProd?.gstRate || 0),
       name: isBulbReplacement
         ? `${wireName.trim()} (${bulbWattage} - ${replacementWarrantyYears} Yr Replacement Warranty - Stamped: ${stampDate})`
         : `${wireName.trim()} (${wireGauge} - ${wireColor}) - ${sellingMode === 'coil' ? 'Full Coil' : 'Cut Meter'}`,
-      category: "Electricals & Wiring",
+      category: matchedProd?.category || "Electricals & Wiring",
       quantity: parseFloat(quantity) || 1,
       rate: appliedRate,
-      unit: sellingMode === "coil" ? "COIL" : "MTR",
+      unit: effectiveUnit,
       total: totalAmount,
       notes: isBulbReplacement
         ? `Wattage: ${bulbWattage} | Warranty: ${replacementWarrantyYears} Years | Stamp Date: ${stampDate}`

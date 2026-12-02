@@ -25,24 +25,40 @@ export const generateReport = async (req, res) => {
       queryFilter.companyId = req.companyId;
     }
     if (queryFilter.isDeleted === undefined) {
-      queryFilter.isDeleted = false;
+      queryFilter.isDeleted = { $ne: true };
+    }
+    if (queryFilter.status === undefined) {
+      queryFilter.status = { $ne: "cancelled" };
     }
 
-    // Add date range filter if provided
+    // Add date range filter if provided (IST safe)
     if (startDate && endDate) {
+      const parseStartIST = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d)) ? new Date(`${d}T00:00:00.000+05:30`) : new Date(d));
+      const parseEndIST = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d)) ? new Date(`${d}T23:59:59.999+05:30`) : new Date(d));
       queryFilter.date = {
-        $gte: new Date(startDate),
-        $lte: new Date(endDate)
+        $gte: parseStartIST(startDate),
+        $lte: parseEndIST(endDate)
       };
     } else if (queryFilter.date) {
-        // If queryFilter already has a date filter (e.g., from req.body.filter), ensure it's Date objects
-        if (typeof queryFilter.date === 'string') {
-            const startOfDay = new Date(queryFilter.date);
-            startOfDay.setHours(0, 0, 0, 0);
-            const endOfDay = new Date(queryFilter.date);
-            endOfDay.setHours(23, 59, 59, 999);
-            queryFilter.date = { $gte: startOfDay, $lte: endOfDay };
+      if (typeof queryFilter.date === 'string') {
+        queryFilter.date = {
+          $gte: new Date(`${queryFilter.date.slice(0, 10)}T00:00:00.000+05:30`),
+          $lte: new Date(`${queryFilter.date.slice(0, 10)}T23:59:59.999+05:30`)
+        };
+      } else if (typeof queryFilter.date === 'object') {
+        if (queryFilter.date.$gte && typeof queryFilter.date.$gte === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(queryFilter.date.$gte)) {
+          queryFilter.date.$gte = new Date(`${queryFilter.date.$gte}T00:00:00.000+05:30`);
         }
+        if (queryFilter.date.$lte && typeof queryFilter.date.$lte === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(queryFilter.date.$lte)) {
+          queryFilter.date.$lte = new Date(`${queryFilter.date.$lte}T23:59:59.999+05:30`);
+        } else if (queryFilter.date.$lte) {
+          const dEnd = new Date(queryFilter.date.$lte);
+          if (!isNaN(dEnd.getTime()) && dEnd.getUTCHours() === 0 && dEnd.getUTCMinutes() === 0) {
+            dEnd.setUTCHours(18, 29, 59, 999); // cover IST end of day cleanly
+            queryFilter.date.$lte = dEnd;
+          }
+        }
+      }
     }
 
     // Add siteName filter if provided
@@ -52,7 +68,7 @@ export const generateReport = async (req, res) => {
 
     // If client asks for GST report, build it from bills
     if (type === "gst") {
-      const bills = await Bill.find(filter || {}).lean();
+      const bills = await Bill.find(queryFilter).lean();
 
       const reports = bills.map((b) => {
         // compute taxable value from items if available
@@ -89,7 +105,7 @@ export const generateReport = async (req, res) => {
 
     // Product-wise GST report
     if (type === "productwise") {
-      const bills = await Bill.find(filter || {}).lean();
+      const bills = await Bill.find(queryFilter).lean();
       const map = new Map();
 
       for (const b of bills) {
@@ -113,7 +129,7 @@ export const generateReport = async (req, res) => {
 
       const reports = Array.from(map.values()).map((e) => {
         const prod = prodMap.get(String(e.productId));
-        const gstRate = prod?.gstRate || prod?.gst || 18;
+        const gstRate = Number(prod?.gstRate ?? prod?.gst ?? 0);
         const gstCollected = +(e.taxableValue * (gstRate / 100)).toFixed(2);
         return {
           productId: e.productId,
@@ -130,7 +146,7 @@ export const generateReport = async (req, res) => {
 
       // Item-wise GST report (aggregate per product across bills)
       if (type === "itemwise") {
-        const bills = await Bill.find(filter || {}).lean();
+        const bills = await Bill.find(queryFilter).lean();
         const map = new Map();
 
         for (const b of bills) {
@@ -155,7 +171,7 @@ export const generateReport = async (req, res) => {
 
         const reports = Array.from(map.values()).map((e) => {
           const prod = prodMap.get(String(e.productId));
-          const gstRate = prod?.gstRate || prod?.gst || 18;
+          const gstRate = Number(prod?.gstRate ?? prod?.gst ?? 0);
           const gstCollected = +(e.taxableValue * (gstRate / 100)).toFixed(2);
           return {
             productId: e.productId,
@@ -217,8 +233,8 @@ export const generateReport = async (req, res) => {
 
     // GSTR-3B / Quarterly GST summary
     if (type === "gstr3b" || type === "quarterly") {
-      // filter can include date range: { date: { $gte: ISODate, $lte: ISODate } }
-      const bills = await Bill.find(filter || {}).lean();
+      // queryFilter is strictly scoped to req.companyId and non-deleted/non-cancelled bills
+      const bills = await Bill.find(queryFilter).lean();
 
       let totalTaxable = 0;
       let totalCGST = 0;
@@ -265,7 +281,7 @@ export const generateReport = async (req, res) => {
 
       // Bill-wise / Invoice detail report
       if (type === "billwise" || type === "invoice") {
-        const bills = await Bill.find(filter || {}).lean();
+        const bills = await Bill.find(queryFilter).lean();
 
         const reports = bills.map((b) => {
           // items with enriched product info if available
@@ -474,38 +490,63 @@ export const getProfitLoss = async (req, res) => {
     const fixedMonthlyStaffSalaries = activeStaffList.reduce((sum, s) => sum + (Number(s.salary || s.wageAmount || 0)), 0);
     const fixedStaffPeriodLiability = Math.round((fixedMonthlyStaffSalaries * daysCount) / 30);
 
-    // Categorize Operating Expenses dynamically
+    // Categorize Operating Expenses dynamically (exclude non-operating & staff-linked duplicates)
     let actualPaidSalaries = salaries.reduce((sum, s) => sum + (Number(s.amount) || 0), 0) +
                              (staffTxs || []).reduce((sum, st) => sum + (Number(st.debit) || 0), 0);
     let gasAndPower = 0;
     let rentAndProperty = 0;
     let otherExpenses = 0;
     let gharKharch = 0;
+    let otherIncome = 0;
+    let personalInvestmentsAndDeposits = 0;
     let directExpensePurchases = 0;
 
     for (const exp of expenses) {
       const amt = Number(exp.amount) || 0;
+      const expType = String(exp.expenseType || "operating").toLowerCase();
+      const txFlow = String(exp.transactionFlow || "given").toLowerCase();
       const title = String(exp.title || "").toLowerCase();
       const cat = String(exp.category || "").toLowerCase();
       const desc = String(exp.description || "").toLowerCase();
       const combined = `${title} ${cat} ${desc}`;
-      const isDrawing = exp.expenseType !== 'operating' && (
-                        exp.expenseType === 'drawings' || 
-                        exp.expenseType === 'ghar_kharch' || 
-                        exp.expenseType === 'personal' ||
-                        cat.includes('घर खर्च') || 
-                        cat.includes('family') || 
-                        cat.includes('personal') || 
+
+      if (expType === 'bank_interest_received') {
+        otherIncome += amt;
+        continue;
+      }
+      if (txFlow === 'received') {
+        // Money borrowed / refunded back is not a business operating expense
+        continue;
+      }
+      if (expType === 'personal_investment' || expType === 'security_deposit') {
+        personalInvestmentsAndDeposits += amt;
+        continue;
+      }
+
+      const isDrawing = expType === 'drawings' ||
+                        expType === 'ghar_kharch' ||
+                        expType === 'personal' ||
+                        cat.includes('घर खर्च') ||
+                        cat.includes('family') ||
+                        cat.includes('personal') ||
                         title.includes('घर खर्च') ||
-                        (exp.familyMember && String(exp.familyMember).trim() !== ''));
+                        (exp.familyMember && !['shop', 'admin'].includes(String(exp.familyMember).trim().toLowerCase()) && String(exp.familyMember).trim() !== '');
 
       if (isDrawing) {
         gharKharch += amt;
-      } else if (/दूध|सब्जी|राशन|raw|grocery|food|kitchen|paneer|dairy|चिकन|मसाले|किराना|सब्जियां/.test(combined)) {
+        continue;
+      }
+
+      // Skip expenses already linked to a StaffTransaction (already counted in actualPaidSalaries)
+      if (exp.staffTransactionId) {
+        continue;
+      }
+
+      if (/दूध|सब्जी|राशन|raw|grocery|food|kitchen|paneer|dairy|चिकन|मसाले|किराना|सब्जियां/.test(combined)) {
         directExpensePurchases += amt;
       } else if (/गैस|सिलेंडर|lpg|gas|bijli|बिजली|power|electric/.test(combined)) {
         gasAndPower += amt;
-      } else if (/salary|वेतन|staff|मजदूरी|wage|chef|waiter|cashier/.test(combined)) {
+      } else if (!exp.staffId && /salary|वेतन|staff|मजदूरी|wage|chef|waiter|cashier/.test(combined)) {
         actualPaidSalaries += amt;
       } else if (/rent|किराया|shop|दुकान|hall/.test(combined)) {
         rentAndProperty += amt;
@@ -544,7 +585,7 @@ export const getProfitLoss = async (req, res) => {
     const businessOperatingExpenses = staffSalaries + gasAndPower + rentAndProperty + otherExpenses;
     const businessExpenses = effectivePurchases + businessOperatingExpenses;
     const totalExpenses = businessExpenses + gharKharch;
-    const netProfit = grossProfit - businessOperatingExpenses;
+    const netProfit = grossProfit + otherIncome - businessOperatingExpenses;
 
     const dailyAvgSales = Math.round(totalSales / daysCount);
     const dailyAvgExpenses = Math.round(totalExpenses / daysCount);
@@ -826,7 +867,11 @@ export const getBalanceSheet = async (req, res) => {
     try {
       const allExpenses = await Expance.find({ companyId: coFilter, isDeleted: { $ne: true } }).lean();
       allExpenses.forEach(exp => {
-        const isPersonal = exp.expenseType === 'drawings' || exp.expenseType === 'personal' || (exp.familyMember && exp.familyMember.trim() !== '');
+        const expType = String(exp.expenseType || 'operating').toLowerCase();
+        if (expType === 'bank_interest_received' || expType === 'security_deposit' || String(exp.transactionFlow || '').toLowerCase() === 'received') {
+          return;
+        }
+        const isPersonal = expType === 'drawings' || expType === 'personal' || expType === 'personal_investment' || expType === 'ghar_kharch' || (exp.familyMember && !['shop', 'admin'].includes(exp.familyMember.trim().toLowerCase()) && exp.familyMember.trim() !== '');
         const amt = Number(exp.amount || 0);
         if (isPersonal) {
           drawingsGharKharch += amt;
@@ -1073,12 +1118,17 @@ export const getTrialBalance = async (req, res) => {
     const expenseCategoryMap = {};
 
     expenses.forEach(exp => {
-      const isPersonal = exp.expenseType === 'drawings' || exp.expenseType === 'personal' || (exp.familyMember && exp.familyMember.trim() !== '');
+      const expType = String(exp.expenseType || 'operating').toLowerCase();
+      const txFlow = String(exp.transactionFlow || 'given').toLowerCase();
       const amt = Number(exp.amount || 0);
       const m = String(exp.paymentMethod || "cash").toLowerCase();
-      if (m === "cash") {
+      if (m === "cash" && txFlow !== 'received') {
         cashExpenses += amt;
       }
+      if (expType === 'bank_interest_received' || expType === 'security_deposit' || txFlow === 'received') {
+        return;
+      }
+      const isPersonal = expType === 'drawings' || expType === 'personal' || expType === 'personal_investment' || expType === 'ghar_kharch' || (exp.familyMember && !['shop', 'admin'].includes(exp.familyMember.trim().toLowerCase()) && exp.familyMember.trim() !== '');
       if (isPersonal) {
         drawingsGharKharch += amt;
       } else {

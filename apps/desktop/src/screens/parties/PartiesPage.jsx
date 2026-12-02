@@ -1052,14 +1052,9 @@ export default function PartiesPage() {
           const isSupplier = (p.partyType || p.type) === 'supplier';
           let bal = Number(p.currentBalance ?? p.balance ?? 0);
           const op = Math.abs(Number(p.openingBalance || 0));
-          // DO NOT revert if bal === 0 (settled / paid off)
-          if (isSupplier && op > 0 && bal > 0 && Math.abs(bal) === op) {
+          // DO NOT revert if bal === 0 (settled / paid off) or if explicitly an advance balance
+          if (isSupplier && op > 0 && String(p.balanceType || "").toLowerCase() !== "advance" && bal > 0 && Math.abs(bal) === op) {
             bal = -op;
-          }
-          // Reconcile legacy doubled Rajkamal balance (₹14.46L / ₹7.23L) to true DB balance ₹1,21,574
-          const pNameLower = String(p.name || p.partyName || '').toLowerCase();
-          if ((pNameLower.includes('rajkamal') || pNameLower.includes('राजकमल')) && (Math.abs(bal) === 1446000 || Math.abs(bal) === 723000 || Math.abs(bal) > 1400000)) {
-            bal = (p.currentBalance !== undefined && Math.abs(Number(p.currentBalance)) < 700000) ? Number(p.currentBalance) : 121574;
           }
           return {
             ...p,

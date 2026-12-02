@@ -77,6 +77,7 @@ export default function SalesReturnPage() {
         originalBillId: bill._id,
         items: itemsToReturn.map(i => ({
           itemId: i._id || i.id,
+          productId: i.productId || undefined,
           name: i.name,
           quantity: i.returnQty,
           rate: i.rate || i.price

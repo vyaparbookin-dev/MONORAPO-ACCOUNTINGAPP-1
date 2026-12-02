@@ -350,8 +350,13 @@ const ReportsPage = () => {
         return billDate >= startDate && billDate <= endDate;
       });
       
-      // Filter expenses by date range
+      // Filter operating business expenses by date range (exclude Ghar Kharch, Personal FD/RD, Security Deposits, Received inflows)
       const filteredExpenses = Array.isArray(expensesData) ? expensesData.filter(exp => {
+        const expType = String(exp.expenseType || 'operating').toLowerCase();
+        const txFlow = String(exp.transactionFlow || 'given').toLowerCase();
+        const isPersonal = expType !== 'operating' || txFlow === 'received' ||
+          (exp.familyMember && !['shop', 'admin'].includes(String(exp.familyMember).trim().toLowerCase()) && String(exp.familyMember).trim() !== '');
+        if (isPersonal) return false;
         const expDate = new Date(exp.date || exp.createdAt);
         return expDate >= startDate && expDate <= endDate;
       }) : [];

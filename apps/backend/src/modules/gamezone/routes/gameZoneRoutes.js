@@ -7,6 +7,9 @@ import {
   getGameZoneItems,
   getGameZoneSummary,
   updateGameZoneItem,
+  getGameZoneState,
+  saveGameZoneState,
+  postGameZoneToDaybook,
 } from '../controllers/gameZoneController.js';
 
 const router = express.Router();
@@ -15,6 +18,10 @@ router.use(protect);
 router.use(requireCompany);
 
 router.get('/summary', getGameZoneSummary);
+router.route('/state')
+  .get(getGameZoneState)
+  .put(saveGameZoneState);
+router.post('/post-daybook', postGameZoneToDaybook);
 
 router.route('/')
   .get(getGameZoneItems)

@@ -183,6 +183,12 @@ const TrialBalancePage = () => {
                 सभी वर्ष
               </button>
               <button
+                onClick={() => setSelectedFy("2026-2027")}
+                className={`px-3 py-1.5 rounded-lg transition ${selectedFy === '2026-2027' ? 'bg-white shadow text-indigo-700 font-bold' : 'text-slate-600 hover:text-slate-900'}`}
+              >
+                FY 26-27
+              </button>
+              <button
                 onClick={() => setSelectedFy("2025-2026")}
                 className={`px-3 py-1.5 rounded-lg transition ${selectedFy === '2025-2026' ? 'bg-white shadow text-indigo-700 font-bold' : 'text-slate-600 hover:text-slate-900'}`}
               >

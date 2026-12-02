@@ -1,8 +1,8 @@
 import mongoose from "mongoose";
 
 const banquetInquirySchema = new mongoose.Schema({
-  inquiryNo: { type: String, required: true, unique: true },
-  companyId: { type: mongoose.Schema.Types.ObjectId, ref: "Company" },
+  inquiryNo: { type: String, required: true },
+  companyId: { type: mongoose.Schema.Types.ObjectId, ref: "Company", required: true },
   customerName: { type: String, required: true },
   customerMobile: { type: String, required: true },
   alternateMobile: { type: String, default: "" },

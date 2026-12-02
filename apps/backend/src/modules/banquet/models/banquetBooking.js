@@ -1,8 +1,8 @@
 import mongoose from "mongoose";
 
 const banquetBookingSchema = new mongoose.Schema({
-  bookingNo: { type: String, required: true, unique: true },
-  companyId: { type: mongoose.Schema.Types.ObjectId, ref: "Company" },
+  bookingNo: { type: String, required: true },
+  companyId: { type: mongoose.Schema.Types.ObjectId, ref: "Company", required: true },
   hallId: { type: mongoose.Schema.Types.ObjectId, ref: "BanquetHall" },
   hallName: { type: String, required: true },
   eventName: { type: String, default: "Marriage / Birthday Party / Corporate" },
@@ -261,22 +261,25 @@ const banquetBookingSchema = new mongoose.Schema({
 
   // Post-Event Leftover Raw Material Reconciliation & Return/Transfer
   leftoverReconciliation: {
+    isReconciled: { type: Boolean, default: false },
     reconciledAt: Date,
     reconciledBy: { type: String, default: "Kitchen Manager" },
     totalCreditValue: { type: Number, default: 0 },
+    notes: { type: String, default: "" },
     items: [
       {
         itemName: String,
+        category: String,
         leftoverQty: Number,
+        quantity: Number,
         unit: String,
         unitRate: Number,
         totalCreditValue: Number,
-        disposition: { 
-          type: String, 
-          enum: ["transferred_to_restaurant", "returned_to_vendor"],
-          default: "transferred_to_restaurant" 
-        },
+        disposition: { type: String, default: "transferred_to_restaurant" },
+        destination: String,
         recipientOrVendor: String,
+        vendorName: String,
+        receivedBy: String,
         notes: String
       }
     ]
@@ -285,28 +288,25 @@ const banquetBookingSchema = new mongoose.Schema({
   // 🏨 Large Banquet Resort & Hotel Room Allotment (PMS Integration)
   hotelRoomBlocks: [
     {
-      roomNumber: { type: String, required: true }, // e.g. "101", "Villa 1"
-      roomType: { type: String, default: "Deluxe AC" }, // "Deluxe AC", "Super Deluxe", "Luxury Suite", "Dormitory"
+      roomNumber: { type: String, required: true },
+      roomType: { type: String, default: "Deluxe AC" },
       checkInDate: String,
       checkOutDate: String,
       guestName: { type: String, default: "" },
       guestMobile: { type: String, default: "" },
+      guestPhone: { type: String, default: "" },
       guestCount: { type: Number, default: 2 },
+      occupantsCount: { type: Number, default: 2 },
       extraBedsCount: { type: Number, default: 0 },
       extraBedChargePerNight: { type: Number, default: 800 },
+      extraBedCharge: { type: Number, default: 0 },
       roomTariffPerNight: { type: Number, default: 4500 },
-      billingMode: { 
-        type: String, 
-        enum: ["included_in_event_package", "host_master_bill", "guest_direct_cash"], 
-        default: "included_in_event_package" 
-      },
+      billingMode: { type: String, default: "included_in_event_package" },
       roomServiceEnabled: { type: Boolean, default: true },
-      roomServiceBillingMode: { 
-        type: String, 
-        enum: ["bill_to_master_host", "guest_direct_cash", "complimentary_in_package"], 
-        default: "bill_to_master_host" 
-      },
-      welcomeKits: [{ type: String }], // ["Bottled Water 2L", "Dry Fruit Box", "Toiletry Kit", "Wedding Itinerary Badge"]
+      roomServiceBillingMode: { type: String, default: "bill_to_master_host" },
+      welcomeKits: [{ type: String }],
+      welcomeKitProvided: { type: Boolean, default: true },
+      notes: { type: String, default: "" },
       status: { 
         type: String, 
         enum: ["reserved", "checked_in", "checked_out"], 
@@ -334,11 +334,17 @@ const banquetBookingSchema = new mongoose.Schema({
   departmentalManagers: [
     {
       department: { type: String, default: "Main Kitchen & F&B Production" },
+      roleTitle: { type: String, default: "" },
       managerName: { type: String, default: "मास्टर शेफ राजवीर सिंह" },
+      name: { type: String, default: "" },
       mobileNumber: { type: String, default: "98260-11223" },
+      phone: { type: String, default: "" },
       dutyShift: { type: String, default: "Full Event" },
+      shiftTiming: { type: String, default: "" },
       customerFacing: { type: Boolean, default: false },
-      keyResponsibilities: { type: String, default: "भोजन की गुणवत्ता, समय पर बुफे रीफिल, और शुद्ध जैन काउंटर व्यवस्था" }
+      isCustomerFacing: { type: Boolean, default: false },
+      keyResponsibilities: { type: String, default: "भोजन की गुणवत्ता, समय पर बुफे रीफिल, और शुद्ध जैन काउंटर व्यवस्था" },
+      responsibilityNotes: { type: String, default: "" }
     }
   ],
 
@@ -347,5 +353,7 @@ const banquetBookingSchema = new mongoose.Schema({
   createdAt: { type: Date, default: Date.now },
   updatedAt: { type: Date, default: Date.now }
 });
+
+banquetBookingSchema.index({ companyId: 1, bookingNo: 1 }, { unique: true });
 
 export default mongoose.models.BanquetBooking || mongoose.model("BanquetBooking", banquetBookingSchema);

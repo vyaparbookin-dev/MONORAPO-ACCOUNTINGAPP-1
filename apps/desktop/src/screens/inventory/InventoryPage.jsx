@@ -852,13 +852,13 @@ const InventoryPage = () => {
             {showCostPrice ? "🔒 Hide Purchase Cost (P.COST)" : "🔑 Show P.Cost (Owner Only)"}
           </button>
           <button
-            onClick={() => navigate("/inventory/category-analytics")}
+            onClick={() => navigate("/inventory/analytics")}
             className="flex items-center gap-2 bg-purple-50 border border-purple-200 text-purple-700 font-semibold px-3.5 py-2 rounded-lg hover:bg-purple-100 transition shadow-sm"
           >
             📊 Category Analytics
           </button>
           <button
-            onClick={() => navigate("/inventory/category-management")}
+            onClick={() => navigate("/inventory/categories")}
             className="flex items-center gap-2 bg-indigo-50 border border-indigo-200 text-indigo-700 font-semibold px-3.5 py-2 rounded-lg hover:bg-indigo-100 transition shadow-sm"
           >
             🏷️ Category Masters

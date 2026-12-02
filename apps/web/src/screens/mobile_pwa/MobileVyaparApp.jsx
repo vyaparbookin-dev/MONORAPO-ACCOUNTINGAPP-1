@@ -3361,13 +3361,17 @@ function MobileVyaparAppContent() {
   const activePeriodDirectExpenses = activePeriodExpensesList
     .reduce((sum, e) => sum + (e.transactionFlow === 'received' ? 0 : (Number(e.amount) || 0)), 0);
 
+  const activePeriodCashExpenses = activePeriodExpensesList
+    .filter(e => e.transactionFlow !== 'received' && String(e.paymentMethod || 'cash').toLowerCase() === 'cash')
+    .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+
   const activePeriodSupplierPaid = (allPartyTransactions || []).filter(tx => {
     return isPartyPaymentGiven(tx) && getTxFilterMatch(tx, dailySaleFilter);
   }).reduce((sum, tx) => sum + Number(tx.debit || 0), 0);
 
   const activePeriodTotalExpenses = activePeriodDirectExpenses + activePeriodSupplierPaid;
-  // Net in-hand cash surplus (Cash Inflow - All Outflows)
-  const activePeriodNetCash = activePeriodCash - activePeriodTotalExpenses;
+  // Net in-hand cash surplus (Cash Inflow - Cash Outflows only)
+  const activePeriodNetCash = activePeriodCash - (activePeriodCashExpenses + activePeriodSupplierPaid);
 
   // Active period date & duration descriptor helper
   const getPeriodDateLabel = (filter) => {
@@ -6606,7 +6610,7 @@ function MobileVyaparAppContent() {
           paymentMethod: localFreightMode === 'UPI' ? 'online' : 'cash',
           paymentMode: localFreightMode,
           expenseType: 'operating',
-          familyMember: 'व्यापार/दुकान',
+          familyMember: '',
           notes: `गैरेज/ट्रांसपोर्ट से दुकान तक माल लाने का लोकल भाड़ा (खरीद बिल #${genPurNo}, कुल लैंडिंग लागत ₹${totalLandedCost})`
         };
 

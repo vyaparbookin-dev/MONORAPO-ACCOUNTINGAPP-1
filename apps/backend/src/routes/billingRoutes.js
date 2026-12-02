@@ -22,6 +22,7 @@ import {
 import { protect, requireCompany } from "../middleware/authmiddleware.js";
 import { validateRequest } from "../middleware/validateData.js";
 import { createBillSchema } from "../utils/validators.js";
+import { createReturn } from "../controllers/returnController.js";
 
 const router = express.Router();
 
@@ -35,6 +36,7 @@ router.use(requireCompany);
 
 router.route("/").post(validateRequest(createBillSchema), createBill).get(listBills);
 router.post("/create", validateRequest(createBillSchema), createBill);
+router.post("/return", createReturn);
 
 // 🛡️ LEGAL UDHAR OTP & HANDOVER ROUTES
 router.get("/:id/approval-status", getBillApprovalStatus);

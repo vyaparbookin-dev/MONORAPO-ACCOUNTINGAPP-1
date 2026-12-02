@@ -79,10 +79,40 @@ export const createUnit = async (req, res) => {
   }
 };
 
+export const updateUnit = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { name, shortName, shortCode, isCompound, baseUnit, conversionValue } = req.body;
+    const finalShort = (shortName || shortCode || "").trim();
+    const updates = {};
+    if (name !== undefined) updates.name = String(name).trim();
+    if (finalShort) {
+      updates.shortName = finalShort;
+      updates.shortCode = finalShort;
+    }
+    if (isCompound !== undefined) updates.isCompound = Boolean(isCompound);
+    if (baseUnit !== undefined) updates.baseUnit = baseUnit ? String(baseUnit).trim() : "";
+    if (conversionValue !== undefined) updates.conversionValue = Number(conversionValue) || 1;
+
+    const unit = await Unit.findOneAndUpdate(
+      { _id: id, companyId: req.companyId },
+      { $set: updates },
+      { new: true }
+    );
+    if (!unit) return res.status(404).json({ success: false, message: "Unit not found or global unit cannot be modified" });
+    res.status(200).json({ success: true, unit });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+};
+
 export const deleteUnit = async (req, res) => {
   try {
     const { id } = req.params;
-    await Unit.findByIdAndDelete(id);
+    const deleted = await Unit.findOneAndDelete({ _id: id, companyId: req.companyId });
+    if (!deleted) {
+      return res.status(404).json({ success: false, message: "Unit not found or cannot delete default unit" });
+    }
     res.status(200).json({ success: true, message: "Unit deleted successfully" });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });

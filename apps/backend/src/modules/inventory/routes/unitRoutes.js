@@ -1,14 +1,15 @@
 import express from "express";
-import { getUnits, createUnit, deleteUnit } from "../controllers/unitController.js";
-import { protect } from "../../../middleware/authmiddleware.js";
+import { getUnits, createUnit, updateUnit, deleteUnit } from "../controllers/unitController.js";
+import { protect, requireCompany } from "../../../middleware/authmiddleware.js";
 
 const router = express.Router();
 
 router.route("/")
-  .get(protect, getUnits)
-  .post(protect, createUnit);
+  .get(protect, requireCompany, getUnits)
+  .post(protect, requireCompany, createUnit);
 
 router.route("/:id")
-  .delete(protect, deleteUnit);
+  .put(protect, requireCompany, updateUnit)
+  .delete(protect, requireCompany, deleteUnit);
 
 export default router;

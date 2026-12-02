@@ -373,7 +373,11 @@ const App = () => {
                     <Route path="/inventory/bulk" element={<BulkProductPage />} />
                     <Route path="/inventory/bulk-upload" element={<BulkUploadPage />} />
                     <Route path="/inventory/analytics" element={<CategoryAnalyticsPage />} />
+                    <Route path="/inventory/category-analytics" element={<CategoryAnalyticsPage />} />
                     <Route path="/inventory/purchase" element={<PurchaseEntryPage />} />
+                    <Route path="/inventory/purchase-orders" element={<PurchaseEntryPage />} />
+                    <Route path="/inventory/purchase-orders/create" element={<PurchaseEntryPage />} />
+                    <Route path="/inventory/category-management" element={<CategoryManagementPage />} />
                     <Route path="/inventory/adjust" element={<StockAdjustmentPage />} />
                     <Route path="/inventory/list" element={<ProductListPage />} />
                     <Route path="/inventory/detail/:id" element={<ProductDetailPage />} />
@@ -408,6 +412,7 @@ const App = () => {
 
                     {/* Membership */}
                     <Route path="/membership" element={<MembershipPage />} />
+                    <Route path="/membership/add" element={<MembershipPage />} />
                     <Route path="/membership/list" element={<MembershipListPage />} />
                     <Route path="/membership/loyalty/:id" element={<LoyaltyDetailPage />} />
 

@@ -2,15 +2,18 @@ import BanquetHall from "../models/banquetHall.js";
 import BanquetBooking from "../models/banquetBooking.js";
 import BanquetInquiry from "../models/banquetInquiry.js";
 import Bill from "../../../model/bill.js";
+import Expense from "../../../model/expenses.js";
+import { syncExpenseToSupabase, awaitDualWrite } from "../../../services/supabaseSyncService.js";
 
-// 1. GET ALL HALLS (Auto-seed if empty)
+// 1. GET ALL HALLS (Auto-seed per company if empty)
 export const getHalls = async (req, res) => {
   try {
-    let halls = await BanquetHall.find({ isActive: true }).sort({ capacitySeated: -1 });
+    let halls = await BanquetHall.find({ companyId: req.companyId, isActive: true }).sort({ capacitySeated: -1 });
 
     if (!halls || halls.length === 0) {
       const defaultHalls = [
         {
+          companyId: req.companyId,
           name: "Grand Royal Ballroom (सेंट्रल AC)",
           code: "HALL-ROYAL",
           venueType: "hall",
@@ -23,6 +26,7 @@ export const getHalls = async (req, res) => {
           amenities: ["Central AC", "Bridal Green Room", "Crystal Stage Lighting", "Surround Sound DJ", "Generator Backup", "Valet Parking"]
         },
         {
+          companyId: req.companyId,
           name: "Crystal Celebration Lounge (पार्टी हॉल)",
           code: "HALL-CRYSTAL",
           venueType: "hall",
@@ -35,6 +39,7 @@ export const getHalls = async (req, res) => {
           amenities: ["AC", "Lounge Sofas", "Mood Lighting", "Sound System", "Dedicated Washrooms"]
         },
         {
+          companyId: req.companyId,
           name: "Emerald Green Party Lawn (खुला लॉन)",
           code: "LAWN-EMERALD",
           venueType: "lawn",
@@ -61,7 +66,7 @@ export const getHalls = async (req, res) => {
 // 2. CREATE HALL
 export const createHall = async (req, res) => {
   try {
-    const hall = new BanquetHall(req.body);
+    const hall = new BanquetHall({ ...req.body, companyId: req.companyId });
     await hall.save();
     res.status(201).json({ success: true, hall });
   } catch (error) {
@@ -73,7 +78,7 @@ export const createHall = async (req, res) => {
 export const getBookings = async (req, res) => {
   try {
     const { startDate, endDate, status, hallId } = req.query;
-    const filter = {};
+    const filter = { companyId: req.companyId };
 
     if (status) filter.status = status;
     if (hallId) filter.hallId = hallId;
@@ -104,6 +109,7 @@ export const checkSlotAvailability = async (req, res) => {
     // A slot is locked if an active booking exists for the same hall on that date
     // Note: 'full_day' locks both morning and evening slots!
     const conflictQuery = {
+      companyId: req.companyId,
       hallId,
       eventDate,
       status: { $in: ["confirmed", "ongoing", "inquiry"] },
@@ -141,8 +147,9 @@ export const createBooking = async (req, res) => {
   try {
     const data = req.body;
 
-    // Strict slot lock verification
+    // Strict slot lock verification (per company)
     const conflictQuery = {
+      companyId: req.companyId,
       hallId: data.hallId,
       eventDate: data.eventDate,
       status: { $in: ["confirmed", "ongoing"] },
@@ -161,10 +168,10 @@ export const createBooking = async (req, res) => {
       });
     }
 
-    // Auto-generate unique booking number
-    const count = await BanquetBooking.countDocuments();
+    // Auto-generate unique booking number (per company, collision-safe timestamp suffix if needed)
+    const count = await BanquetBooking.countDocuments({ companyId: req.companyId });
     const dateStr = data.eventDate.replace(/-/g, "").slice(2);
-    const bookingNo = `BKT-${dateStr}-${(count + 1).toString().padStart(3, "0")}`;
+    const bookingNo = `BKT-${dateStr}-${(count + 1).toString().padStart(3, "0")}-${Math.floor(10 + Math.random() * 89)}`;
 
     // Calculate smart financials
     const pax = Number(data.minGuaranteedPax) || 50;
@@ -186,6 +193,7 @@ export const createBooking = async (req, res) => {
 
     const booking = new BanquetBooking({
       ...data,
+      companyId: req.companyId,
       bookingNo,
       celebrantName: data.celebrantName || data.customerName,
       celebrantMobile: data.celebrantMobile || data.customerMobile,
@@ -217,22 +225,34 @@ export const createBooking = async (req, res) => {
 export const updateBooking = async (req, res) => {
   try {
     const { id } = req.params;
-    const updates = req.body;
+    const existing = await BanquetBooking.findOne({ _id: id, companyId: req.companyId });
+    if (!existing) {
+      return res.status(404).json({ success: false, message: "Booking not found" });
+    }
 
-    // Recalculate balances if advance or final amounts are updated
-    if (updates.advancePaid !== undefined || updates.totalEstimatedAmount !== undefined) {
-      const tot = Number(updates.totalEstimatedAmount || 0);
-      const adv = Number(updates.advancePaid || 0);
+    const updates = { ...req.body };
+
+    // Recalculate balances preserving existing totalEstimatedAmount / finalSettlementAmount
+    if (updates.advancePaid !== undefined || updates.totalEstimatedAmount !== undefined || updates.finalSettlementAmount !== undefined) {
+      const tot = Number(
+        updates.finalSettlementAmount ??
+        updates.totalEstimatedAmount ??
+        existing.finalSettlementAmount ??
+        existing.totalEstimatedAmount ??
+        0
+      );
+      const adv = Number(updates.advancePaid ?? existing.advancePaid ?? 0);
       updates.balanceDue = Math.max(0, tot - adv);
-      updates.paymentStatus = adv >= tot ? "fully_settled" : adv > 0 ? "advance_paid" : "unpaid";
+      updates.paymentStatus = adv >= tot && tot > 0 ? "fully_settled" : adv > 0 ? "advance_paid" : "unpaid";
     }
 
     updates.updatedAt = new Date();
 
-    const booking = await BanquetBooking.findByIdAndUpdate(id, updates, { new: true });
-    if (!booking) {
-      return res.status(404).json({ success: false, message: "Booking not found" });
-    }
+    const booking = await BanquetBooking.findOneAndUpdate(
+      { _id: id, companyId: req.companyId },
+      updates,
+      { new: true }
+    );
 
     res.json({ success: true, booking });
   } catch (error) {
@@ -252,11 +272,12 @@ export const getCalendarMatrix = async (req, res) => {
     const endPattern = `${curYear}-${monthStr}-31`;
 
     const bookings = await BanquetBooking.find({
+      companyId: req.companyId,
       eventDate: { $gte: startPattern, $lte: endPattern },
       status: { $ne: "cancelled" }
     });
 
-    const halls = await BanquetHall.find({ isActive: true });
+    const halls = await BanquetHall.find({ companyId: req.companyId, isActive: true });
 
     res.json({
       success: true,
@@ -274,7 +295,7 @@ export const getCalendarMatrix = async (req, res) => {
 export const generateKitchenIndent = async (req, res) => {
   try {
     const { bookingId } = req.params;
-    const booking = await BanquetBooking.findById(bookingId);
+    const booking = await BanquetBooking.findOne({ _id: bookingId, companyId: req.companyId });
 
     if (!booking) {
       return res.status(404).json({ success: false, message: "Booking not found" });
@@ -319,7 +340,7 @@ export const lookupCustomerHistory = async (req, res) => {
     const cleanMobile = mobile.trim();
 
     // 1. Restaurant Diner History
-    const bills = await Bill.find({ customerMobile: cleanMobile });
+    const bills = await Bill.find({ companyId: req.companyId, customerMobile: cleanMobile, isDeleted: { $ne: true } });
     const dinerVisitsCount = bills.length;
     const dinerTotalSpend = bills.reduce((s, b) => s + (Number(b.finalAmount) || 0), 0);
 
@@ -336,7 +357,7 @@ export const lookupCustomerHistory = async (req, res) => {
     const favoriteDish = sortedDishes.length > 0 ? sortedDishes[0][0] : null;
 
     // 2. Previous Banquet Bookings
-    const pastBookings = await BanquetBooking.find({ customerMobile: cleanMobile }).sort({ eventDate: -1 });
+    const pastBookings = await BanquetBooking.find({ companyId: req.companyId, customerMobile: cleanMobile }).sort({ eventDate: -1 });
 
     res.json({
       success: true,
@@ -376,7 +397,7 @@ export const savePlateAudit = async (req, res) => {
       isSigned
     } = req.body;
 
-    const booking = await BanquetBooking.findById(bookingId);
+    const booking = await BanquetBooking.findOne({ _id: bookingId, companyId: req.companyId });
     if (!booking) {
       return res.status(404).json({ success: false, message: "बुकिंग नहीं मिली।" });
     }
@@ -418,23 +439,30 @@ export const savePlateAudit = async (req, res) => {
   }
 };
 
-// 11. RECORD EVENT EXPENSE (Dedicated Groceries, Cylinders, External Labor)
+// 11. RECORD EVENT EXPENSE (Dedicated Groceries, Cylinders, External Labor + Sync to Main Expenses & DayBook)
 export const recordEventExpense = async (req, res) => {
   try {
     const { bookingId } = req.params;
     const { expenseType, data } = req.body; // expenseType: 'grocery' | 'gas' | 'external_staff'
 
-    const booking = await BanquetBooking.findById(bookingId);
+    const booking = await BanquetBooking.findOne({ _id: bookingId, companyId: req.companyId });
     if (!booking) {
       return res.status(404).json({ success: false, message: "बुकिंग नहीं मिली।" });
     }
 
+    let expenseTitle = "";
+    let expenseCategory = "Banquet Event";
+    let expenseAmount = 0;
+
     if (expenseType === "grocery") {
+      expenseAmount = Number(data.cost) || 0;
+      expenseTitle = `Banquet किराना (${booking.bookingNo}): ${data.itemName || 'Grocery'}`;
+      expenseCategory = "Banquet Kitchen Material";
       booking.eventGroceryExpenses.push({
         itemName: data.itemName,
         qty: Number(data.qty) || 1,
         unit: data.unit || "kg",
-        cost: Number(data.cost) || 0,
+        cost: expenseAmount,
         vendorName: data.vendorName || "Local Mandi Vendor",
         billNo: data.billNo || `MANDI-${Date.now().toString().slice(-4)}`,
         isDirectExpense: Boolean(data.isDirectExpense !== false),
@@ -444,31 +472,51 @@ export const recordEventExpense = async (req, res) => {
     } else if (expenseType === "gas") {
       const count = Number(data.cylinderCount) || 1;
       const rate = Number(data.ratePerCylinder) || 1850;
+      expenseAmount = count * rate;
+      expenseTitle = `Banquet LPG गैस (${booking.bookingNo}): ${count} सिलेंडर`;
+      expenseCategory = "Gas & Fuel";
       booking.gasCylinderUsage.push({
         cylinderCount: count,
         ratePerCylinder: rate,
-        totalCost: count * rate,
+        totalCost: expenseAmount,
         supplierName: data.supplierName || "Commercial Gas Agency",
         date: new Date()
       });
     } else if (expenseType === "external_staff") {
       const staffCount = Number(data.staffCount) || 1;
       const wagePerPerson = Number(data.wagePerPerson) || 600;
+      expenseAmount = staffCount * wagePerPerson;
+      expenseTitle = `Banquet स्टाफ/हलवाई (${booking.bookingNo}): ${data.role || 'Waiter'} x${staffCount}`;
+      expenseCategory = "Staff Wages";
       booking.staffingRoster.externalStaff.push({
         role: data.role || "Waiter",
         vendorOrAgency: data.vendorOrAgency || "Catering Labor Union",
         staffCount,
         wagePerPerson,
-        totalWage: staffCount * wagePerPerson,
+        totalWage: expenseAmount,
         isPaid: Boolean(data.isPaid)
       });
     }
 
     await booking.save();
 
+    if (expenseAmount > 0) {
+      const exp = await Expense.create({
+        companyId: req.companyId,
+        title: expenseTitle,
+        amount: expenseAmount,
+        category: expenseCategory,
+        expenseType: "operating",
+        paymentMethod: "cash",
+        date: new Date(),
+        description: `Banquet Booking ${booking.bookingNo} (${booking.customerName})`
+      }).catch(() => null);
+      if (exp) awaitDualWrite(syncExpenseToSupabase(exp), "banquetEventExpense").catch(() => {});
+    }
+
     res.json({
       success: true,
-      message: "इवेंट खर्च सफलतापूर्वक लेजर में दर्ज हो गया!",
+      message: "इवेंट खर्च सफलतापूर्वक लेजर व DayBook में दर्ज हो गया!",
       booking
     });
   } catch (error) {
@@ -482,7 +530,7 @@ export const cancelBookingWithRefund = async (req, res) => {
     const { bookingId } = req.params;
     const { cancellationReason } = req.body;
 
-    const booking = await BanquetBooking.findById(bookingId);
+    const booking = await BanquetBooking.findOne({ _id: bookingId, companyId: req.companyId });
     if (!booking) {
       return res.status(404).json({ success: false, message: "बुकिंग नहीं मिली।" });
     }
@@ -535,7 +583,7 @@ export const cancelBookingWithRefund = async (req, res) => {
 // 13. INQUIRY / CRM ENDPOINTS
 export const getInquiries = async (req, res) => {
   try {
-    const inquiries = await BanquetInquiry.find().sort({ createdAt: -1 });
+    const inquiries = await BanquetInquiry.find({ companyId: req.companyId }).sort({ createdAt: -1 });
     res.json({ success: true, inquiries });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -544,12 +592,13 @@ export const getInquiries = async (req, res) => {
 
 export const createInquiry = async (req, res) => {
   try {
-    const count = await BanquetInquiry.countDocuments();
-    const inquiryNo = `INQ-${new Date().getFullYear()}-${(count + 1).toString().padStart(4, "0")}`;
+    const count = await BanquetInquiry.countDocuments({ companyId: req.companyId });
+    const inquiryNo = `INQ-${new Date().getFullYear()}-${(count + 1).toString().padStart(4, "0")}-${Math.floor(10 + Math.random() * 89)}`;
 
     const inquiry = new BanquetInquiry({
       inquiryNo,
-      ...req.body
+      ...req.body,
+      companyId: req.companyId
     });
 
     await inquiry.save();
@@ -562,7 +611,11 @@ export const createInquiry = async (req, res) => {
 export const updateInquiry = async (req, res) => {
   try {
     const { id } = req.params;
-    const updated = await BanquetInquiry.findByIdAndUpdate(id, req.body, { new: true });
+    const updated = await BanquetInquiry.findOneAndUpdate(
+      { _id: id, companyId: req.companyId },
+      req.body,
+      { new: true }
+    );
     res.json({ success: true, inquiry: updated });
   } catch (error) {
     res.status(400).json({ success: false, message: error.message });
@@ -575,7 +628,7 @@ export const reconcileLeftoverMaterial = async (req, res) => {
     const { bookingId } = req.params;
     const { reconciledBy, items, notes } = req.body;
 
-    const booking = await BanquetBooking.findById(bookingId);
+    const booking = await BanquetBooking.findOne({ _id: bookingId, companyId: req.companyId });
     if (!booking) {
       return res.status(404).json({ success: false, message: "बुकिंग नहीं मिली।" });
     }
@@ -587,11 +640,14 @@ export const reconcileLeftoverMaterial = async (req, res) => {
       return {
         itemName: it.itemName,
         category: it.category || "GROCERY",
-        quantity: Number(it.quantity) || 0,
+        leftoverQty: Number(it.leftoverQty ?? it.quantity) || 0,
+        quantity: Number(it.quantity ?? it.leftoverQty) || 0,
         unit: it.unit || "kg",
         unitRate: Number(it.unitRate) || 0,
         totalCreditValue: lineVal,
+        disposition: it.disposition || (it.destination === "RETURNED_TO_VENDOR" ? "returned_to_vendor" : "transferred_to_restaurant"),
         destination: it.destination || "RESTAURANT_KITCHEN",
+        recipientOrVendor: it.recipientOrVendor || it.vendorName || it.receivedBy || "",
         vendorName: it.vendorName || "",
         receivedBy: it.receivedBy || ""
       };
@@ -625,7 +681,7 @@ export const updateHotelRoomAllotment = async (req, res) => {
     const { bookingId } = req.params;
     const { hotelRoomBlocks } = req.body;
 
-    const booking = await BanquetBooking.findById(bookingId);
+    const booking = await BanquetBooking.findOne({ _id: bookingId, companyId: req.companyId });
     if (!booking) {
       return res.status(404).json({ success: false, message: "बुकिंग नहीं मिली।" });
     }
@@ -650,7 +706,7 @@ export const updateDepartmentalManagers = async (req, res) => {
     const { bookingId } = req.params;
     const { departmentalManagers } = req.body;
 
-    const booking = await BanquetBooking.findById(bookingId);
+    const booking = await BanquetBooking.findOne({ _id: bookingId, companyId: req.companyId });
     if (!booking) {
       return res.status(404).json({ success: false, message: "बुकिंग नहीं मिली।" });
     }
@@ -675,7 +731,7 @@ export const updateEventItinerary = async (req, res) => {
     const { bookingId } = req.params;
     const { eventItineraryRundown } = req.body;
 
-    const booking = await BanquetBooking.findById(bookingId);
+    const booking = await BanquetBooking.findOne({ _id: bookingId, companyId: req.companyId });
     if (!booking) {
       return res.status(404).json({ success: false, message: "बुकिंग नहीं मिली।" });
     }
@@ -698,6 +754,7 @@ export const updateEventItinerary = async (req, res) => {
 export const getCelebrationReminders = async (req, res) => {
   try {
     const bookings = await BanquetBooking.find({
+      companyId: req.companyId,
       status: { $ne: "cancelled" },
       annualReminderEnabled: { $ne: false }
     }).lean();
@@ -786,8 +843,8 @@ export const updateCelebrationFollowup = async (req, res) => {
     const { id } = req.params;
     const { followupStatus, followupNotes } = req.body;
 
-    const booking = await BanquetBooking.findByIdAndUpdate(
-      id,
+    const booking = await BanquetBooking.findOneAndUpdate(
+      { _id: id, companyId: req.companyId },
       {
         followupStatus,
         followupNotes,

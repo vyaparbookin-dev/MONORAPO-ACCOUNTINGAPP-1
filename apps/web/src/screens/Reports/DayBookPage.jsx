@@ -789,11 +789,22 @@ export default function DayBookPage() {
 
     const cashSales = Math.max(0, totalBillSales - creditSales);
     const partyIn = (data.partyTransactions || []).reduce((sum, t) => sum + (t.credit || 0), 0);
-    tIn = cashSales + partyIn;
+    const receivedExpenseIn = (data.expenses || [])
+      .filter(e => e.transactionFlow === "received" && String(e.expenseType || "").toLowerCase() !== "personal_investment")
+      .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+    tIn = cashSales + partyIn + receivedExpenseIn;
 
-    const cashPurchases = (data.purchases || []).reduce((sum, p) => sum + (p.amountPaid || 0), 0);
-    const expenses = (data.expenses || []).reduce((sum, e) => sum + (e.amount || 0), 0);
-    const salaries = (data.salaries || []).reduce((sum, s) => sum + (s.amount || 0), 0);
+    const hasSalariesList = Array.isArray(data.salaries) && data.salaries.length > 0;
+    const cashPurchases = (data.purchases || []).reduce((sum, p) => sum + (Number(p.amountPaid ?? 0)), 0);
+    const expenses = (data.expenses || [])
+      .filter(e => {
+        if (e.transactionFlow === "received") return false;
+        if (String(e.title || "").includes("Advance Payment for Purchase Bill")) return false;
+        if (e.staffTransactionId && hasSalariesList) return false;
+        return true;
+      })
+      .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
+    const salaries = (data.salaries || []).reduce((sum, s) => sum + (Number(s.amount) || 0), 0);
     const partyOut = (data.partyTransactions || []).reduce((sum, t) => sum + (t.debit || 0), 0);
     tOut = cashPurchases + expenses + salaries + partyOut;
 

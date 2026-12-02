@@ -303,7 +303,9 @@ export const getBillsFromSupabase = async ({ companyId, search, startDate, endDa
     }
 
     if (startDate && endDate) {
-      q = q.gte("date", new Date(startDate).toISOString()).lte("date", new Date(endDate).toISOString());
+      const parseStartIST = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d)) ? new Date(`${d}T00:00:00.000+05:30`).toISOString() : new Date(d).toISOString());
+      const parseEndIST = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d)) ? new Date(`${d}T23:59:59.999+05:30`).toISOString() : new Date(d).toISOString());
+      q = q.gte("date", parseStartIST(startDate)).lte("date", parseEndIST(endDate));
     }
 
     const limitNum = limit === "all" ? 10000 : (parseInt(limit) || 200);
@@ -430,7 +432,9 @@ export const getPartyTransactionsFromSupabase = async ({ partyId, companyId, sta
     }
 
     if (startDate && endDate) {
-      q = q.gte("date", new Date(startDate).toISOString()).lte("date", new Date(endDate).toISOString());
+      const parseStartIST = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d)) ? new Date(`${d}T00:00:00.000+05:30`).toISOString() : new Date(d).toISOString());
+      const parseEndIST = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d)) ? new Date(`${d}T23:59:59.999+05:30`).toISOString() : new Date(d).toISOString());
+      q = q.gte("date", parseStartIST(startDate)).lte("date", parseEndIST(endDate));
     }
 
     const { data, error } = await executeSupabaseQuery(() => q);
@@ -465,7 +469,9 @@ export const getExpensesFromSupabase = async ({ companyId, category, expenseType
     }
 
     if (startDate && endDate) {
-      q = q.gte("date", new Date(startDate).toISOString()).lte("date", new Date(endDate).toISOString());
+      const parseStartIST = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d)) ? new Date(`${d}T00:00:00.000+05:30`).toISOString() : new Date(d).toISOString());
+      const parseEndIST = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d)) ? new Date(`${d}T23:59:59.999+05:30`).toISOString() : new Date(d).toISOString());
+      q = q.gte("date", parseStartIST(startDate)).lte("date", parseEndIST(endDate));
     }
 
     if (limit && limit !== "all") {

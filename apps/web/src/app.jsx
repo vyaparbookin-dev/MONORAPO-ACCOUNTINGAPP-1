@@ -1,5 +1,5 @@
 import React, { Suspense, useEffect } from "react";
-import { BrowserRouter as Router, Routes, Route, Outlet } from "react-router-dom";
+import { BrowserRouter as Router, Routes, Route, Outlet, Navigate } from "react-router-dom";
 import { CompanyProvider } from "./contexts/CompanyContext";
 import { GoogleOAuthProvider } from "@react-oauth/google";
 import { SettingsProvider } from "./contexts/SettingsContext"; // Import SettingsProvider
@@ -373,7 +373,12 @@ const App = () => {
                     <Route path="/inventory/bulk" element={<BulkProductPage />} />
                     <Route path="/inventory/bulk-upload" element={<BulkUploadPage />} />
                     <Route path="/inventory/analytics" element={<CategoryAnalyticsPage />} />
+                    <Route path="/inventory/category-analytics" element={<CategoryAnalyticsPage />} />
                     <Route path="/inventory/purchase" element={<PurchaseEntryPage />} />
+                    <Route path="/inventory/purchase-orders" element={<PurchaseEntryPage />} />
+                    <Route path="/inventory/purchase-orders/create" element={<PurchaseEntryPage />} />
+                    <Route path="/inventory/categories" element={<CategoryManagementPage />} />
+                    <Route path="/inventory/category-management" element={<CategoryManagementPage />} />
                     <Route path="/inventory/adjust" element={<StockAdjustmentPage />} />
                     <Route path="/inventory/list" element={<ProductListPage />} />
                     <Route path="/inventory/detail/:id" element={<ProductDetailPage />} />
@@ -385,7 +390,6 @@ const App = () => {
                     <Route path="/stock-transfer" element={<StockTransferPage />} />
                     <Route path="/godowns" element={<StockTransferPage />} />
                     <Route path="/inventory/parse-purchase-bill" element={<ParsePurchaseBillPage />} />
-                    <Route path="/inventory/categories" element={<CategoryManagementPage />} />
                     <Route path="/inventory/masters" element={<ItemMasterPage />} />
 
                     {/* Expenses */}
@@ -408,6 +412,7 @@ const App = () => {
 
                     {/* Membership */}
                     <Route path="/membership" element={<MembershipPage />} />
+                    <Route path="/membership/add" element={<MembershipPage />} />
                     <Route path="/membership/list" element={<MembershipListPage />} />
                     <Route path="/membership/loyalty/:id" element={<LoyaltyDetailPage />} />
 
@@ -504,6 +509,8 @@ const App = () => {
                     <Route path="/pages/settings/cloud-sync" element={<PageCloudSync />} />
                     <Route path="/pages/settings/profile" element={<PageProfile />} />
                     <Route path="/pages/settings/security-log" element={<PageSecurityLog />} />
+                    {/* Fallback Catch-all Route */}
+                    <Route path="*" element={<Navigate to="/" replace />} />
                   </Route>
                 </Routes>
               </Suspense>

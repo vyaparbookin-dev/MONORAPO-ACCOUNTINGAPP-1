@@ -854,7 +854,7 @@ export const getPartyStatement = async (req, res) => {
     for (const p of purchaseRecords) {
       const pNum = String(p.billNumber || p.invoiceNo || p.purchaseNumber || "PUR");
       const pId = String(p._id || "");
-      const totalAmt = Number(p.totalAmount ?? p.total ?? 0);
+      const totalAmt = Number(p.finalAmount ?? p.totalAmount ?? p.total ?? 0);
 
       const pDateStr = p.date ? new Date(p.date).toISOString().slice(0, 10) : "";
       const matchesExistingPurTx = txRecords.some(t => {
@@ -2020,8 +2020,9 @@ export const clearPartyBalance = async (req, res) => {
       const pNum = String(p.billNumber || p.invoiceNo || p.purchaseNumber || "PUR");
       const pId = String(p._id || "");
       if (!existingRefBillIds.has(pNum) && !existingRefBillIds.has(pId)) {
-        const totalAmt = Number(p.totalAmount ?? p.total ?? 0);
-        trueNetBalance -= totalAmt;
+        const totalAmt = Number(p.finalAmount ?? p.totalAmount ?? p.total ?? 0);
+        const paidAmt = Number(p.amountPaid || 0);
+        trueNetBalance -= (totalAmt - paidAmt);
       }
     }
 
@@ -2156,8 +2157,9 @@ export const listParties = async (req, res) => {
           let curBal = Number(pDoc.currentBalance ?? pDoc.balance ?? 0);
           const opBal = Math.abs(Number(pDoc.openingBalance || 0));
 
-          if (isSupplier && opBal > 0) {
+          if (isSupplier && opBal > 0 && String(pDoc.balanceType || "").toLowerCase() !== "advance") {
             if (curBal > 0 && Math.abs(curBal) === opBal) {
+              // Preserve genuine advance only if not originally marked payable
               curBal = -opBal;
               pDoc.currentBalance = curBal;
               pDoc.balance = curBal;
@@ -2230,7 +2232,7 @@ export const listParties = async (req, res) => {
 
       // Auto-heal suppliers whose openingBalance was saved with positive currentBalance
       // Do NOT revert if curBal is 0 (which means it's settled/cleared)
-      if (isSupplier && opBal > 0) {
+      if (isSupplier && opBal > 0 && String(pDoc.balanceType || "").toLowerCase() !== "advance") {
         if (curBal > 0 && Math.abs(curBal) === opBal) {
           curBal = -opBal;
           pDoc.currentBalance = curBal;

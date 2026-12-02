@@ -27,12 +27,11 @@ export default function SupplierLedgerPage() {
     if (!selectedSupplier) return;
     setLoading(true);
     try {
-      // Fetch purchase history for supplier
-      // Note: This assumes backend has a filter or we filter client side if needed
-      // For now, we'll try to hit a purchase endpoint or mock empty
-      const res = await api.get(`/api/inventory/purchase?supplier=${selectedSupplier}`);
-      // BUG-17: Map raw purchase data to ledger format with running balance
-      const rawData = Array.isArray(res.data) ? res.data : (res.data?.purchases || []);
+      const res = await api.get("/api/purchase?limit=all");
+      const allPurs = res?.purchases || res?.data?.purchases || (Array.isArray(res?.data) ? res.data : []);
+      const rawData = allPurs.filter((p) =>
+        String(p.supplierName || p.partyId?.name || "").trim().toLowerCase() === String(selectedSupplier || "").trim().toLowerCase()
+      );
       const mapped = rawData.map((p, idx) => ({
         date: p.date || p.createdAt,
         type: 'purchase',

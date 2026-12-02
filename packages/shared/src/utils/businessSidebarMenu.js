@@ -190,9 +190,7 @@ export const getBusinessSidebarMenu = (company) => {
   add({ iconKey: 'Scale', label: '⚖️ तलपट (Trial Balance)', href: '/reports/trialbalance', color: 'text-teal-400', roles: BASE_ROLES_MGMT });
   add({ iconKey: 'BookOpen', label: '📖 Day Book Ledger', href: '/reports/daybook', color: 'text-rose-400', roles: BASE_ROLES_ADMIN });
 
-  if (!mode.isGamezone && !mode.isService) {
-    add({ iconKey: 'FileText', label: '📑 GST Tax Reports', href: '/reports/gst', color: 'text-blue-500', roles: BASE_ROLES_ADMIN });
-  }
+  add({ iconKey: 'FileText', label: '📑 GST Tax Reports', href: '/reports/gst', color: 'text-blue-500', roles: BASE_ROLES_ADMIN });
 
   add({ iconKey: 'Bot', label: '🤖 AI मुनीम जी Advisor', href: '/ai-advisor', color: 'text-purple-400', roles: BASE_ROLES_ALL });
 

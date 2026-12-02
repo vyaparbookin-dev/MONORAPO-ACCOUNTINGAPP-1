@@ -34,21 +34,19 @@ import {
   ShieldAlert
 } from "lucide-react";
 
-export default function BanquetBookingWizardModal({ isOpen, onClose, onBookingSuccess, halls = [] }) {
-  if (!isOpen) return null;
-
+export default function BanquetBookingWizardModal({ isOpen, onClose, onBookingSuccess, halls = [], initialInquiry = null }) {
   // 5 Steps: 1: Host & Venue, 2: Menu & Swapping, 3: Seating & Setup, 4: Kitchen Mode, 5: Commercials & BEO
   const [currentStep, setCurrentStep] = useState(1);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
 
   // STEP 1: Host & Venue
-  const [customerName, setCustomerName] = useState("");
-  const [customerMobile, setCustomerMobile] = useState("");
+  const [customerName, setCustomerName] = useState(initialInquiry?.customerName || "");
+  const [customerMobile, setCustomerMobile] = useState(initialInquiry?.customerMobile || "");
   const [alternateMobile, setAlternateMobile] = useState("");
   const [customerAddress, setCustomerAddress] = useState("");
-  const [city, setCity] = useState("जबलपुर (Jabalpur)");
-  const [eventName, setEventName] = useState("Marriage Reception / Birthday Party");
+  const [city, setCity] = useState(initialInquiry?.customerCity || "जबलपुर (Jabalpur)");
+  const [eventName, setEventName] = useState(initialInquiry?.eventType || "Marriage Reception / Birthday Party");
 
   // Celebration CRM & Relative Booker Engine
   const [celebrantName, setCelebrantName] = useState("");
@@ -62,9 +60,12 @@ export default function BanquetBookingWizardModal({ isOpen, onClose, onBookingSu
   const [annualReminderEnabled, setAnnualReminderEnabled] = useState(true);
 
   const todayStr = new Date().toISOString().split("T")[0];
-  const [eventDate, setEventDate] = useState(todayStr);
-  const [timeSlot, setTimeSlot] = useState("evening");
-  const [selectedHallId, setSelectedHallId] = useState(halls[0]?._id || "");
+  const matchedHall = initialInquiry?.preferredHallName
+    ? halls.find((h) => String(h.name || "").toLowerCase().includes(String(initialInquiry.preferredHallName).split("(")[0].trim().toLowerCase()))
+    : null;
+  const [eventDate, setEventDate] = useState(initialInquiry?.expectedDate || todayStr);
+  const [timeSlot, setTimeSlot] = useState(initialInquiry?.preferredShift || "evening");
+  const [selectedHallId, setSelectedHallId] = useState(matchedHall?._id || halls[0]?._id || "");
   const [slotChecking, setSlotChecking] = useState(false);
   const [slotAvailable, setSlotAvailable] = useState(true);
   const [slotLockedDetails, setSlotLockedDetails] = useState(null);
@@ -252,7 +253,7 @@ export default function BanquetBookingWizardModal({ isOpen, onClose, onBookingSu
   const [kitchenMode, setKitchenMode] = useState("shared_restaurant"); // or "independent"
 
   // STEP 5: Commercials & Financial Calculation
-  const [minGuaranteedPax, setMinGuaranteedPax] = useState(100);
+  const [minGuaranteedPax, setMinGuaranteedPax] = useState(Number(initialInquiry?.expectedPax) || 100);
   const [hallRentInput, setHallRentInput] = useState(0);
   const [advancePaid, setAdvancePaid] = useState(25000);
   const [advanceMethod, setAdvanceMethod] = useState("upi");

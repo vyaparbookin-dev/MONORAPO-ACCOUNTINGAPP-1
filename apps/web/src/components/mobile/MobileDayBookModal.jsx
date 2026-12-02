@@ -468,10 +468,26 @@ export default function MobileDayBookModal({ isOpen, onClose, onSelectBill }) {
 
     const cashSales = Math.max(0, totalBillSales - creditSales);
     const partyIn = (data.partyTransactions || []).reduce((sum, t) => sum + (t.credit || 0), 0);
-    tIn = cashSales + partyIn;
+    const receivedExpenseIn = (data.expenses || [])
+      .filter(e => e.transactionFlow === "received" && String(e.expenseType || "").toLowerCase() !== "personal_investment")
+      .reduce((sum, e) => sum + Number(e.amount || 0), 0);
+    tIn = cashSales + partyIn + receivedExpenseIn;
 
-    const cashPurchases = (data.purchases || []).reduce((sum, p) => sum + Number(p.amountPaid || p.total || 0), 0);
-    const expenses = (data.expenses || []).reduce((sum, e) => sum + Number(e.amount || 0), 0);
+    const isSalaryMergedExp = (e) =>
+      e.category === "Salary" ||
+      Boolean(e.staffId) ||
+      Boolean(e.staffTransactionId) ||
+      String(e.title || "").includes("वेतन") ||
+      String(e.title || "").includes("एडवांस");
+
+    const cashPurchases = (data.purchases || []).reduce((sum, p) => sum + Number(p.amountPaid ?? 0), 0);
+    const expenses = (data.expenses || [])
+      .filter(e =>
+        !isSalaryMergedExp(e) &&
+        e.transactionFlow !== "received" &&
+        !String(e.title || "").includes("Advance Payment for Purchase Bill")
+      )
+      .reduce((sum, e) => sum + Number(e.amount || 0), 0);
     const salaries = (data.salaries || []).reduce((sum, s) => sum + Number(s.amount || s.debit || 0), 0);
     const partyOut = (data.partyTransactions || []).reduce((sum, t) => sum + Number(t.debit || 0), 0);
     tOut = cashPurchases + expenses + salaries + partyOut;

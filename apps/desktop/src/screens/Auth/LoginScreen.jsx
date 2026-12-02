@@ -116,7 +116,8 @@ export default function LoginScreen() {
     localStorage.setItem("isDemoActive", "true");
     
     const target = window.innerWidth < 768 ? "/m" : "/dashboard";
-    window.location.href = target;
+    window.location.hash = `#${target}`;
+    window.location.reload();
   };
 
   const handleFillDemo = () => {

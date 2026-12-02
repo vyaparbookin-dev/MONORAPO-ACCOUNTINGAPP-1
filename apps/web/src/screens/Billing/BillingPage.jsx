@@ -28,7 +28,8 @@ import {
   ShieldCheck,
   CheckCircle2,
   UploadCloud,
-  CreditCard
+  CreditCard,
+  Percent
 } from "lucide-react";
 import api from "../../services/api";
 import storageManager from "../../services/storageManager";
@@ -50,6 +51,7 @@ import AutomobileJobCardModal from "../../components/modals/AutomobileJobCardMod
 import GamezoneStationModal from "../../components/modals/GamezoneStationModal";
 import KitchenProductionPlannerModal from "../../components/modals/KitchenProductionPlannerModal";
 import KitchenPrepPredictionModal from "../../components/modals/KitchenPrepPredictionModal";
+import OnlineFoodAggregatorModal from "../../components/modals/OnlineFoodAggregatorModal";
 import { getBusinessMode } from "../../utils/businessMode";
 import { useCompany } from "../../contexts/CompanyContext";
 
@@ -472,48 +474,54 @@ export default function BillingPage() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     
+    const computedFinal = Number((formData.total + (parseFloat(formData.tax) || 0) - (parseFloat(formData.discount) || 0) + (parseFloat(formData.freightCharges) || 0) + (parseFloat(formData.laborCharges) || 0) + (parseFloat(formData.packingForwardingCharges) || 0)).toFixed(2));
+
     // --- CREDIT LIMIT & BLOCKING CHECK ---
     if (formData.status === "issued" && formData.partyId) {
       const party = parties.find(p => p._id === formData.partyId);
       if (party && party.creditLimit && party.creditLimit > 0) {
         const currentBal = selectedPartyBalance || 0;
-        const newBillAmount = formData.total + (parseFloat(formData.tax) || 0) - (parseFloat(formData.discount) || 0) + (parseFloat(formData.freightCharges) || 0) + (parseFloat(formData.laborCharges) || 0);
-        if (currentBal + newBillAmount > party.creditLimit) {
-          alert(`⚠️ CREDIT LIMIT EXCEEDED!\n\nCustomer's credit limit is ₹${party.creditLimit}.\nCurrent Udhar + This Bill = ₹${currentBal + newBillAmount}.\n\nPlease collect cash or ask owner for approval.`);
+        if (currentBal + computedFinal > party.creditLimit) {
+          alert(`⚠️ CREDIT LIMIT EXCEEDED!\n\nCustomer's credit limit is ₹${party.creditLimit}.\nCurrent Udhar + This Bill = ₹${currentBal + computedFinal}.\n\nPlease collect cash or ask owner for approval.`);
           return; // Block bill creation
         }
       }
     }
     
+    let payload = {
+      ...formData,
+      discountAmount: Number(formData.discountAmount ?? formData.discount ?? 0),
+      finalAmount: computedFinal,
+      items: (formData.items || []).map((it) => ({
+        productId: it.productId || "",
+        name: it.name,
+        category: it.category || "",
+        quantity: Number(it.quantity || 1),
+        rate: Number(it.rate ?? it.price ?? 0),
+        price: Number(it.rate ?? it.price ?? 0),
+        unit: it.unit || "pcs",
+        gstRate: Number(it.gstRate || 0),
+        hsnCode: it.hsnCode || "",
+        serialNumber: it.serialNumber || "",
+        warranty: it.warranty || "",
+        batchNumber: it.batchNumber || "",
+        mfgDate: it.mfgDate || "",
+        expiryDate: it.expiryDate || "",
+        total: it.total ?? (Number(it.quantity || 1) * Number(it.rate ?? it.price ?? 0)),
+      })),
+    };
+    if (handoverPhoto) {
+      payload.handoverPhotoUrl = handoverPhoto;
+      payload.billImageUrl = handoverPhoto;
+    }
+    if (handoverGeoLocation) {
+      payload.handoverGeoLocation = handoverGeoLocation;
+    }
+
     try {
       if (editingId) {
-        await api.put(`/api/billing/${editingId}`, formData);
+        await api.put(`/api/billing/${editingId}`, payload);
       } else {
-        // ensure items use `rate` and `total` fields expected by backend
-        const payload = { 
-          ...formData,
-          finalAmount: Number((formData.total + (parseFloat(formData.tax) || 0) - (parseFloat(formData.discount) || 0) + (parseFloat(formData.freightCharges) || 0) + (parseFloat(formData.laborCharges) || 0) + (parseFloat(formData.packingForwardingCharges) || 0)).toFixed(2))
-        };
-        payload.items = payload.items.map((it) => ({
-          productId: it.productId || "",
-          name: it.name,
-          category: it.category || "",
-          quantity: it.quantity,
-          rate: it.rate ?? it.price ?? 0,
-          unit: it.unit || "pcs",
-          hsnCode: it.hsnCode || "",
-          serialNumber: it.serialNumber || "",
-          warranty: it.warranty || "",
-          batchNumber: it.batchNumber || "",
-          mfgDate: it.mfgDate || "",
-          expiryDate: it.expiryDate || "",
-          total: it.total ?? (it.quantity * (it.rate ?? it.price ?? 0)),
-        }));
-        payload.handoverPhotoUrl = handoverPhoto;
-        payload.handoverGeoLocation = handoverGeoLocation;
-        if (handoverPhoto) {
-          payload.billImageUrl = handoverPhoto;
-        }
         const res = await api.post("/api/billing", payload);
         const savedBill = res.data?.bill || res.bill || res.data;
         if (savedBill) {
@@ -702,32 +710,65 @@ export default function BillingPage() {
 
     const matched = inventory.find(p => String(p?.name || '').toLowerCase() === String(newItem?.name || '').toLowerCase() || p._id === newItem.productId);
     const itemImage = newItem.image || matched?.image || "";
+    const resolvedGstRate = Number(newItem.gstRate ?? matched?.gstRate ?? 0);
 
     const itemTotal = newItem.quantity * (newItem.rate ?? 0);
     const updatedItems = [
       ...formData.items,
-      { ...newItem, image: itemImage, total: itemTotal, id: Date.now() },
+      { ...newItem, gstRate: resolvedGstRate, image: itemImage, total: itemTotal, id: Date.now() },
     ];
 
     const newTotal = updatedItems.reduce((sum, item) => sum + (item.total || 0), 0);
+    const nextTax = computeInvoiceTax(updatedItems, formData.tax);
 
     setFormData({
       ...formData,
       items: updatedItems,
-      total: newTotal,
+      total: Number(newTotal.toFixed(2)),
+      tax: nextTax,
     });
 
     setNewItem({ productId: "", name: "", category: "", quantity: 1, rate: 0, unit: "pcs", hsnCode: "", serialNumber: "", warranty: "", batchNumber: "", mfgDate: "", expiryDate: "" });
   };
 
+  const computeInvoiceTax = (itemsList, fallbackTax = 0) => {
+    const lineTax = (itemsList || []).reduce((s, it) => {
+      const r = Number(it.gstRate || 0);
+      if (r <= 0) return s;
+      const amt = Number(it.total ?? (Number(it.quantity || 1) * Number(it.rate ?? it.price ?? 0)));
+      return s + (amt * r) / 100;
+    }, 0);
+    return lineTax > 0 ? Number(lineTax.toFixed(2)) : fallbackTax;
+  };
+
+  const handleItemChange = (itemId, field, value) => {
+    setFormData((prev) => {
+      const updatedItems = (prev.items || []).map((it) => {
+        if (it.id !== itemId) return it;
+        const next = { ...it, [field]: value };
+        const q = Number(field === "quantity" ? value : next.quantity) || 0;
+        const r = Number(field === "rate" ? value : next.rate ?? next.price) || 0;
+        if (field === "quantity" || field === "rate") {
+          next.total = Number((q * r).toFixed(2));
+        }
+        return next;
+      });
+      const newTotal = updatedItems.reduce((sum, it) => sum + (Number(it.total) || 0), 0);
+      const nextTax = computeInvoiceTax(updatedItems, prev.tax);
+      return { ...prev, items: updatedItems, total: Number(newTotal.toFixed(2)), tax: nextTax };
+    });
+  };
+
   const removeItem = (itemId) => {
     const updatedItems = formData.items.filter((item) => item.id !== itemId);
-    const newTotal = updatedItems.reduce((sum, item) => sum + item.total, 0);
+    const newTotal = updatedItems.reduce((sum, item) => sum + (Number(item.total) || 0), 0);
+    const nextTax = updatedItems.length === 0 ? 0 : computeInvoiceTax(updatedItems, formData.tax);
 
     setFormData({
       ...formData,
       items: updatedItems,
-      total: newTotal,
+      total: Number(newTotal.toFixed(2)),
+      tax: nextTax,
     });
   };
 
@@ -826,7 +867,9 @@ export default function BillingPage() {
       if (product) {
         let appliedRate = product.sellingPrice || 0;
         if (formData.priceLevel === 'wholesale' && product.wholesalePrice) appliedRate = product.wholesalePrice;
-        if (formData.priceLevel === 'special' && product.specialPrice) appliedRate = product.specialPrice;
+        if (formData.priceLevel === 'special' && (product.dealerPrice || product.p3Rate || product.specialPrice)) {
+          appliedRate = product.dealerPrice || product.p3Rate || product.specialPrice;
+        }
         setNewItem({
           productId: product._id,
           name: product.name,
@@ -834,6 +877,7 @@ export default function BillingPage() {
           quantity: 1,
           rate: appliedRate,
           unit: product.unit || "pcs",
+          gstRate: Number(product.gstRate || 0),
           hsnCode: product.hsnCode || "",
           warranty: product.warrantyMonths ? `${product.warrantyMonths} Months` : "",
           serialNumber: "",
@@ -869,7 +913,9 @@ export default function BillingPage() {
       // Add to bill form
       let appliedRate = unfoundSelectedProduct.sellingPrice || unfoundSelectedProduct.price || 0;
       if (formData.priceLevel === 'wholesale' && unfoundSelectedProduct.wholesalePrice) appliedRate = unfoundSelectedProduct.wholesalePrice;
-      if (formData.priceLevel === 'special' && unfoundSelectedProduct.specialPrice) appliedRate = unfoundSelectedProduct.specialPrice;
+      if (formData.priceLevel === 'special' && (unfoundSelectedProduct.dealerPrice || unfoundSelectedProduct.p3Rate || unfoundSelectedProduct.specialPrice)) {
+        appliedRate = unfoundSelectedProduct.dealerPrice || unfoundSelectedProduct.p3Rate || unfoundSelectedProduct.specialPrice;
+      }
       setNewItem({
         productId: unfoundSelectedProduct._id,
         name: unfoundSelectedProduct.name,
@@ -877,6 +923,7 @@ export default function BillingPage() {
         quantity: 1,
         rate: appliedRate,
         unit: unfoundSelectedProduct.unit || "pcs",
+        gstRate: Number(unfoundSelectedProduct.gstRate || 0),
         hsnCode: unfoundSelectedProduct.hsnCode || "",
         warranty: unfoundSelectedProduct.warrantyMonths ? `${unfoundSelectedProduct.warrantyMonths} Months` : "",
         serialNumber: "",
@@ -920,102 +967,94 @@ export default function BillingPage() {
     }
   };
 
+  const appendItemsAndRecalc = (newItemsArr, extraFields = {}) => {
+    setFormData((prev) => {
+      const normalized = (newItemsArr || []).map((it) => {
+        const qty = Number(it.quantity ?? it.qty ?? 1);
+        const rate = Number(it.rate ?? it.price ?? 0);
+        const tot = Number(it.total ?? Number((qty * rate).toFixed(2)));
+        return {
+          ...it,
+          id: it.id || (Date.now() + Math.random()),
+          quantity: qty,
+          rate,
+          gstRate: Number(it.gstRate || 0),
+          total: tot,
+        };
+      });
+      const updatedItems = [...(prev.items || []), ...normalized];
+      const newTotal = updatedItems.reduce((sum, item) => sum + (Number(item.total) || 0), 0);
+      const nextTax = computeInvoiceTax(updatedItems, prev.tax);
+      return {
+        ...prev,
+        ...extraFields,
+        items: updatedItems,
+        total: Number(newTotal.toFixed(2)),
+        tax: nextTax,
+      };
+    });
+  };
+
   // NEW: Handle Hardware, Paints & TMT Steel Calculator Item Apply
   const handleApplyHardwareItem = (hwItem) => {
     const calculatedTotal = Math.round((parseFloat(hwItem.quantity) || 1) * (parseFloat(hwItem.rate) || 0));
-    setFormData(prev => ({
-      ...prev,
-      items: [
-        ...prev.items,
-        {
-          productId: hwItem.productId || "",
-          name: hwItem.name,
-          category: hwItem.category || "Hardware",
-          quantity: parseFloat(hwItem.quantity) || 1,
-          rate: parseFloat(hwItem.rate) || 0,
-          unit: hwItem.unit || "pcs",
-          total: calculatedTotal,
-          notes: hwItem.notes || "",
-          dimensions: hwItem.dimensions || "",
-          shadeCode: hwItem.shadeCode || "",
-          paintBase: hwItem.paintBase || ""
-        }
-      ]
-    }));
+    appendItemsAndRecalc([{
+      productId: hwItem.productId || "",
+      name: hwItem.name,
+      category: hwItem.category || "Hardware",
+      quantity: parseFloat(hwItem.quantity) || 1,
+      rate: parseFloat(hwItem.rate) || 0,
+      unit: hwItem.unit || "pcs",
+      gstRate: Number(hwItem.gstRate || 0),
+      total: calculatedTotal,
+      notes: hwItem.notes || "",
+      dimensions: hwItem.dimensions || "",
+      shadeCode: hwItem.shadeCode || "",
+      paintBase: hwItem.paintBase || ""
+    }]);
   };
 
-  
   // NEW: Handle Pharma Batch Item Apply
   const handleApplyPharmaItem = (pharmaItem) => {
-    setFormData(prev => ({
-      ...prev,
-      items: [...prev.items, { ...pharmaItem, id: Date.now() }]
-    }));
+    appendItemsAndRecalc([pharmaItem]);
   };
 
   // NEW: Handle Restaurant KOT Apply
   const handleApplyRestaurantKot = (kotData) => {
-    setFormData(prev => ({
-      ...prev,
-      items: [...prev.items, ...kotData.items.map(i => ({ ...i, id: Date.now() + Math.random() }))]
-    }));
+    appendItemsAndRecalc(kotData?.items || []);
   };
 
-  
   // NEW: Handle Banquet Catering Apply
-  const handleApplyBanquetItem = (banquetItem, details) => {
-    setFormData(prev => ({
-      ...prev,
-      customerName: banquetItem.customerName || prev.customerName,
-      customerMobile: banquetItem.customerMobile || prev.customerMobile,
-      items: [...prev.items, { ...banquetItem, id: Date.now() }]
-    }));
+  const handleApplyBanquetItem = (banquetItem) => {
+    appendItemsAndRecalc([banquetItem], {
+      customerName: banquetItem.customerName || formData.customerName,
+      customerMobile: banquetItem.customerMobile || formData.customerMobile,
+    });
   };
 
   // NEW: Handle Gamezone Stations & Tokens Apply
   const handleApplyGamezoneItems = (gzItems) => {
-    setFormData(prev => {
-      const updated = [
-        ...prev.items,
-        ...gzItems.map(i => ({ ...i, id: Date.now() + Math.random() }))
-      ];
-      const newTotal = updated.reduce((sum, item) => sum + (item.total || 0), 0);
-      return { ...prev, items: updated, total: newTotal };
-    });
+    appendItemsAndRecalc(gzItems || []);
   };
 
-  
   // NEW: Handle Electronics IMEI Item Apply
   const handleApplyImeiItem = (imeiItem) => {
-    setFormData(prev => ({
-      ...prev,
-      items: [...prev.items, { ...imeiItem, id: Date.now() }]
-    }));
+    appendItemsAndRecalc([imeiItem]);
   };
 
   // NEW: Handle Electrical Wire Item Apply
   const handleApplyWireItem = (wireItem) => {
-    setFormData(prev => ({
-      ...prev,
-      items: [...prev.items, { ...wireItem, id: Date.now() }]
-    }));
+    appendItemsAndRecalc([wireItem]);
   };
 
-  
   // NEW: Handle Salon Spa Service Apply
   const handleApplySalonService = (salonItem) => {
-    setFormData(prev => ({
-      ...prev,
-      items: [...prev.items, { ...salonItem, id: Date.now() }]
-    }));
+    appendItemsAndRecalc([salonItem]);
   };
 
   // NEW: Handle Automobile Job Card Apply
   const handleApplyJobCard = (autoItem) => {
-    setFormData(prev => ({
-      ...prev,
-      items: [...prev.items, { ...autoItem, id: Date.now() }]
-    }));
+    appendItemsAndRecalc([autoItem]);
   };
 
   // NEW: Handle Advanced Tatkal Quick Product Creation
@@ -1024,13 +1063,15 @@ export default function BillingPage() {
     try {
       // Final purchase rate after less
       const finalPurchaseRate = parseFloat(quickProduct.purchaseRate || 0) - parseFloat(quickProduct.purchaseDiscount || 0);
-      
+      const specPrice = parseFloat(quickProduct.specialPrice || quickProduct.retailPrice);
+
       const payload = {
         name: quickProduct.name,
         category: quickProduct.category || "General",
         sellingPrice: parseFloat(quickProduct.retailPrice), 
         wholesalePrice: parseFloat(quickProduct.wholesalePrice || quickProduct.retailPrice),
-        specialPrice: parseFloat(quickProduct.specialPrice || quickProduct.retailPrice),
+        dealerPrice: specPrice,
+        p3Rate: specPrice,
         mrp: parseFloat(quickProduct.mrp || 0),
         costPrice: finalPurchaseRate,
         currentStock: parseFloat(quickProduct.currentStock || 0),
@@ -1052,9 +1093,9 @@ export default function BillingPage() {
       
       let appliedRate = payload.sellingPrice;
       if (formData.priceLevel === 'wholesale') appliedRate = payload.wholesalePrice;
-      if (formData.priceLevel === 'special') appliedRate = payload.specialPrice;
+      if (formData.priceLevel === 'special') appliedRate = payload.dealerPrice || specPrice;
 
-      setNewItem({ productId: newProd._id, name: newProd.name, category: newProd.category || "", quantity: 1, rate: appliedRate, unit: newProd.unit || "pcs", hsnCode: newProd.hsnCode || "", serialNumber: "", warranty: newProd.warrantyMonths ? `${newProd.warrantyMonths} Months` : "", batchNumber: "", mfgDate: "", expiryDate: newProd.expiryDate || "" });
+      setNewItem({ productId: newProd._id, name: newProd.name, category: newProd.category || "", quantity: 1, rate: appliedRate, unit: newProd.unit || "pcs", gstRate: Number(newProd.gstRate || payload.gstRate || 0), hsnCode: newProd.hsnCode || "", serialNumber: "", warranty: newProd.warrantyMonths ? `${newProd.warrantyMonths} Months` : "", batchNumber: "", mfgDate: "", expiryDate: newProd.expiryDate || "" });
       
       setShowQuickProductModal(false);
       setQuickProduct({ name: '', itemId: '', barcode: '', hsnCode: '', gstRate: '', mrp: '', mrpDiscount: '', purchaseRate: '', purchaseDiscount: '', retailPrice: '', wholesalePrice: '', specialPrice: '', currentStock: '', unit: 'pcs', category: '', itemType: 'general', expiryDate: '', warrantyMonths: '', size: '', color: '' });
@@ -1092,10 +1133,7 @@ export default function BillingPage() {
 
     // If scheme gives free items
     if (result.freeItems && result.freeItems.length > 0) {
-      setFormData(prev => ({
-        ...prev,
-        items: [...prev.items, ...result.freeItems.map(i => ({ ...i, id: Date.now() + Math.random() }))]
-      }));
+      appendItemsAndRecalc(result.freeItems);
       alert(`Scheme Applied: ${result.freeItems.length} free item(s) added!`);
     }
 
@@ -1239,7 +1277,33 @@ export default function BillingPage() {
             </button>
           </div>
 
-          <button className="flex items-center gap-2 px-4 py-2 border border-gray-300 rounded-lg hover:bg-gray-50">
+          <button
+            type="button"
+            onClick={() => {
+              const csvRows = [
+                ["Bill No", "Date", "Customer", "Mobile", "Status", "Total", "Tax", "Discount", "Final Amount"].join(","),
+                ...filteredBills.map((b) => [
+                  `"${b.billNumber || ""}"`,
+                  `"${b.date ? new Date(b.date).toLocaleDateString("en-IN") : ""}"`,
+                  `"${(b.customerName || "").replace(/"/g, '""')}"`,
+                  `"${b.customerMobile || ""}"`,
+                  `"${b.status || ""}"`,
+                  Number(b.total || 0),
+                  Number(b.tax || 0),
+                  Number(b.discountAmount ?? b.discount ?? 0),
+                  Number(b.finalAmount ?? b.total ?? 0)
+                ].join(","))
+              ].join("\n");
+              const blob = new Blob([csvRows], { type: "text/csv;charset=utf-8;" });
+              const url = URL.createObjectURL(blob);
+              const a = document.createElement("a");
+              a.href = url;
+              a.download = `Bills_Export_${new Date().toISOString().slice(0, 10)}.csv`;
+              a.click();
+              URL.revokeObjectURL(url);
+            }}
+            className="flex items-center gap-2 px-4 py-2 border border-gray-300 rounded-lg hover:bg-gray-50 cursor-pointer"
+          >
             <Download size={18} />
             Export
           </button>
@@ -1783,26 +1847,27 @@ export default function BillingPage() {
                           key={qIt._id || qIt.id}
                           type="button"
                           onClick={() => {
-                            const sp = Number(qIt.sellingPrice || qIt.price || 0);
-                            const existingIdx = formData.items.findIndex(i => i.productId === (qIt._id || qIt.id));
-                            if (existingIdx >= 0) {
-                              const updated = [...formData.items];
-                              updated[existingIdx].quantity += 1;
-                              updated[existingIdx].total = updated[existingIdx].quantity * updated[existingIdx].rate;
-                              setFormData({ ...formData, items: updated });
+                            let sp = Number(qIt.sellingPrice || qIt.price || 0);
+                            if (formData.priceLevel === 'wholesale' && qIt.wholesalePrice) sp = Number(qIt.wholesalePrice);
+                            if (formData.priceLevel === 'special' && (qIt.dealerPrice || qIt.p3Rate || qIt.specialPrice)) sp = Number(qIt.dealerPrice || qIt.p3Rate || qIt.specialPrice);
+                            const prodId = qIt._id || qIt.id;
+                            const existing = (formData.items || []).find(i => i.productId === prodId);
+                            if (existing) {
+                              handleItemChange(existing.id, 'quantity', (Number(existing.quantity) || 0) + 1);
                             } else {
-                              const newRow = {
-                                productId: qIt._id || qIt.id,
+                              appendItemsAndRecalc([{
+                                productId: prodId,
                                 name: qIt.name,
                                 category: qIt.category || "General",
                                 quantity: 1,
                                 rate: sp,
                                 unit: qIt.unit || "pcs",
+                                gstRate: Number(qIt.gstRate || 0),
+                                hsnCode: qIt.hsnCode || "",
                                 total: sp,
                                 discountPercent: 0,
                                 discountAmount: 0
-                              };
-                              setFormData({ ...formData, items: [...formData.items, newRow] });
+                              }]);
                             }
                           }}
                           className="px-2.5 py-1 bg-white hover:bg-amber-100 border border-amber-300 rounded-lg text-left transition cursor-pointer shadow-xs whitespace-nowrap flex items-center gap-1.5"
@@ -1843,10 +1908,10 @@ export default function BillingPage() {
                           <button type="button" onClick={() => setShowBanquetModal(true)} className="text-xs text-indigo-700 hover:text-indigo-900 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-300 font-bold flex items-center gap-1">🏰 Banquet & Catering</button>
                         )}
                         {business.isElectronics && (
-                          <>
-                            <button type="button" onClick={() => setShowImeiModal(true)} className="text-xs text-blue-700 hover:text-blue-900 bg-blue-50 px-2 py-0.5 rounded border border-blue-300 font-bold flex items-center gap-1">📱 Mobile & IMEI</button>
-                            <button type="button" onClick={() => setShowWireModal(true)} className="text-xs text-amber-700 hover:text-amber-900 bg-amber-50 px-2 py-0.5 rounded border border-amber-300 font-bold flex items-center gap-1">⚡ Wire & Electricals</button>
-                          </>
+                          <button type="button" onClick={() => setShowImeiModal(true)} className="text-xs text-blue-700 hover:text-blue-900 bg-blue-50 px-2 py-0.5 rounded border border-blue-300 font-bold flex items-center gap-1">📱 Mobile & IMEI</button>
+                        )}
+                        {(business.isHardware || business.isElectronics) && (
+                          <button type="button" onClick={() => setShowWireModal(true)} className="text-xs text-amber-700 hover:text-amber-900 bg-amber-50 px-2 py-0.5 rounded border border-amber-300 font-bold flex items-center gap-1">⚡ Wire & Electricals</button>
                         )}
                         <button type="button" onClick={() => setShowQuickProductModal(true)} className="text-xs text-blue-600 hover:text-blue-800 font-bold flex items-center gap-1"><Plus size={12}/> Advanced Tatkal</button>
                       </div>
@@ -1864,10 +1929,10 @@ export default function BillingPage() {
                         if (matchedProd) {
                           let appliedRate = matchedProd.sellingPrice || matchedProd.price || 0;
                           if (formData.priceLevel === 'wholesale' && matchedProd.wholesalePrice) appliedRate = matchedProd.wholesalePrice;
-                          if (formData.priceLevel === 'special' && matchedProd.specialPrice) appliedRate = matchedProd.specialPrice;
+                          if (formData.priceLevel === 'special' && (matchedProd.dealerPrice || matchedProd.p3Rate || matchedProd.specialPrice)) appliedRate = matchedProd.dealerPrice || matchedProd.p3Rate || matchedProd.specialPrice;
                           setNewItem({
                             ...newItem, name: matchedProd.name, productId: matchedProd._id, category: matchedProd.category || "",
-                            rate: appliedRate, unit: matchedProd.unit || "pcs", hsnCode: matchedProd.hsnCode || "",
+                            rate: appliedRate, unit: matchedProd.unit || "pcs", gstRate: Number(matchedProd.gstRate || 0), hsnCode: matchedProd.hsnCode || "",
                             warranty: matchedProd.warrantyMonths ? `${matchedProd.warrantyMonths} Months` : "", expiryDate: matchedProd.expiryDate || "",
                           });
                           setTimeout(() => document.getElementById('item-qty')?.focus(), 100);
@@ -2684,6 +2749,32 @@ export default function BillingPage() {
         isOpen={showHardwareModal}
         onClose={() => setShowHardwareModal(false)}
         onApplyItem={handleApplyHardwareItem}
+        inventory={inventory}
+      />
+
+      {/* Gamezone Stations, Timers & Recharge Modal */}
+      <GamezoneStationModal
+        isOpen={showGamezoneModal}
+        onClose={() => setShowGamezoneModal(false)}
+        onApplyGamezoneItems={handleApplyGamezoneItems}
+      />
+
+      {/* Kitchen Production & AI Prep Modals */}
+      <KitchenProductionPlannerModal
+        isOpen={showPlannerModal}
+        onClose={() => setShowPlannerModal(false)}
+        inventory={inventory}
+      />
+      <KitchenPrepPredictionModal
+        isOpen={showPrepPredictionModal}
+        onClose={() => setShowPrepPredictionModal(false)}
+        bills={bills}
+        inventory={inventory}
+      />
+      <OnlineFoodAggregatorModal
+        isOpen={showAggregatorModal}
+        onClose={() => setShowAggregatorModal(false)}
+        onApplyPayoutToBill={(payoutItem) => appendItemsAndRecalc([payoutItem])}
       />
 
       {/* Garments & Footwear Size-Color Matrix Modal */}

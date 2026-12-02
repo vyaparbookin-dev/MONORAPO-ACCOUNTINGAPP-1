@@ -400,6 +400,9 @@ export default function FastPOSPage() {
           name: product.name,
           category: product.category || "General",
           rate: price,
+          price: price,
+          gstRate: Number(product.gstRate ?? product.taxRate ?? 0),
+          isTaxInclusive: Boolean(product.isTaxInclusive),
           quantity: 1,
           unit: product.unit || "pcs",
           image: product.image || "",
@@ -429,14 +432,36 @@ export default function FastPOSPage() {
     if (appliedCoupon.type === "PERCENT") return Math.round((getSubTotal() * appliedCoupon.discountPercent) / 100);
     return appliedCoupon.discount || 0;
   };
-  // BUG-15: Calculate GST/tax from cart items
+  // BUG-15: Calculate GST/tax from cart items (after discount proportion, respecting tax-inclusive pricing)
   const getTaxAmount = () => {
-    return cart.reduce((sum, item) => {
-      const gstRate = Number(item.gstRate || item.taxRate || 0);
-      return sum + ((item.total || 0) * gstRate / 100);
-    }, 0);
+    const sub = getSubTotal();
+    const disc = getCouponDiscount();
+    const factor = sub > 0 ? Math.max(0, sub - disc) / sub : 1;
+    return Number(
+      cart.reduce((sum, item) => {
+        const gstRate = Number(item.gstRate || item.taxRate || 0);
+        if (gstRate <= 0) return sum;
+        const discountedLine = Number(item.total || 0) * factor;
+        if (item.isTaxInclusive) {
+          return sum + (discountedLine - discountedLine / (1 + gstRate / 100));
+        }
+        return sum + (discountedLine * gstRate) / 100;
+      }, 0).toFixed(2)
+    );
   };
-  const getGrandTotal = () => Math.max(0, getSubTotal() - getCouponDiscount() + getTaxAmount());
+  const getExclusiveTaxAddOn = () => {
+    const sub = getSubTotal();
+    const disc = getCouponDiscount();
+    const factor = sub > 0 ? Math.max(0, sub - disc) / sub : 1;
+    return Number(
+      cart.reduce((sum, item) => {
+        const gstRate = Number(item.gstRate || item.taxRate || 0);
+        if (gstRate <= 0 || item.isTaxInclusive) return sum;
+        return sum + ((Number(item.total || 0) * factor) * gstRate) / 100;
+      }, 0).toFixed(2)
+    );
+  };
+  const getGrandTotal = () => Math.max(0, Number((getSubTotal() - getCouponDiscount() + getExclusiveTaxAddOn()).toFixed(2)));
 
   // Auto-sync Udhar protection toggle based on small-bill threshold
   useEffect(() => {
@@ -449,9 +474,11 @@ export default function FastPOSPage() {
     if (cart.length === 0) return alert("कृपया बिल बनाने के लिए कार्ट में आइटम जोड़ें!");
     try {
       setLoading(true);
+      const calculatedTax = getTaxAmount();
+      const grandTotal = getGrandTotal();
       const newBill = {
         _id: `b_live_${Date.now()}`,
-        billNumber: `BILL-REST-${Date.now().toString().slice(-4)}`,
+        billNumber: `BILL-POS-${Date.now().toString().slice(-5)}`,
         customerName: customerName || "Walk-in Guest",
         customerMobile: customerMobile || "",
         customerAddress: customerAddress || "",
@@ -463,15 +490,19 @@ export default function FastPOSPage() {
         counter: currentActiveTab.counterName,
         items: cart.map(i => ({
           ...i,
+          rate: Number(i.rate ?? i.price ?? 0),
+          price: Number(i.price ?? i.rate ?? 0),
+          gstRate: Number(i.gstRate || i.taxRate || 0),
           cookingInstructions: i.cookingInstructions || ""
         })),
         subTotal: getSubTotal(),
+        tax: calculatedTax,
         discountAmount: getCouponDiscount(),
-        finalAmount: getGrandTotal(),
-        totalAmount: getGrandTotal(),
-        total: getGrandTotal(),
+        finalAmount: grandTotal,
+        totalAmount: grandTotal,
+        total: Math.max(0, grandTotal - getExclusiveTaxAddOn()),
         paymentMethod: posPaymentMode === "UDHAR" ? "credit" : posPaymentMode === "UPI" ? "online" : "cash",
-        paymentMode: posPaymentMode === "UDHAR" ? "UDHAR" : "Paid",
+        paymentMode: posPaymentMode === "UDHAR" ? "UDHAR" : posPaymentMode === "UPI" ? "UPI" : "CASH",
         status: posPaymentMode === "UDHAR" ? "issued" : "paid",
         dueDate: posPaymentMode === "UDHAR" ? posDueDate : undefined,
         lateInterestPercent: posPaymentMode === "UDHAR" ? (Number(posLateInterest) || 2) : 0,
@@ -481,7 +512,10 @@ export default function FastPOSPage() {
         date: new Date().toISOString()
       };
 
-      const res = await api.post("/api/billing", newBill).catch(() => null);
+      const res = await api.post("/api/billing", newBill).catch((postErr) => {
+        console.warn("FastPOS save error:", postErr?.message || postErr);
+        return null;
+      });
       
       const createdBillObj = res?.data?.bill ? { ...newBill, ...res.data.bill } : newBill;
 
@@ -664,18 +698,32 @@ export default function FastPOSPage() {
   handleHoldRef.current = handleHoldCurrentBill;
   triggerCheckoutRef.current = triggerCheckout;
 
+  const resolvePosProduct = (rawId, rawName) => {
+    if (rawId && /^[0-9a-fA-F]{24}$/.test(String(rawId))) {
+      const m = products.find((p) => String(p._id) === String(rawId));
+      if (m) return m;
+    }
+    const clean = String(rawName || "").trim().toLowerCase();
+    return products.find((p) => String(p.name || "").trim().toLowerCase() === clean) || null;
+  };
+
   const handleApplyKot = (kotData) => {
     setCart((prev) => [
       ...prev,
-      ...kotData.items.map((i) => ({
-        productId: i.productId || `kot_${Date.now()}_${Math.random()}`,
-        name: i.name,
-        category: i.category || "Restaurant",
-        rate: i.rate,
-        quantity: i.quantity,
-        unit: i.unit || "PLT",
-        total: i.total || i.rate * i.quantity,
-      })),
+      ...kotData.items.map((i) => {
+        const matched = resolvePosProduct(i.productId, i.name);
+        return {
+          productId: matched?._id || (i.productId && /^[0-9a-fA-F]{24}$/.test(String(i.productId)) ? i.productId : undefined),
+          name: i.name,
+          category: matched?.category || i.category || "Restaurant",
+          rate: i.rate,
+          price: i.rate,
+          gstRate: Number(i.gstRate ?? matched?.gstRate ?? 5),
+          quantity: i.quantity,
+          unit: i.unit || matched?.unit || "PLT",
+          total: i.total || i.rate * i.quantity,
+        };
+      }),
     ]);
     setSelectedTable(kotData.table);
     const newKotOrder = {
@@ -701,14 +749,17 @@ export default function FastPOSPage() {
   const handleLoadKdsOrderToBilling = (ord) => {
     const loadedCartItems = ord.items.map(it => {
       const rate = it.rate || (it.amount ? Math.round(it.amount / it.qty) : 150);
+      const matched = resolvePosProduct(it.productId, it.name);
       return {
-        productId: `kds_${Date.now()}_${Math.random()}`,
+        productId: matched?._id || undefined,
         name: it.name,
-        category: "Restaurant",
+        category: matched?.category || "Restaurant",
         rate: rate,
+        price: rate,
+        gstRate: Number(matched?.gstRate ?? 5),
         quantity: it.qty,
-        unit: "PLT",
-        image: "",
+        unit: matched?.unit || "PLT",
+        image: matched?.image || "",
         total: rate * it.qty
       };
     });

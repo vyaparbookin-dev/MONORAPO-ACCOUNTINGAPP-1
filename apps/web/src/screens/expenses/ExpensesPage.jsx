@@ -34,6 +34,14 @@ export const isFamilyGharKharch = (e) => {
   return false;
 };
 
+const toLocalDateStr = (val = new Date()) => {
+  if (!val) return "";
+  if (typeof val === "string" && /^\d{4}-\d{2}-\d{2}$/.test(val.trim())) return val.trim();
+  const d = new Date(val);
+  if (Number.isNaN(d.getTime())) return "";
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+
 const ExpensesPage = () => {
   const [expenses, setExpenses] = useState(() => {
     try {
@@ -70,14 +78,14 @@ const ExpensesPage = () => {
     staffId: "",
     description: "",
     paymentMethod: "cash",
-    date: new Date().toISOString().split('T')[0],
+    date: toLocalDateStr(),
   });
 
   const handlePeriodChange = (p) => {
     setPeriod(p);
     const now = new Date();
     if (p === "today") {
-      const t = now.toISOString().split("T")[0];
+      const t = toLocalDateStr(now);
       setStartDate(t);
       setEndDate(t);
     } else if (p === "week") {
@@ -85,31 +93,31 @@ const ExpensesPage = () => {
       const day = now.getDay();
       const diff = now.getDate() - day + (day === 0 ? -6 : 1);
       startOfWeek.setDate(diff);
-      setStartDate(startOfWeek.toISOString().split("T")[0]);
-      setEndDate(now.toISOString().split("T")[0]);
+      setStartDate(toLocalDateStr(startOfWeek));
+      setEndDate(toLocalDateStr(now));
     } else if (p === "month") {
       const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-      setStartDate(startOfMonth.toISOString().split("T")[0]);
-      setEndDate(now.toISOString().split("T")[0]);
+      setStartDate(toLocalDateStr(startOfMonth));
+      setEndDate(toLocalDateStr(now));
     } else if (p === "quarter") {
       const curQ = Math.floor(now.getMonth() / 3);
       const startOfQ = new Date(now.getFullYear(), curQ * 3, 1);
-      setStartDate(startOfQ.toISOString().split("T")[0]);
-      setEndDate(now.toISOString().split("T")[0]);
+      setStartDate(toLocalDateStr(startOfQ));
+      setEndDate(toLocalDateStr(now));
     } else if (p === "half_year") {
       const startMonth = now.getMonth() < 6 ? 0 : 6;
       const startOfHalf = new Date(now.getFullYear(), startMonth, 1);
-      setStartDate(startOfHalf.toISOString().split("T")[0]);
-      setEndDate(now.toISOString().split("T")[0]);
+      setStartDate(toLocalDateStr(startOfHalf));
+      setEndDate(toLocalDateStr(now));
     } else if (p === "last_month") {
       const startOfLast = new Date(now.getFullYear(), now.getMonth() - 1, 1);
       const endOfLast = new Date(now.getFullYear(), now.getMonth(), 0);
-      setStartDate(startOfLast.toISOString().split("T")[0]);
-      setEndDate(endOfLast.toISOString().split("T")[0]);
+      setStartDate(toLocalDateStr(startOfLast));
+      setEndDate(toLocalDateStr(endOfLast));
     } else if (p === "year") {
       const startOfYear = new Date(now.getFullYear(), 0, 1);
-      setStartDate(startOfYear.toISOString().split("T")[0]);
-      setEndDate(now.toISOString().split("T")[0]);
+      setStartDate(toLocalDateStr(startOfYear));
+      setEndDate(toLocalDateStr(now));
     } else if (p === "all") {
       setStartDate("");
       setEndDate("");
@@ -195,7 +203,7 @@ const ExpensesPage = () => {
     if (startDate && endDate) {
       filtered = filtered.filter(exp => {
         if (!exp.date) return true;
-        const d = new Date(exp.date).toISOString().split("T")[0];
+        const d = toLocalDateStr(exp.date);
         return d >= startDate && d <= endDate;
       });
     }
@@ -343,7 +351,7 @@ const ExpensesPage = () => {
       resetForm();
     } catch (err) {
       console.error("Error saving expense:", err);
-      alert("खर्च सेव करने में त्रुटि आई: " + (err.response?.data?.message || err.message));
+      alert("खर्च सेव करने में त्रुटि आई: " + (err?.message || err?.error || err?.response?.data?.message || "Unknown error"));
     }
   };
 
@@ -427,8 +435,12 @@ const ExpensesPage = () => {
   const businessCategories = ["स्टाफ सैलरी", "दुकान किराया", "बिजली बिल", "चाय/नाश्ता", "सामान व पैकिंग", "भाड़ा व ट्रांसपोर्ट", "मरम्मत व मेंटेनेंस", "rent", "utilities", "supplies", "salary", "other"];
   const gharKharchCategories = ["राशन/किराना", "स्कूल/कॉलेज फीस", "दवाई/अस्पताल", "बिजली/पानी/गैस", "कपड़े/शॉपिंग", "निजी जेब खर्च", "पेट्रोल/वाहन", "अन्य घरेलू खर्च"];
 
-  const totalExpenses = filteredExpenses.reduce((sum, exp) => sum + (Number(exp.amount) || 0), 0);
-  const totalBusinessExpenses = filteredExpenses.filter(e => !isFamilyGharKharch(e)).reduce((sum, exp) => sum + (Number(exp.amount) || 0), 0);
+  const totalExpenses = filteredExpenses
+    .filter(e => e.transactionFlow !== "received")
+    .reduce((sum, exp) => sum + (Number(exp.amount) || 0), 0);
+  const totalBusinessExpenses = filteredExpenses
+    .filter(e => !isFamilyGharKharch(e) && e.transactionFlow !== "received")
+    .reduce((sum, exp) => sum + (Number(exp.amount) || 0), 0);
   
   let totalGharKharchGiven = 0;
   let totalGharKharchReceived = 0;

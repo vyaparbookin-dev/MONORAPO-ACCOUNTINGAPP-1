@@ -11,7 +11,8 @@ const CompanyListPage = () => {
     localStorage.setItem("companyId", company._id);
     localStorage.setItem("companyName", company.name);
     // Redirect to dashboard and reload to refresh context
-    window.location.href = "/dashboard";
+    window.location.hash = "#/dashboard";
+    window.location.reload();
   };
 
   return (

@@ -2,10 +2,12 @@ import mongoose from "mongoose";
 import Purchase from "../model/purchase.js";
 import Product from "../model/product.js";
 import Party from "../model/party.js";
+import BankAccount from "../model/bankAccount.js";
 import PartyTransaction from "../model/PartyTransaction.js";
 import { Parser } from "json2csv";
 import { logActivity } from "../utils/logger.js";
-import { syncPurchaseToSupabase, syncPurchaseDeleteToSupabase, syncPartyToSupabase, syncPartyTxToSupabase, syncProductToSupabase, awaitDualWrite, mongoIdToUuid } from "../services/supabaseSyncService.js";
+import { adjustStockForLineItems } from "../utils/stockUnitHelper.js";
+import { syncPurchaseToSupabase, syncPurchaseDeleteToSupabase, syncPartyToSupabase, syncPartyTxToSupabase, awaitDualWrite, mongoIdToUuid } from "../services/supabaseSyncService.js";
 import { supabase } from "../config/supabase.js";
 import { getPurchasesFromSupabase, getPurchaseByIdFromSupabase } from "../services/supabaseReadService.js";
 
@@ -80,7 +82,35 @@ export const createPurchase = async (req, res) => {
       };
     });
 
-    // 1. Create Purchase Bill Record
+    const pMethodClean = String(paymentMethod || (amtPaid > 0 ? "cash" : "credit")).toLowerCase();
+    let targetBank = null;
+    if (amtPaid > 0 && (req.body.bankAccountId || ["upi", "online", "bank", "cheque"].includes(pMethodClean))) {
+      if (req.body.bankAccountId && mongoose.Types.ObjectId.isValid(req.body.bankAccountId)) {
+        targetBank = await BankAccount.findOne({ _id: req.body.bankAccountId, companyId, isDeleted: { $ne: true } });
+      } else if (pMethodClean === "upi" || pMethodClean === "online") {
+        targetBank = await BankAccount.findOne({ companyId, isDefaultUPI: true, isDeleted: { $ne: true } })
+          || await BankAccount.findOne({ companyId, isDeleted: { $ne: true } });
+      } else {
+        targetBank = await BankAccount.findOne({ companyId, accountType: "CURRENT", isDeleted: { $ne: true } })
+          || await BankAccount.findOne({ companyId, isDeleted: { $ne: true } });
+      }
+    }
+
+    // 1. UPDATE INVENTORY FIRST (resolves name-matched items so cleanItems carries exact productId)
+    const { resolvedItemIds } = await adjustStockForLineItems({
+      companyId,
+      items: cleanItems,
+      sign: 1,
+      updateCostOnPurchase: true,
+      contextLabel: "createPurchaseStock"
+    });
+    resolvedItemIds.forEach((pid, idx) => {
+      if (cleanItems[idx] && !cleanItems[idx].productId) {
+        cleanItems[idx].productId = pid;
+      }
+    });
+
+    // 2. Create Purchase Bill Record
     const purchase = new Purchase({
       ...req.body,
       companyId,
@@ -91,34 +121,28 @@ export const createPurchase = async (req, res) => {
       finalAmount: finalAmt,
       totalAmount: Number(req.body.totalAmount ?? finalAmt),
       amountPaid: amtPaid,
+      bankAccountId: targetBank?._id || undefined,
       paymentStatus: amtPaid >= finalAmt ? "paid" : amtPaid > 0 ? "partial" : "unpaid",
-      paymentMethod: paymentMethod || (amtPaid > 0 ? "cash" : "credit")
+      paymentMethod: ["cash", "cheque", "online", "credit", "upi", "bank"].includes(pMethodClean) ? pMethodClean : (amtPaid > 0 ? "cash" : "credit")
     });
 
     await purchase.save();
 
-    // 2. UPDATE INVENTORY (Increase Stock & update latest purchase cost price) + Dual-Write Product stock
-    const updatedProductsForSupabase = [];
-    for (const item of cleanItems) {
-      const itemRate = Number(item.rate || 0);
-      const qty = Number(item.quantity || 1);
-      if (item.productId) {
-        const updateFields = { $inc: { currentStock: qty } };
-        if (itemRate > 0) updateFields.$set = { costPrice: itemRate };
-        const upProd = await Product.findByIdAndUpdate(item.productId, updateFields, { new: true });
-        if (upProd) updatedProductsForSupabase.push(upProd);
-      } else if (item.name && item.name.trim()) {
-        const trimmedName = item.name.trim();
-        const updateFields = { $inc: { currentStock: qty } };
-        if (itemRate > 0) updateFields.$set = { costPrice: itemRate };
-        const escapedName = trimmedName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        const upProd = await Product.findOneAndUpdate(
-          { companyId, name: { $regex: new RegExp("^" + escapedName + "$", "i") } },
-          updateFields,
-          { new: true }
-        );
-        if (upProd) updatedProductsForSupabase.push(upProd);
+    // Deduct BankAccount if purchase payment made via Bank/UPI
+    if (targetBank && amtPaid > 0) {
+      targetBank.transactions.push({
+        date: purchase.date || new Date(),
+        type: "withdrawal",
+        amount: amtPaid,
+        note: `सप्लायर खरीद भुगतान #${purchase.purchaseNumber} (${supplierName})`,
+        referenceNo: `PUR-${purchase._id}`
+      });
+      if (targetBank.accountType === "CC_OVERDRAFT") {
+        targetBank.currentOutstanding = (Number(targetBank.currentOutstanding) || 0) + amtPaid;
+      } else {
+        targetBank.currentBalance = (Number(targetBank.currentBalance) || 0) - amtPaid;
       }
+      await targetBank.save();
     }
 
     // 3. UPDATE SUPPLIER LEDGER (Accounts Payable)
@@ -161,11 +185,10 @@ export const createPurchase = async (req, res) => {
     // Audit Trail: Log this action
     await logActivity(req, `Recorded new Purchase #${purchase.purchaseNumber || purchase._id} for amount ₹${finalAmt}`);
 
-    // Awaited Supabase Dual-Write across Purchase, Products, Party & Transactions
+    // Awaited Supabase Dual-Write across Purchase, Party & Transactions (products already synced above)
     await awaitDualWrite(
       Promise.all([
         syncPurchaseToSupabase(purchase),
-        ...updatedProductsForSupabase.map((p) => syncProductToSupabase(p)),
         updatedParty ? syncPartyToSupabase(updatedParty) : Promise.resolve(),
         purchaseTx ? syncPartyTxToSupabase(purchaseTx, resolvedPartyId) : Promise.resolve(),
         advanceTx ? syncPartyTxToSupabase(advanceTx, resolvedPartyId) : Promise.resolve(),
@@ -217,7 +240,98 @@ export const exportPurchasesCSV = async (req, res) => {
   }
 };
 
-// Soft Delete a Purchase (with Stock & Supplier Ledger Revert)
+// Update an existing Purchase (with Stock & Supplier Ledger diffing)
+export const updatePurchase = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { companyId } = req;
+    const isMongoId = /^[0-9a-fA-F]{24}$/.test(id);
+    if (!isMongoId) return res.status(400).json({ success: false, message: "Valid Purchase ID required for update" });
+
+    const oldPurchase = await Purchase.findOne({ _id: id, companyId, isDeleted: { $ne: true } });
+    if (!oldPurchase) return res.status(404).json({ success: false, message: "Purchase not found" });
+
+    // 1. Revert old stock & old supplier balance & old bank payment
+    if (Array.isArray(oldPurchase.items) && oldPurchase.items.length > 0) {
+      await adjustStockForLineItems({ companyId, items: oldPurchase.items, sign: -1, contextLabel: "updatePurchaseRevert" });
+    }
+    const oldPending = Number(oldPurchase.finalAmount || 0) - Number(oldPurchase.amountPaid || 0);
+    if (oldPurchase.partyId && oldPending !== 0) {
+      await Party.findByIdAndUpdate(oldPurchase.partyId, { $inc: { currentBalance: oldPending } });
+    }
+    if (oldPurchase.bankAccountId && Number(oldPurchase.amountPaid || 0) > 0) {
+      const oldBank = await BankAccount.findOne({ _id: oldPurchase.bankAccountId, companyId });
+      if (oldBank) {
+        const revAmt = Number(oldPurchase.amountPaid);
+        if (oldBank.accountType === "CC_OVERDRAFT") oldBank.currentOutstanding = Math.max(0, (Number(oldBank.currentOutstanding) || 0) - revAmt);
+        else oldBank.currentBalance = (Number(oldBank.currentBalance) || 0) + revAmt;
+        await oldBank.save();
+      }
+    }
+
+    // 2. Apply new items & amounts
+    const newItems = Array.isArray(req.body.items) ? req.body.items : oldPurchase.items;
+    const cleanItems = newItems.map((it) => {
+      const qty = Number(it.quantity || it.qty || 1);
+      const rate = Number(it.rate || it.price || 0);
+      return {
+        productId: it.productId && mongoose.Types.ObjectId.isValid(it.productId) ? it.productId : undefined,
+        name: it.name || "माल",
+        quantity: qty,
+        rate,
+        unit: it.unit || "Pcs",
+        total: Number(it.total ?? qty * rate)
+      };
+    });
+    const { resolvedItemIds } = await adjustStockForLineItems({
+      companyId,
+      items: cleanItems,
+      sign: 1,
+      updateCostOnPurchase: true,
+      contextLabel: "updatePurchaseApply"
+    });
+    resolvedItemIds.forEach((pid, idx) => {
+      if (cleanItems[idx] && !cleanItems[idx].productId) cleanItems[idx].productId = pid;
+    });
+
+    const newFinal = Number(req.body.finalAmount ?? oldPurchase.finalAmount ?? 0);
+    const newPaid = Number(req.body.amountPaid ?? oldPurchase.amountPaid ?? 0);
+    const newPending = newFinal - newPaid;
+    const updated = await Purchase.findByIdAndUpdate(
+      id,
+      {
+        $set: {
+          ...req.body,
+          items: cleanItems,
+          finalAmount: newFinal,
+          amountPaid: newPaid,
+          paymentStatus: newPaid >= newFinal ? "paid" : newPaid > 0 ? "partial" : "unpaid",
+          updatedAt: new Date()
+        }
+      },
+      { new: true }
+    );
+
+    let updatedParty = null;
+    if (updated?.partyId) {
+      updatedParty = await Party.findByIdAndUpdate(updated.partyId, { $inc: { currentBalance: -newPending } }, { new: true });
+    }
+
+    await awaitDualWrite(
+      Promise.all([
+        updated ? syncPurchaseToSupabase(updated) : Promise.resolve(),
+        updatedParty ? syncPartyToSupabase(updatedParty) : Promise.resolve(),
+      ]),
+      "updatePurchase"
+    );
+
+    res.json({ success: true, purchase: updated });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+};
+
+// Soft Delete a Purchase (with Stock, Bank & Supplier Ledger Revert)
 export const deletePurchase = async (req, res) => {
   try {
     const { id } = req.params;
@@ -231,42 +345,67 @@ export const deletePurchase = async (req, res) => {
         isDeleted: { $ne: true } 
       });
     } else {
-      oldPurchase = await getPurchaseByIdFromSupabase(id, req.companyId);
+      const candidates = await Purchase.find({ companyId: req.companyId, isDeleted: { $ne: true } }).lean();
+      oldPurchase = candidates.find((c) => mongoIdToUuid(c._id) === id) || await getPurchaseByIdFromSupabase(id, req.companyId);
     }
     if (!oldPurchase) return res.status(404).json({ success: false, error: "Purchase not found or already deleted" });
 
-    if (isMongoId) {
+    const resolvedMongoPurchaseId = oldPurchase._id && /^[0-9a-fA-F]{24}$/.test(String(oldPurchase._id)) ? oldPurchase._id : null;
+    if (resolvedMongoPurchaseId) {
       await Purchase.findOneAndUpdate(
-        { _id: id, companyId: req.companyId },
+        { _id: resolvedMongoPurchaseId, companyId: req.companyId },
         { isDeleted: true },
         { new: true }
       );
     }
 
-    // 1. REVERT INVENTORY (Reduce the stock that was added on purchase) + Dual-Write Product stock
-    const revertedProducts = [];
-    if (Array.isArray(oldPurchase.items)) {
-      for (const item of oldPurchase.items) {
-        if (item.productId && /^[0-9a-fA-F]{24}$/.test(String(item.productId))) {
-          const revProd = await Product.findByIdAndUpdate(
-            item.productId,
-            { $inc: { currentStock: -Number(item.quantity || 1) } },
-            { new: true }
-          );
-          if (revProd) revertedProducts.push(revProd);
+    // 1. REVERT INVENTORY (Reduce stock added on purchase, supporting name-matched items, UUIDs & unit conversion)
+    if (Array.isArray(oldPurchase.items) && oldPurchase.items.length > 0) {
+      await adjustStockForLineItems({
+        companyId: req.companyId,
+        items: oldPurchase.items,
+        sign: -1,
+        contextLabel: "deletePurchaseStock"
+      });
+    }
+
+    // 1B. Revert Bank deduction if paid via Bank/UPI
+    if (oldPurchase.bankAccountId && Number(oldPurchase.amountPaid || 0) > 0) {
+      try {
+        const bank = await BankAccount.findOne({ _id: oldPurchase.bankAccountId, companyId: req.companyId });
+        if (bank) {
+          const revAmt = Number(oldPurchase.amountPaid);
+          if (bank.accountType === "CC_OVERDRAFT") bank.currentOutstanding = Math.max(0, (Number(bank.currentOutstanding) || 0) - revAmt);
+          else bank.currentBalance = (Number(bank.currentBalance) || 0) + revAmt;
+          bank.transactions.push({
+            date: new Date(),
+            type: "deposit",
+            amount: revAmt,
+            note: `खरीद बिल डिलीट (रिफंड): #${oldPurchase.purchaseNumber || id}`,
+            referenceNo: `REV-PUR-${oldPurchase._id || id}`
+          });
+          await bank.save();
         }
+      } catch (bErr) {
+        console.warn("Purchase bank revert note:", bErr.message);
       }
     }
 
     // 2. REVERT SUPPLIER BALANCE & LEDGER
-    if (oldPurchase.partyId && /^[0-9a-fA-F]{24}$/.test(String(oldPurchase.partyId))) {
+    let resolvedPartyObjId = (oldPurchase.partyId && /^[0-9a-fA-F]{24}$/.test(String(oldPurchase.partyId))) ? oldPurchase.partyId : null;
+    if (!resolvedPartyObjId && oldPurchase.partyId) {
+      const allParties = await Party.find({ companyId: req.companyId }).select("_id").lean();
+      const matchedP = allParties.find((p) => mongoIdToUuid(p._id) === String(oldPurchase.partyId));
+      if (matchedP) resolvedPartyObjId = matchedP._id;
+    }
+    if (resolvedPartyObjId) {
       const finalAmt = Number(oldPurchase.finalAmount || 0);
       const paidAmt = Number(oldPurchase.amountPaid || 0);
       const pendingAmt = finalAmt - paidAmt;
 
       if (pendingAmt !== 0) {
         const updatedParty = await Party.findByIdAndUpdate(
-          oldPurchase.partyId,
+          resolvedPartyObjId,
           { $inc: { currentBalance: pendingAmt } },
           { new: true }
         );
@@ -275,10 +414,12 @@ export const deletePurchase = async (req, res) => {
         }
       }
 
-      await PartyTransaction.updateMany(
-        { referenceBillId: oldPurchase._id, companyId: req.companyId },
-        { $set: { isDeleted: true } }
-      );
+      if (resolvedMongoPurchaseId) {
+        await PartyTransaction.updateMany(
+          { referenceBillId: resolvedMongoPurchaseId, companyId: req.companyId },
+          { $set: { isDeleted: true } }
+        );
+      }
       if (supabase && oldPurchase.purchaseNumber) {
         const coUuid = mongoIdToUuid(req.companyId);
         await awaitDualWrite(
@@ -292,14 +433,8 @@ export const deletePurchase = async (req, res) => {
       }
     }
 
-    // Supabase Dual-Write Deletion + Product Stock Revert
-    await awaitDualWrite(
-      Promise.all([
-        syncPurchaseDeleteToSupabase(id),
-        ...revertedProducts.map((p) => syncProductToSupabase(p))
-      ]),
-      "deletePurchase"
-    );
+    // Supabase Dual-Write Deletion
+    await awaitDualWrite(syncPurchaseDeleteToSupabase(id), "deletePurchase");
 
     await logActivity(req, `Deleted Purchase #${oldPurchase.purchaseNumber || id} | Supplier: ${oldPurchase?.supplierName || 'Unknown'}, Amount was: ₹${oldPurchase?.finalAmount || 0}`);
 

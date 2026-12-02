@@ -59,8 +59,10 @@ const GstReportPage = () => {
               <option key={m} value={m}>{new Date(0, m - 1).toLocaleString('en', { month: 'long' })}</option>
             ))}
           </select>
-          <select className="border border-gray-300 rounded p-2 outline-none" value={year} onChange={e => setYear(e.target.value)}>
-            {[2023, 2024, 2025].map(y => <option key={y} value={y}>{y}</option>)}
+          <select className="border border-gray-300 rounded p-2 outline-none" value={year} onChange={e => setYear(Number(e.target.value))}>
+            {Array.from({ length: 6 }, (_, idx) => new Date().getFullYear() - 3 + idx).map(y => (
+              <option key={y} value={y}>{y}</option>
+            ))}
           </select>
           <button onClick={() => window.print()} className="flex items-center gap-2 bg-gray-700 text-white px-4 py-2 rounded-lg hover:bg-gray-800 transition">
             <Printer size={16} />
@@ -106,21 +108,35 @@ const GstReportPage = () => {
           )}
 
           {activeTab === 'GSTR3B' && (
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-              <div className="bg-white p-6 rounded-xl border border-gray-200 text-center shadow-sm">
-                <p className="text-gray-500 mb-1">Total Output Tax (Sales)</p>
-                <p className="text-3xl font-bold text-red-600">₹{(gstData.gstr3b.outwardGst || 0).toFixed(2)}</p>
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+                <div className="bg-white p-5 rounded-xl border border-gray-200 text-center shadow-sm">
+                  <p className="text-gray-500 text-xs font-bold mb-1">Total Output Tax (Sales / Billing)</p>
+                  <p className="text-2xl font-extrabold text-red-600">₹{(gstData.gstr3b.outwardGst || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+                </div>
+                <div className="bg-white p-5 rounded-xl border border-gray-200 text-center shadow-sm">
+                  <p className="text-gray-500 text-xs font-bold mb-1">Eligible ITC (Purchases Credit)</p>
+                  <p className="text-2xl font-extrabold text-green-600">₹{(gstData.gstr3b.eligibleItc ?? gstData.gstr3b.inwardGst ?? 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+                </div>
+                <div className="bg-amber-50 p-5 rounded-xl border border-amber-200 text-center shadow-sm">
+                  <p className="text-amber-800 text-xs font-bold mb-1">Blocked ITC (5% Restro / u/s 17(5))</p>
+                  <p className="text-2xl font-extrabold text-amber-700">₹{(gstData.gstr3b.blockedItc || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</p>
+                </div>
+                <div className={`p-5 rounded-xl border text-center shadow-sm ${gstData.gstr3b.netGstPayable > 0 ? 'bg-red-50 border-red-200' : 'bg-emerald-50 border-emerald-200'}`}>
+                  <p className={`font-bold text-xs mb-1 ${gstData.gstr3b.netGstPayable > 0 ? 'text-red-700' : 'text-emerald-800'}`}>
+                    {gstData.gstr3b.netGstPayable > 0 ? 'Net Cash GST Payable to Govt.' : 'ITC Carry-Forward Balance (Credit Ledger)'}
+                  </p>
+                  <p className={`text-2xl font-extrabold ${gstData.gstr3b.netGstPayable > 0 ? 'text-red-600' : 'text-emerald-700'}`}>
+                    ₹{Math.abs(Number(gstData.gstr3b.netGstPayable || 0)).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                  </p>
+                </div>
               </div>
-              <div className="bg-white p-6 rounded-xl border border-gray-200 text-center shadow-sm">
-                <p className="text-gray-500 mb-1">Total Input Tax Credit (Purchases)</p>
-                <p className="text-3xl font-bold text-green-600">₹{(gstData.gstr3b.inwardGst || 0).toFixed(2)}</p>
-              </div>
-              <div className={`p-6 rounded-xl border text-center shadow-sm ${gstData.gstr3b.netGstPayable > 0 ? 'bg-red-50 border-red-200' : 'bg-green-50 border-green-200'}`}>
-                <p className={`font-semibold mb-1 ${gstData.gstr3b.netGstPayable > 0 ? 'text-red-700' : 'text-green-700'}`}>Net GST Payable to Govt.</p>
-                <p className={`text-4xl font-extrabold ${gstData.gstr3b.netGstPayable > 0 ? 'text-red-600' : 'text-green-600'}`}>
-                  ₹{Math.max(gstData.gstr3b.netGstPayable, 0).toFixed(2)}
-                </p>
-              </div>
+              {gstData.gstr3b.hasMixedRestaurantAndTaxable && (
+                <div className="p-4 bg-indigo-50 border border-indigo-200 rounded-xl text-xs text-indigo-900 space-y-1">
+                  <p className="font-bold">⚖️ Section 49(4) & Rule 42 Multi-Business GST Rule (एक ही GSTIN में Restaurant + Gamezone/Trading):</p>
+                  <p>• 5% Restaurant के Raw Material पर Input Tax Credit (ITC) <strong>Blocked (0%)</strong> रहता है, लेकिन दूसरे वैध बिज़नेस (जैसे Gamezone/Hardware 18%) से जमा हुआ वैध Credit Ledger बैलेंस Section 49(4) के तहत कुल Output Liability (Restaurant 5% सहित) के भुगतान में उपयोग किया जा सकता है।</p>
+                </div>
+              )}
             </div>
           )}
         </>

@@ -77,7 +77,7 @@ export default function PurchaseEntryPage() {
     : items.reduce((sum, item) => sum + (Number(item.total) || 0), 0);
 
   const selectedSupplier = suppliers.find(s => s._id === partyId);
-  const currentSupplierBalance = Number(selectedSupplier?.currentBalance || selectedSupplier?.openingBalance || 0);
+  const currentSupplierBalance = Number(selectedSupplier?.currentBalance ?? selectedSupplier?.openingBalance ?? 0);
   const balancePending = Math.max(0, calculatedTotal - Number(amountPaid || 0));
 
   const handlePhotoUpload = async (e) => {
@@ -159,7 +159,7 @@ export default function PurchaseEntryPage() {
         totalAmount: calculatedTotal,
         finalAmount: calculatedTotal,
         amountPaid: Number(amountPaid) || 0,
-        paymentMethod: Number(amountPaid) >= calculatedTotal ? paymentMethod : (Number(amountPaid) > 0 ? "partial" : "credit"),
+        paymentMethod: Number(amountPaid) > 0 ? (paymentMethod || "cash") : "credit",
         notes: notes ? `${notes} | Entry Mode: ${entryMode}` : `Entry Mode: ${entryMode}`,
         billImageUrl: billImage || ""
       };

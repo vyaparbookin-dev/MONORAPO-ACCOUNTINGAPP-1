@@ -1,7 +1,7 @@
 import mongoose from "mongoose";
 
 const billSchema = new mongoose.Schema({
-  billNumber: { type: String, required: true, unique: true },
+  billNumber: { type: String, required: true },
   bookNo: { type: String, default: "" }, // Physical Bill Book Number (e.g. "87")
   pageNo: { type: String, default: "" }, // Physical Bill Book Page Number (e.g. "25")
   companyId: { type: mongoose.Schema.Types.ObjectId, ref: "Company", required: true },
@@ -17,10 +17,10 @@ const billSchema = new mongoose.Schema({
   billImageUrls: [{ type: String }], // Multiple bill photos (2-5 slips)
   date: { type: Date, default: Date.now },
   dueDate: Date,
-  // 🍽️ RESTAURANT SPECIFIC FIELDS (Petpooja Benchmark)
+  // 🍽️ RESTAURANT & MULTI-VERTICAL ORDER TYPE
   orderType: { 
     type: String, 
-    enum: ["dine_in", "takeaway", "delivery"], 
+    enum: ["dine_in", "takeaway", "delivery", "retail", "service", "banquet", "gamezone", "fast_pos"], 
     default: "dine_in" 
   },
   tableNo: { type: String, default: "" },
@@ -60,6 +60,13 @@ const billSchema = new mongoose.Schema({
   freightCharges: { type: Number, default: 0 }, // Hardware: Transport/Delivery charges
   laborCharges: { type: Number, default: 0 }, // Builder: Mazdoori / Installation charges
   finalAmount: { type: Number, default: 0 },
+  receivedAmount: { type: Number, default: 0 },
+  balanceAmount: { type: Number, default: 0 },
+  splitPayments: {
+    cash: { type: Number, default: 0 },
+    upi: { type: Number, default: 0 },
+    udhar: { type: Number, default: 0 }
+  },
   paymentMethod: { type: String, default: "cash" },
   paymentMode: { type: String, default: "CASH" },
   paymentStatus: { type: String, default: "paid" },
@@ -121,7 +128,7 @@ const billSchema = new mongoose.Schema({
   updatedAt: { type: Date, default: Date.now },
 });
 
-// Ensure billNumber is unique per company
-billSchema.index({ companyId: 1, billNumber: 1 }, { unique: true });
+// Ensure billNumber is unique per company for non-deleted bills
+billSchema.index({ companyId: 1, billNumber: 1 }, { unique: true, partialFilterExpression: { isDeleted: false } });
 
 export default mongoose.model("Bill", billSchema);

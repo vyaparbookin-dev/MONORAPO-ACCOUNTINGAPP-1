@@ -363,7 +363,7 @@ export const CompanyProvider = ({ children }) => {
       deleteCompany,
       enterDemoModule,
       exitDemoModule,
-      allDemoCompanies: [],
+      allDemoCompanies,
       refetchCompanies: fetchCompanies
     }}>
       {children}

@@ -58,7 +58,8 @@ export default function LandingPage() {
     }
     localStorage.setItem("isGuestMode", "true");
     localStorage.setItem("isDemoActive", "true");
-    window.location.href = "/dashboard";
+    window.location.hash = "#/dashboard";
+    window.location.reload();
   };
 
   const navigate = useNavigate();

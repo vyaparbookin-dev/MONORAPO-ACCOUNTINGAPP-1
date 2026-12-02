@@ -25,9 +25,17 @@ const KITCHEN_STATIONS = [
 ];
 
 export default function RestaurantKotModal({ isOpen, onClose, onApplyKot, inventory = [] }) {
+  const coScope = (typeof window !== "undefined" && (localStorage.getItem("companyId") || "default")) || "default";
+  const tablesStorageKey = `vb_restaurant_tables_v2_${coScope}`;
+  const ordersStorageKey = `vb_restaurant_table_orders_v2_${coScope}`;
+
   const [tablesList, setTablesList] = useState(() => {
-    const saved = localStorage.getItem("vb_restaurant_tables_v2");
-    return saved ? JSON.parse(saved) : INITIAL_DEFAULT_TABLES;
+    try {
+      const saved = localStorage.getItem(tablesStorageKey) || localStorage.getItem("vb_restaurant_tables_v2");
+      return saved ? JSON.parse(saved) : INITIAL_DEFAULT_TABLES;
+    } catch {
+      return INITIAL_DEFAULT_TABLES;
+    }
   });
 
   const [selectedTable, setSelectedTable] = useState(tablesList[2] || INITIAL_DEFAULT_TABLES[2]);
@@ -39,8 +47,23 @@ export default function RestaurantKotModal({ isOpen, onClose, onApplyKot, invent
   const [selectedStation, setSelectedStation] = useState("MAIN_KITCHEN");
   const [viewStationFilter, setViewStationFilter] = useState("ALL");
 
-  // Multi-Station KOT Items
-  const [kotItems, setKotItems] = useState([]);
+  // Per-Table KOT Items Map (isolates items per table & persists across modal close)
+  const [tableOrdersMap, setTableOrdersMap] = useState(() => {
+    try {
+      const saved = localStorage.getItem(ordersStorageKey);
+      return saved ? JSON.parse(saved) : {};
+    } catch {
+      return {};
+    }
+  });
+  const kotItems = tableOrdersMap[selectedTable?.id] || [];
+  const setKotItems = (updater) => {
+    setTableOrdersMap((prev) => {
+      const curr = prev[selectedTable?.id] || [];
+      const next = typeof updater === "function" ? updater(curr) : updater;
+      return { ...prev, [selectedTable?.id]: next };
+    });
+  };
 
   // Modals inside KOT
   const [showAddTableModal, setShowAddTableModal] = useState(false);
@@ -63,8 +86,12 @@ export default function RestaurantKotModal({ isOpen, onClose, onApplyKot, invent
   });
 
   useEffect(() => {
-    localStorage.setItem("vb_restaurant_tables_v2", JSON.stringify(tablesList));
-  }, [tablesList]);
+    localStorage.setItem(tablesStorageKey, JSON.stringify(tablesList));
+  }, [tablesList, tablesStorageKey]);
+
+  useEffect(() => {
+    localStorage.setItem(ordersStorageKey, JSON.stringify(tableOrdersMap));
+  }, [tableOrdersMap, ordersStorageKey]);
 
   if (!isOpen) return null;
 
@@ -148,9 +175,15 @@ export default function RestaurantKotModal({ isOpen, onClose, onApplyKot, invent
     const rate = parseFloat(itemRate) || 0;
     const qty = parseFloat(itemQty) || 1;
     const stationObj = detectStation(selectedItemName);
+    const cleanName = selectedItemName.trim().toLowerCase();
+    const matchedProd = (inventory || []).find(
+      (p) => String(p?.name || "").trim().toLowerCase() === cleanName
+    );
 
     const newItem = {
       id: Date.now(),
+      productId: matchedProd?._id || "",
+      gstRate: Number(matchedProd?.gstRate ?? 5),
       name: selectedItemName.trim(),
       quantity: qty,
       rate: rate,
@@ -160,7 +193,7 @@ export default function RestaurantKotModal({ isOpen, onClose, onApplyKot, invent
       notes: cookingNotes.trim()
     };
 
-    setKotItems([...kotItems, newItem]);
+    setKotItems((prev) => [...prev, newItem]);
     setSelectedItemName("");
     setCookingNotes("");
     setItemQty(1);
@@ -220,23 +253,28 @@ export default function RestaurantKotModal({ isOpen, onClose, onApplyKot, invent
   const handleApplyToBill = () => {
     if (kotItems.length === 0) return alert("KOT में कम से कम 1 आइटम होना चाहिए!");
     playKitchenChime();
-    
-    // Update table status to served
-    setTablesList(prev => prev.map(t => t.id === selectedTable.id ? { ...t, status: "served", runningTotal: totalKotAmount } : t));
+
+    const mappedItems = kotItems.map(i => ({
+      productId: i.productId || "",
+      gstRate: Number(i.gstRate ?? 5),
+      name: `${i.name} [${selectedTable.name} • ${i.stationName}]`,
+      category: "Restaurant",
+      station: i.station,
+      quantity: i.quantity,
+      rate: i.rate,
+      total: i.total,
+      unit: "PLT",
+      notes: i.notes ? `Kitchen Note: ${i.notes}` : ""
+    }));
+
+    // Reset table to vacant once billed to invoice
+    setTablesList(prev => prev.map(t => t.id === selectedTable.id ? { ...t, status: "vacant", runningTotal: 0, orderStartedAt: null } : t));
+    setKotItems([]);
 
     onApplyKot({
       table: selectedTable.name,
       waiter: waiterName || "Counter",
-      items: kotItems.map(i => ({
-        name: `${i.name} [${selectedTable.name} • ${i.stationName}]`,
-        category: "Restaurant",
-        station: i.station,
-        quantity: i.quantity,
-        rate: i.rate,
-        total: i.total,
-        unit: "PLT",
-        notes: i.notes ? `Kitchen Note: ${i.notes}` : ""
-      }))
+      items: mappedItems
     });
     onClose();
   };

@@ -45,6 +45,7 @@ import {
   Cake
 } from "lucide-react";
 import CelebrationRemindersManager from "../banquet/CelebrationRemindersManager";
+import api from "../../services/api";
 
 export default function GamezoneOperationsPage() {
 
@@ -105,10 +106,12 @@ export default function GamezoneOperationsPage() {
     if (!newSessionForm.childName || !newSessionForm.parentPhone) return alert("बच्चे का नाम और माता-पिता का मोबाइल नंबर अनिवार्य है!");
 
     const duration = newSessionForm.package === "30_mins" ? 30 : newSessionForm.package === "60_mins" ? 60 : 180;
+    const assignedUid = newSessionForm.wristband || `WB-${Math.floor(100 + Math.random() * 900)}`;
+    const childDisplay = `${newSessionForm.childName} (Age ${newSessionForm.childAge || '5'})`;
     const newSess = {
       id: `SESS-${Date.now()}`,
-      wristband: newSessionForm.wristband || `WB-${Math.floor(100 + Math.random() * 900)}`,
-      childName: `${newSessionForm.childName} (Age ${newSessionForm.childAge || '5'})`,
+      wristband: assignedUid,
+      childName: childDisplay,
       parentName: newSessionForm.parentName || "Parent",
       parentPhone: newSessionForm.parentPhone,
       durationMins: duration,
@@ -119,8 +122,18 @@ export default function GamezoneOperationsPage() {
       overstayPenalty: 0
     };
 
-    setActivePlaySessions([newSess, ...activePlaySessions]);
-    setSoftPlayCapacity(p => ({ ...p, currentKidsInside: p.currentKidsInside + 1 }));
+    const nextSessions = [newSess, ...activePlaySessions];
+    setActivePlaySessions(nextSessions);
+    const nextBands = wristbandInventory.map((w) =>
+      w.uid === assignedUid ? { ...w, status: "OCCUPIED", childAssigned: childDisplay } : w
+    );
+    setWristbandInventory(nextBands);
+    setSoftPlayCapacity(p => ({
+      ...p,
+      currentKidsInside: p.currentKidsInside + 1,
+      gripSocksSoldToday: p.gripSocksSoldToday + (newSessionForm.addSocks ? 1 : 0)
+    }));
+    api.put("/api/gamezone/state", { activePlaySessions: nextSessions, wristbandInventory: nextBands }).catch(() => {});
     alert(`🎉 [Entry Gate Unlocked]: ${newSessionForm.childName} की एंट्री हो गई है! टर्नस्टाइल गेट 5 सेकंड के लिए खुल गया है।`);
     setNewSessionForm({ wristband: "", childName: "", childAge: "", parentName: "", parentPhone: "", package: "60_mins", addSocks: true, guardiansCount: 1, signedWaiver: true });
   };
@@ -300,12 +313,54 @@ export default function GamezoneOperationsPage() {
   const [kioskBonus, setKioskBonus] = useState(300);
   const [kioskQrActive, setKioskQrActive] = useState(false);
 
-  // Aggregate Metrics
+  // Aggregate Metrics & Persistence Hydration + Live Timer
+  useEffect(() => {
+    let mounted = true;
+    api.get("/api/gamezone/state")
+      .then((res) => {
+        const st = res?.state || res?.data?.state;
+        if (!mounted || !st) return;
+        if (Array.isArray(st.machines) && st.machines.length > 0) setMachines(st.machines);
+        if (Array.isArray(st.prizes) && st.prizes.length > 0) setPrizes(st.prizes);
+        if (Array.isArray(st.wristbandInventory) && st.wristbandInventory.length > 0) setWristbandInventory(st.wristbandInventory);
+        if (Array.isArray(st.activePlaySessions)) setActivePlaySessions(st.activePlaySessions);
+        if (Array.isArray(st.securityLogs) && st.securityLogs.length > 0) setSecurityLogs(st.securityLogs);
+      })
+      .catch(() => {});
+
+    const timer = setInterval(() => {
+      setActivePlaySessions((prev) =>
+        prev.map((s) => ({ ...s, elapsedMins: (Number(s.elapsedMins) || 0) + 1 }))
+      );
+    }, 60000);
+    return () => {
+      mounted = false;
+      clearInterval(timer);
+    };
+  }, []);
+
   const totalFleetRevenue = machines.reduce((sum, m) => sum + m.totalRevenueToday, 0);
   const totalPlays = machines.reduce((sum, m) => sum + m.totalPlaysToday, 0);
   const franchiseRoyaltyDue = selectedBranch.isFranchise 
     ? (totalFleetRevenue * selectedBranch.royaltyPercent) / 100 
     : 0;
+
+  const handlePostDaybookRevenue = async () => {
+    const netAmt = Math.round(totalFleetRevenue);
+    if (netAmt <= 0) return alert("पोस्ट करने के लिए कुल राजस्व ₹0 से अधिक होना चाहिए।");
+    try {
+      await api.put("/api/gamezone/state", { machines, prizes, wristbandInventory, activePlaySessions, securityLogs }).catch(() => {});
+      const res = await api.post("/api/gamezone/post-daybook", {
+        amount: netAmt,
+        gstRate: 18,
+        paymentMethod: "cash",
+        description: `GameZone Operations (${selectedBranch?.name || "Main Branch"})`,
+      });
+      alert(res?.message || `✅ ₹${netAmt.toLocaleString("en-IN")} DayBook व GST (18%) में सफलतापूर्वक पोस्ट हो गया!`);
+    } catch (err) {
+      alert("DayBook में पोस्ट करने में त्रुटि: " + (err?.message || err?.error || "Unknown error"));
+    }
+  };
 
   // Remote Machine Toggle Lock/Maintenance (Phase 2)
   const handleToggleLock = (machineId) => {
@@ -777,7 +832,11 @@ export default function GamezoneOperationsPage() {
               <h2 className="text-base font-black text-slate-900">फ़्रेंचाइज़ एनालिटिक्स व रेवेन्यू शेयरिंग ({selectedBranch.name})</h2>
               <p className="text-xs text-slate-500">ब्रांच रेवेन्यू रोल-अप व मुख्य ERP DayBook ऑटो-पोस्टिंग</p>
             </div>
-            <button className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 shadow">
+            <button
+              type="button"
+              onClick={handlePostDaybookRevenue}
+              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl flex items-center gap-1.5 shadow cursor-pointer"
+            >
               <FileSpreadsheet size={14} /> DayBook व GST में पोस्ट करें
             </button>
           </div>
@@ -1325,7 +1384,7 @@ export default function GamezoneOperationsPage() {
                   type="submit"
                   className="w-full py-3 bg-teal-600 hover:bg-teal-700 text-white font-black text-xs rounded-xl shadow-lg transition flex items-center justify-center gap-1.5"
                 >
-                  <Play size={15} /> एंट्री चालू करें व गेट खोलें (₹{newSessionForm.package === '30_mins' ? 300 : newSessionForm.package === '60_mins' ? 500 : 800 + (newSessionForm.addSocks ? 80 : 0)}) →
+                  <Play size={15} /> एंट्री चालू करें व गेट खोलें (₹{(newSessionForm.package === '30_mins' ? 300 : newSessionForm.package === '60_mins' ? 500 : 800) + (newSessionForm.addSocks ? 80 : 0)}) →
                 </button>
               </form>
             </div>
@@ -1377,7 +1436,7 @@ export default function GamezoneOperationsPage() {
                             {isOverstay ? `⚠️ ओवरस्टे: +${Math.abs(timeLeft)} मिनट` : `⏳ शेष: ${timeLeft} मिनट`}
                           </span>
                           {isOverstay && (
-                            <span className="text-[10px] text-rose-700 font-bold block">पेनल्टी: +₹{sess.overstayPenalty}</span>
+                            <span className="text-[10px] text-rose-700 font-bold block">पेनल्टी: +₹{penaltyAmt}</span>
                           )}
                         </div>
 

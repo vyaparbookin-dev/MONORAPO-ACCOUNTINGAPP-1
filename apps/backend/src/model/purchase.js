@@ -30,15 +30,18 @@ const purchaseSchema = new mongoose.Schema({
   discountAmount: { type: Number, default: 0 },
   finalAmount: { type: Number, default: 0 }, // Ye total amount payable hoga
   paymentStatus: { type: String, enum: ["unpaid", "paid", "partial"], default: "unpaid" },
-  paymentMethod: { type: String, enum: ["cash", "cheque", "online", "credit"], default: "credit" },
+  paymentMethod: { type: String, enum: ["cash", "cheque", "online", "credit", "upi", "bank"], default: "credit" },
+  bankAccountId: { type: mongoose.Schema.Types.ObjectId, ref: "BankAccount" },
   amountPaid: { type: Number, default: 0 }, // Kitna turant pay kar diya
+  itcEligible: { type: Boolean, default: true },
+  vertical: { type: String, default: "general" },
   notes: String,
   isDeleted: { type: Boolean, default: false },
   createdAt: { type: Date, default: Date.now },
   updatedAt: { type: Date, default: Date.now },
 });
 
-// Ensure purchaseNumber is unique per company
-purchaseSchema.index({ companyId: 1, purchaseNumber: 1 }, { unique: true });
+// Ensure purchaseNumber is unique per company for non-deleted purchases
+purchaseSchema.index({ companyId: 1, purchaseNumber: 1 }, { unique: true, partialFilterExpression: { isDeleted: false } });
 
 export default mongoose.model("Purchase", purchaseSchema);

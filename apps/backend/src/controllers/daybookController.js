@@ -116,10 +116,11 @@ export const getDayBook = async (req, res) => {
     const expanceQuery = { 
       companyId: coFilter, 
       isDeleted: { $ne: true },
-      expenseType: { $nin: ["drawings", "personal_investment", "ghar_kharch", "personal"] },
+      expenseType: { $nin: ["drawings", "ghar_kharch", "personal"] },
       category: { $not: /घर खर्च|personal|family/i },
       title: { $not: /घर खर्च/i },
       familyMember: { $in: ["", null, "Shop", "Admin"] },
+      $or: [{ staffTransactionId: { $exists: false } }, { staffTransactionId: null }],
       ...makeDocDateQuery("date") 
     };
     const partyTxQuery = { companyId: coFilter, isDeleted: { $ne: true }, ...(period === "all" ? {} : makeFieldDateQuery("date")) };

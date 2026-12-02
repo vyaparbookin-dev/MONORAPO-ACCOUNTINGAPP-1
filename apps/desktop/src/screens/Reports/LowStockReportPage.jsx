@@ -29,7 +29,7 @@ const LowStockReportPage = () => {
   }, []);
 
   const handleCreatePurchaseOrder = (item) => {
-    navigate('/inventory/purchase-orders/create', { state: { item } });
+    navigate('/inventory/purchase', { state: { item } });
   };
 
   return (

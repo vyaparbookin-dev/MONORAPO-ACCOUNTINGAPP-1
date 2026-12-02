@@ -19,8 +19,8 @@ const Gstr3bReportPage = () => {
       const filter = {};
       if (from || to) {
         filter.date = {};
-        if (from) filter.date.$gte = new Date(from);
-        if (to) filter.date.$lte = new Date(to);
+        if (from) filter.date.$gte = new Date(`${from}T00:00:00.000+05:30`);
+        if (to) filter.date.$lte = new Date(`${to}T23:59:59.999+05:30`);
       }
       const res = await api.post("/report/generate", { type: "gstr3b", filter });
       setReport(res.report || null);

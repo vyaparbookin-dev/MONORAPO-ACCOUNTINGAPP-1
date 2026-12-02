@@ -59,20 +59,22 @@ export default function RestaurantRecipeModal({ isOpen, onClose, inventory = [],
 
   const [saving, setSaving] = useState(false);
 
-  // Auto-sync live current purchase rates from active Inventory
+  // Auto-sync live current purchase rates & rawMaterialId from active Inventory
   useEffect(() => {
     if (inventory && inventory.length > 0) {
       setIngredients((prev) =>
         prev.map((ing) => {
           const matched = inventory.find(
             (p) =>
-              (p.name || "").toUpperCase().includes(ing.matchedInvKey || "") ||
+              (ing.rawMaterialId && p._id === ing.rawMaterialId) ||
+              (ing.matchedInvKey && (p.name || "").toUpperCase().includes(ing.matchedInvKey)) ||
               (p.name || "").toUpperCase().includes(ing.name.toUpperCase())
           );
-          if (matched && matched.costPrice) {
-            const liveRate = parseFloat(matched.costPrice) || ing.costPerUnit;
+          if (matched) {
+            const liveRate = matched.costPrice ? (parseFloat(matched.costPrice) || ing.costPerUnit) : ing.costPerUnit;
             return {
               ...ing,
+              rawMaterialId: matched._id,
               costPerUnit: liveRate,
               totalCost: Math.round(ing.quantity * liveRate * 100) / 100
             };
@@ -83,17 +85,22 @@ export default function RestaurantRecipeModal({ isOpen, onClose, inventory = [],
     }
   }, [inventory]);
 
-  // Add raw material
+  // Add raw material (links rawMaterialId from Inventory automatically)
   const handleAddIngredient = () => {
     if (!selectedRawName.trim()) return alert("कच्चा माल (Raw Material) का नाम दर्ज करें!");
     const qty = parseFloat(rawQty) || 1;
     const rate = parseFloat(rawRate) || 0;
     const total = Math.round(qty * rate * 100) / 100;
+    const cleanName = selectedRawName.trim().toLowerCase();
+    const matchedRaw = (inventory || []).find(
+      (p) => String(p?.name || "").trim().toLowerCase() === cleanName || String(p?.name || "").toLowerCase().includes(cleanName)
+    );
 
     setIngredients([
       ...ingredients,
       {
         id: Date.now(),
+        rawMaterialId: matchedRaw?._id || "",
         name: selectedRawName.trim(),
         quantity: qty,
         unit: rawUnit,
@@ -179,6 +186,20 @@ export default function RestaurantRecipeModal({ isOpen, onClose, inventory = [],
 
     setSaving(true);
     try {
+      const resolvedRecipe = ingredients.map((i) => {
+        const matched = (inventory || []).find(
+          (p) =>
+            (i.rawMaterialId && p._id === i.rawMaterialId) ||
+            (i.matchedInvKey && (p.name || "").toUpperCase().includes(i.matchedInvKey)) ||
+            String(p.name || "").trim().toLowerCase() === String(i.name || "").trim().toLowerCase()
+        );
+        return {
+          ...(matched?._id ? { rawMaterialId: matched._id } : (i.rawMaterialId ? { rawMaterialId: i.rawMaterialId } : {})),
+          quantity: Number(i.quantity) || 0,
+          unit: i.unit || "KG",
+        };
+      });
+
       const payload = {
         name: dishName.trim(),
         category: "Restaurant Menu",
@@ -186,30 +207,24 @@ export default function RestaurantRecipeModal({ isOpen, onClose, inventory = [],
         costPrice: currentTotalDishCost,
         productionCost: currentTotalDishCost,
         unit: "PLT",
-        recipe: ingredients.map((i) => ({
-          name: i.name,
-          quantity: i.quantity,
-          unit: i.unit,
-          cost: i.totalCost,
-          costPerUnit: i.costPerUnit
-        })),
+        recipe: resolvedRecipe,
         customFields: {
-          overheads,
-          totalOverheadCost,
-          foodCost: currentRawMaterialCost,
-          baseDishCost: baseTotalDishCost,
-          inflationPercent: costInflationPercentage
+          overheadsJson: JSON.stringify(overheads),
+          totalOverheadCost: String(totalOverheadCost),
+          foodCost: String(currentRawMaterialCost),
+          baseDishCost: String(baseTotalDishCost),
+          inflationPercent: String(costInflationPercentage)
         },
       };
 
       // Save locally to localStorage so Kitchen Production Planner can read it
       try {
         let savedRecipes = [];
-    try {
-      savedRecipes = JSON.parse(localStorage.getItem("restaurant_recipes") || "[]");
-    } catch (e) {
-      savedRecipes = [];
-    }
+        try {
+          savedRecipes = JSON.parse(localStorage.getItem("restaurant_recipes") || "[]");
+        } catch (e) {
+          savedRecipes = [];
+        }
         const updatedRecipes = savedRecipes.filter((r) => r.dishName !== dishName.trim());
         updatedRecipes.unshift({
           id: `REC-${Date.now()}`,
@@ -230,12 +245,19 @@ export default function RestaurantRecipeModal({ isOpen, onClose, inventory = [],
         console.error(e);
       }
 
-      await api.post("/api/inventory", payload).catch(() => {});
-      alert(`🎉 डिश "${dishName}" की रेसिपी व नवीनतम लागत (₹${currentTotalDishCost}) सफलतापूर्वक सेव हो गई!`);
+      const existingDish = (inventory || []).find(
+        (p) => String(p?.name || "").trim().toLowerCase() === dishName.trim().toLowerCase()
+      );
+      if (existingDish?._id) {
+        await api.put(`/api/inventory/${existingDish._id}`, payload);
+      } else {
+        await api.post("/api/inventory", payload);
+      }
+      alert(`🎉 डिश "${dishName}" की रेसिपी (BOM) व नवीनतम लागत (₹${currentTotalDishCost}) सफलतापूर्वक सेव हो गई!`);
       if (onRecipeSaved) onRecipeSaved();
       onClose();
     } catch (err) {
-      alert("रेसिपी सेव करने में त्रुटि: " + err.message);
+      alert("रेसिपी सेव करने में त्रुटि: " + (err?.message || err?.error || "Unknown error"));
     } finally {
       setSaving(false);
     }

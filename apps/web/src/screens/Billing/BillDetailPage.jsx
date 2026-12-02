@@ -43,7 +43,7 @@ export default function BillDetailPage({ bill: propBill, onBack }) {
   const handleDownload = async () => {
     if (!bill) return;
     try {
-      const res = await api.get(`/api/billing/${bill._id}/pdf`, {
+      const res = await api.get(`/api/billing/pdf/${bill._id}`, {
         responseType: "blob",
       });
       const url = window.URL.createObjectURL(new Blob([res]));

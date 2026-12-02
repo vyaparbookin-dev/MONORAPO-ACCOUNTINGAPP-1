@@ -702,6 +702,15 @@ export default function DashboardLayout() {
       {ecosystemModalOpen && (
         <EcosystemShowcaseModal onClose={() => setEcosystemModalOpen(false)} />
       )}
+
+      {/* 4. Savings & RD Goal Modal */}
+      {savingsModalOpen && (
+        <MobileSavingsModal
+          isOpen={savingsModalOpen}
+          onClose={() => setSavingsModalOpen(false)}
+          companyId={selectedCompany?._id || selectedCompany?.id}
+        />
+      )}
     </div>
   );
 }
@@ -788,162 +797,6 @@ function QuickCalculatorModal({ onClose }) {
           <button onClick={() => handleDigit(".")} className="p-3 bg-white hover:bg-gray-100 border border-gray-200 font-bold rounded-xl text-sm shadow-sm transition">.</button>
           <button onClick={handleEqual} className="p-3 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-xl text-sm shadow-sm transition">=</button>
         </div>
-      {/* 🏢 ON-THE-SPOT NEW BUSINESS CREATION MODAL */}
-      {showQuickCreateBusinessModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4">
-          <div className="bg-white rounded-3xl shadow-2xl w-full max-w-lg p-6 border border-slate-200 animate-in fade-in zoom-in-95">
-            <div className="flex justify-between items-center pb-3 border-b border-slate-100">
-              <div className="flex items-center gap-2.5">
-                <div className="w-10 h-10 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center text-xl font-bold">
-                  🏢
-                </div>
-                <div>
-                  <h3 className="font-black text-slate-900 text-base">नया व्यापार / दुकान बनाएं</h3>
-                  <p className="text-xs text-slate-500">Create & Switch Business in 10 Seconds</p>
-                </div>
-              </div>
-              <button
-                onClick={() => setShowQuickCreateBusinessModal(false)}
-                className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600"
-              >
-                <X size={16} />
-              </button>
-            </div>
-
-            <form onSubmit={handleQuickCreateBusiness} className="py-4 space-y-3.5 text-xs max-h-[75vh] overflow-y-auto pr-1">
-              {companies.filter((c) => !c.isDemo).length > 0 && (
-                <div className="p-2.5 bg-indigo-50/70 border border-indigo-200 rounded-xl">
-                  <label className="block text-indigo-900 font-black mb-1">
-                    🏢 मौजूदा फर्म के तहत नई ब्रांड / यूनिट? (Optional - Legal/GST/Bank कॉपी करें)
-                  </label>
-                  <select
-                    value={newBusinessForm.inheritFromCompanyId || ""}
-                    onChange={(e) => {
-                      const chosenId = e.target.value;
-                      const parent = companies.find((c) => String(c._id || c.id) === String(chosenId));
-                      setNewBusinessForm((prev) => ({
-                        ...prev,
-                        inheritFromCompanyId: chosenId,
-                        legalName: parent ? (parent.legalName || parent.name || "") : prev.legalName,
-                        phone: parent && !prev.phone ? (parent.phone || "") : prev.phone,
-                        address: parent && !prev.address ? (parent.address || "") : prev.address,
-                      }));
-                    }}
-                    className="w-full p-2 border border-indigo-200 rounded-lg font-bold text-slate-800 bg-white"
-                  >
-                    <option value="">-- अलग स्वतंत्र फर्म (Standalone Firm) --</option>
-                    {companies.filter((c) => !c.isDemo).map((c) => (
-                      <option key={c._id || c.id} value={c._id || c.id}>
-                        {c.legalName || c.name} {c.gstNumber ? `(GST: ${c.gstNumber})` : ""}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
-              <div>
-                <label className="block text-slate-700 font-black mb-1">1. ब्रांड / दुकान का नाम (Brand / Display Name)*</label>
-                <input
-                  type="text"
-                  placeholder="उदा: Bee Verse, शर्मा रेस्टोरेंट या गुप्ता हार्डवेयर..."
-                  required
-                  value={newBusinessForm.name}
-                  onChange={(e) => setNewBusinessForm({ ...newBusinessForm, name: e.target.value })}
-                  className="w-full p-2.5 border border-slate-300 rounded-xl font-bold text-slate-900 bg-white focus:ring-2 focus:ring-blue-500 outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="block text-slate-700 font-black mb-1">कानूनी / रजिस्टर्ड GST फर्म का नाम (Legal Firm Name - यदि अलग हो)</label>
-                <input
-                  type="text"
-                  placeholder="उदा: Shri Ganesh Ventures (बिल पर ब्रांड नाम के नीचे दिखेगा)"
-                  value={newBusinessForm.legalName || ""}
-                  onChange={(e) => setNewBusinessForm({ ...newBusinessForm, legalName: e.target.value })}
-                  className="w-full p-2.5 border border-slate-300 rounded-xl font-bold text-slate-900 bg-white focus:ring-2 focus:ring-indigo-500 outline-none"
-                />
-              </div>
-
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="block text-slate-700 font-black">2. व्यापार प्रकार चुनें (Multi-Business Modules)*</label>
-                  <span className="text-[10px] font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-full">
-                    {(newBusinessForm.modulesEnabled || []).length || 1} selected
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {BUSINESS_MODULE_OPTIONS.map((mod) => {
-                    const currentMods = Array.isArray(newBusinessForm.modulesEnabled) && newBusinessForm.modulesEnabled.length > 0
-                      ? newBusinessForm.modulesEnabled
-                      : [newBusinessForm.industryType || "hardware"];
-                    const active = currentMods.includes(mod.id);
-                    return (
-                      <button
-                        type="button"
-                        key={mod.id}
-                        onClick={() => {
-                          const exists = currentMods.includes(mod.id);
-                          const next = exists
-                            ? (currentMods.length > 1 ? currentMods.filter((m) => m !== mod.id) : currentMods)
-                            : [...currentMods, mod.id];
-                          setNewBusinessForm({
-                            ...newBusinessForm,
-                            modulesEnabled: next,
-                            industryType: next.join(", "),
-                          });
-                        }}
-                        className={`text-left px-2.5 py-2 rounded-xl border font-bold transition flex items-center justify-between ${
-                          active
-                            ? "bg-blue-600 text-white border-blue-600 shadow-sm"
-                            : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
-                        }`}
-                      >
-                        <span className="truncate">{mod.label}</span>
-                        {active && <span className="ml-1 text-[10px]">✓</span>}
-                      </button>
-                    );
-                  })}
-                </div>
-                <p className="text-[10px] text-slate-500 mt-1">
-                  एक साथ 1 या कई व्यवसाय चुन सकते हैं (जैसे Gamezone + Cafe या Hardware + Electronics)।
-                </p>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-slate-700 font-bold mb-1">मोबाइल नंबर (Phone)</label>
-                  <input
-                    type="tel"
-                    placeholder="9876543210"
-                    value={newBusinessForm.phone}
-                    onChange={(e) => setNewBusinessForm({ ...newBusinessForm, phone: e.target.value })}
-                    className="w-full p-2.5 border border-slate-300 rounded-xl font-bold text-slate-800 bg-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-slate-700 font-bold mb-1">पता / शहर (Address)</label>
-                  <input
-                    type="text"
-                    placeholder="मेन रोड, मार्केट"
-                    value={newBusinessForm.address}
-                    onChange={(e) => setNewBusinessForm({ ...newBusinessForm, address: e.target.value })}
-                    className="w-full p-2.5 border border-slate-300 rounded-xl font-bold text-slate-800 bg-white"
-                  />
-                </div>
-              </div>
-
-              <div className="pt-2">
-                <button
-                  type="submit"
-                  className="w-full py-3 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-black text-sm rounded-2xl shadow-lg shadow-blue-500/30 transition cursor-pointer"
-                >
-                  🚀 तुरंत बिज़नेस बनाएं व चालू करें (Create & Launch)
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
       </div>
     </div>
   );

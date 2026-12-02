@@ -1,11 +1,17 @@
 import Quotation from '../model/quotation.js';
 import Bill from '../model/bill.js';
+import Party from '../model/party.js';
+import PartyTransaction from '../model/PartyTransaction.js';
+import BankAccount from '../model/bankAccount.js';
 import Company from '../model/company.js';
+import { adjustStockForLineItems } from '../utils/stockUnitHelper.js';
 import { sendDirectWhatsAppMessage } from '../services/whatsappQrService.js';
 import {
   syncBillToSupabase,
   syncQuotationToSupabase,
   syncQuotationDeleteToSupabase,
+  syncPartyToSupabase,
+  syncPartyTxToSupabase,
   awaitDualWrite
 } from '../services/supabaseSyncService.js';
 import {
@@ -180,11 +186,14 @@ export const convertQuotationToBill = async (req, res) => {
         name: it.name,
         quantity: it.quantity || 1,
         rate: it.rate || 0,
+        price: it.rate || 0,
         unit: it.unit || "pcs",
         total: it.total || ((it.quantity || 1) * (it.rate || 0))
       })),
       total: quotation.totalAmount,
       finalAmount: quotation.totalAmount,
+      receivedAmount: isUdhar ? 0 : quotation.totalAmount,
+      balanceAmount: isUdhar ? quotation.totalAmount : 0,
       status: isUdhar ? "issued" : "paid",
       paymentStatus: isUdhar ? "unpaid" : "paid",
       paymentMode: pMode,
@@ -195,6 +204,53 @@ export const convertQuotationToBill = async (req, res) => {
     });
 
     await bill.save();
+
+    // Deduct stock + BOM raw materials + sync to Supabase
+    if (Array.isArray(bill.items) && bill.items.length > 0) {
+      await adjustStockForLineItems({
+        companyId: req.companyId,
+        items: bill.items,
+        sign: -1,
+        contextLabel: "convertQuotationStock"
+      });
+    }
+
+    // Update Party Udhar Balance + PartyTransaction if CREDIT/UDHAR
+    if (isUdhar && quotation.partyId) {
+      const upParty = await Party.findByIdAndUpdate(
+        quotation.partyId,
+        { $inc: { currentBalance: Number(quotation.totalAmount || 0) } },
+        { new: true }
+      );
+      if (upParty) await awaitDualWrite(syncPartyToSupabase(upParty), "convertQuotationParty");
+
+      const pTx = await PartyTransaction.create({
+        partyId: quotation.partyId,
+        companyId: req.companyId,
+        date: bill.date || new Date(),
+        details: `Sale Bill #${bill.billNumber} (Quotation #${quotation.quotationNumber})`,
+        billNumber: bill.billNumber,
+        referenceBillId: bill._id,
+        debit: Number(quotation.totalAmount || 0),
+        credit: 0,
+        type: "bill"
+      }).catch(() => null);
+      if (pTx) await awaitDualWrite(syncPartyTxToSupabase(pTx, quotation.partyId), "convertQuotationTx");
+    } else if (pMode === "UPI" && Number(quotation.totalAmount || 0) > 0) {
+      const upiBank = await BankAccount.findOne({ companyId: req.companyId, isDefaultUPI: true, isDeleted: { $ne: true } })
+        || await BankAccount.findOne({ companyId: req.companyId, isDeleted: { $ne: true } });
+      if (upiBank) {
+        upiBank.transactions.push({
+          date: new Date(),
+          type: "deposit",
+          amount: Number(quotation.totalAmount),
+          note: `UPI बिल #${bill.billNumber} (कोटेशन कन्वर्ट)`,
+          referenceNo: `BILL-${bill.billNumber}`
+        });
+        upiBank.currentBalance = (Number(upiBank.currentBalance) || 0) + Number(quotation.totalAmount);
+        await upiBank.save();
+      }
+    }
 
     // Dual write to Supabase
     await awaitDualWrite(syncBillToSupabase(bill), 'convertQuotationBill');

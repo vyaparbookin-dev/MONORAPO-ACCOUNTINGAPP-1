@@ -259,7 +259,7 @@ export default function MobileProfitLossModal({ isOpen, onClose }) {
         .filter(b => b.isOfflineCreated && !b._id?.match(/^[0-9a-fA-F]{24}$/))
         .reduce((sum, b) => sum + Number(b.finalAmount || b.total || 0), 0);
       const finalSales = Math.max(calcSales, backendSales + unsyncedLocalSales);
-      const finalOperating = Math.max(totalOperating, Number(serverPl.businessExpenses || 0));
+      const finalOperating = Math.max(totalOperating, Number(serverPl.businessOperatingExpenses || 0));
       const finalGharKharch = Math.max(calcGharKharch, Number(serverPl.gharKharch || 0));
       const recordedPurchases = Math.max(calcActualPurchases, Number(serverPl.actualPurchases || 0));
 
