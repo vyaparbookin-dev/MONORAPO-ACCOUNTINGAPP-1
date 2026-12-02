@@ -485,7 +485,7 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
           sessionObj.retryCount = (sessionObj.retryCount || 0) + 1;
 
           // Stop infinite reconnect loops on hard protocol rejection (e.g. 405 / 403)
-          if (sessionObj.retryCount >= 3 && !sessionObj.qrDataUrl && !sessionObj.isRegistered) {
+          if (sessionObj.retryCount >= 3 && (statusCode === 405 || statusCode === 403 || (!sessionObj.qrDataUrl && !sessionObj.isRegistered))) {
             sessionObj.status = "FAILED";
             sessionObj.lastError = `WhatsApp सर्वर से कनेक्शन जुड़ नहीं पा रहा (${errMsg})। आप सीधे 'WhatsApp में खोलें' बटन से भेज सकते हैं।`;
             safeResolveInitial();

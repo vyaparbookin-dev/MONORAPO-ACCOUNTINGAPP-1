@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
-import { findSmartHardwareMatch } from '@repo/shared';
+import { findSmartHardwareMatch, findHardwareCandidates } from '@repo/shared';
 import {
   Plus,
   Trash2,
@@ -61,6 +61,8 @@ export default function CreateQuotationPage() {
   // Camera / Slip OCR State
   const [ocrLoading, setOcrLoading] = useState(false);
   const [ocrStatus, setOcrStatus] = useState('');
+  const [ocrReplaceMode, setOcrReplaceMode] = useState(false); // false = append (multi-page), true = replace previous items
+  const [activeRowPickerIdx, setActiveRowPickerIdx] = useState(null);
   const cameraInputRef = useRef(null);
   const galleryInputRef = useRef(null);
 
@@ -110,7 +112,7 @@ export default function CreateQuotationPage() {
       try {
         const [partiesRes, productsRes, companyRes] = await Promise.all([
           api.get('/api/parties').catch(() => ({ parties: [] })),
-          api.get('/api/inventory').catch(() => ({ products: [] })),
+          api.get('/api/inventory?limit=5000').catch(() => ({ products: [] })),
           api.get('/api/company').catch(() => null)
         ]);
 
@@ -310,6 +312,99 @@ export default function CreateQuotationPage() {
     });
   };
 
+  // Switch Brand globally & auto-update rates of matching quotation rows for that Brand
+  const handleGlobalBrandSwitch = (newBrand) => {
+    setSelectedBrand(newBrand);
+    if (!newBrand) return;
+    setFormData(prev => {
+      if (!prev.items || prev.items.length === 0) return prev;
+      let switchedCount = 0;
+      const updatedItems = prev.items.map(it => {
+        const searchQ = (it.rawName || it.name || '').trim();
+        if (!searchQ) return it;
+        const brandMatch = findSmartHardwareMatch(searchQ, products, { preferredBrand: newBrand });
+        if (!brandMatch) return it;
+
+        // Only replace if this match actually belongs to the chosen brand (brand field or name)
+        const bLower = newBrand.toLowerCase();
+        const isRequestedBrand =
+          String(brandMatch.brand || '').toLowerCase() === bLower ||
+          String(brandMatch.name || '').toLowerCase().includes(bLower);
+        if (!isRequestedBrand) return it;
+
+        switchedCount++;
+        const rateA = Number(brandMatch.sellingPrice || brandMatch.salePrice || 0);
+        const rateB = Number(brandMatch.wholesalePrice || Math.round(rateA * 0.95));
+        const rateC = Number(brandMatch.dealerPrice || brandMatch.p3Rate || Math.round(rateA * 0.90));
+        const rate = activeRateTier === 'B' ? rateB : activeRateTier === 'C' ? rateC : rateA;
+        const qty = Number(it.quantity || 1);
+        const taxRate = Number(brandMatch.gstRate || 0);
+        const sub = qty * rate;
+        const total = +(sub + (sub * taxRate) / 100).toFixed(2);
+        const candidates = findHardwareCandidates(searchQ, products, { preferredBrand: newBrand, limit: 8 });
+
+        return {
+          ...it,
+          productId: brandMatch._id || brandMatch.id,
+          name: brandMatch.name,
+          category: brandMatch.category || it.category || '',
+          brand: brandMatch.brand || newBrand,
+          unit: brandMatch.unit || it.unit || 'Pcs',
+          rateTier: activeRateTier,
+          rateA,
+          rateB,
+          rateC,
+          rate,
+          taxRate,
+          total,
+          candidates,
+          isUnknown: false
+        };
+      });
+      if (switchedCount > 0) {
+        setOcrStatus(`🏷️ ${newBrand} ब्रांड के ${switchedCount} आइटम्स के रेट अपडेट हो गए!`);
+        setTimeout(() => setOcrStatus(''), 3500);
+      }
+      return { ...prev, items: updatedItems };
+    });
+  };
+
+  // Assign a selected inventory product to a specific quotation row (fixes name + fills Rate A/B/C + GST)
+  const handleAssignProductToRow = (index, prod) => {
+    if (!prod) return;
+    const rateA = Number(prod.sellingPrice || prod.salePrice || 0);
+    const rateB = Number(prod.wholesalePrice || Math.round(rateA * 0.95));
+    const rateC = Number(prod.dealerPrice || prod.p3Rate || Math.round(rateA * 0.90));
+    const newRate = activeRateTier === 'B' ? rateB : activeRateTier === 'C' ? rateC : rateA;
+    const taxRate = Number(prod.gstRate || 0);
+
+    setFormData(prev => {
+      const updated = [...prev.items];
+      const existing = updated[index];
+      if (!existing) return prev;
+      const qty = Number(existing.quantity || 1);
+      const sub = qty * newRate;
+      updated[index] = {
+        ...existing,
+        productId: prod._id || prod.id,
+        name: prod.name,
+        category: prod.category || '',
+        brand: prod.brand || '',
+        unit: prod.unit || existing.unit || 'Pcs',
+        rateTier: activeRateTier,
+        rateA,
+        rateB,
+        rateC,
+        rate: newRate,
+        taxRate,
+        total: +(sub + (sub * taxRate) / 100).toFixed(2),
+        isUnknown: false
+      };
+      return { ...prev, items: updated };
+    });
+    setActiveRowPickerIdx(null);
+  };
+
   // Add Item to Quotation from catalog
   const handleAddProduct = (product) => {
     const rateA = Number(product.sellingPrice || 0);
@@ -424,32 +519,37 @@ export default function CreateQuotationPage() {
     setFormData(prev => ({ ...prev, validUntil: d.toISOString().split('T')[0] }));
   };
 
-  // 🤖 Inbuilt AI Image-to-Quotation Scanner
+  // 🤖 Inbuilt AI Image-to-Quotation Scanner (Supports 1 or Multiple Pages in One Shot!)
   const handleOcrFileSelect = async (e) => {
     const files = Array.from(e.target.files || []);
     if (files.length === 0) return;
 
     setOcrLoading(true);
-    setOcrStatus('📸 पर्ची फोटो पढ़ी जा रही है...');
+    setOcrStatus(`📸 ${files.length} पर्ची पेज लोड हो रहे हैं...`);
 
     try {
-      const file = files[0];
-      const base64 = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.onerror = reject;
-        reader.readAsDataURL(file);
-      });
+      const base64Images = await Promise.all(
+        files.map(
+          file =>
+            new Promise((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(reader.result);
+              reader.onerror = reject;
+              reader.readAsDataURL(file);
+            })
+        )
+      );
 
-      setOcrStatus('🤖 AI पर्ची से सामान व मात्रा निकाल रहा है...');
+      setOcrStatus(`🤖 AI ${files.length > 1 ? `${files.length} पेजों की ` : ''}पर्ची से सामान व मात्रा निकाल रहा है...`);
 
       const openAiKey = (localStorage.getItem('OPENAI_API_KEY') || '').trim();
       const geminiKey = (localStorage.getItem('GEMINI_API_KEY') || '').trim();
 
       const res = await api.post('/api/billing/parse-image', {
-        images: [base64],
+        images: base64Images,
         scannerType: 'quotation',
         mode: 'quotation',
+        preferredBrand: selectedBrand || undefined,
         openaiApiKey: openAiKey || undefined,
         geminiApiKey: geminiKey || undefined
       }).catch(err => {
@@ -460,9 +560,15 @@ export default function CreateQuotationPage() {
       let parsedItems = [];
       let detectedPartyName = '';
 
-      if (res?.data?.batch && Array.isArray(res.data.bills) && res.data.bills[0]) {
-        parsedItems = res.data.bills[0].parsedItems || [];
-        detectedPartyName = res.data.bills[0].partyName || '';
+      if (res?.data?.batch && Array.isArray(res.data.bills)) {
+        res.data.bills.forEach(b => {
+          if (Array.isArray(b?.parsedItems) && b.parsedItems.length > 0) {
+            parsedItems.push(...b.parsedItems);
+          }
+          if (!detectedPartyName && b?.partyName) {
+            detectedPartyName = b.partyName;
+          }
+        });
       } else if (res?.data?.parsedItems) {
         parsedItems = res.data.parsedItems;
         detectedPartyName = res.data.partyName || '';
@@ -477,24 +583,28 @@ export default function CreateQuotationPage() {
         return;
       }
 
-      setOcrStatus('📦 दुकान के सामानों व रेट्स से सटीक मिलान किया जा रहा है...');
+      setOcrStatus('📦 दुकान के सामानों व ब्रांड रेट्स से मिलान किया जा रहा है...');
 
-      // Size & material guarded matching against store's product catalog
       let matchedCount = 0;
       let unknownCount = 0;
 
       const newScannedItems = parsedItems.map((p, idx) => {
         const searchName = (p.rawName || p.name || '').trim();
-        let matchedProd = (p.productId && products.find(prod => String(prod._id || prod.id) === String(p.productId))) ||
-          findSmartHardwareMatch(searchName, products);
+        // Match locally against full store catalog using size/material/brand awareness
+        let matchedProd = findSmartHardwareMatch(searchName, products, { preferredBrand: selectedBrand });
 
-        // Guard backend-matched productId too so wrong sizes don't slip through
-        if (matchedProd && p.rawName) {
-          const reVerified = findSmartHardwareMatch(p.rawName, [matchedProd]);
-          if (!reVerified) {
-            matchedProd = findSmartHardwareMatch(p.rawName, products);
+        if (!matchedProd && p.productId) {
+          const byId = products.find(prod => String(prod._id || prod.id) === String(p.productId));
+          if (byId && (!p.rawName || findSmartHardwareMatch(p.rawName, [byId], { preferredBrand: selectedBrand }))) {
+            matchedProd = byId;
           }
         }
+
+        // Collect all similar / multi-brand candidates so owner can see full rates & switch in 1 tap
+        const localCandidates = findHardwareCandidates(searchName, products, { preferredBrand: selectedBrand, limit: 8 });
+        const mergedCandidates = localCandidates.length > 0
+          ? localCandidates
+          : (Array.isArray(p.candidates) ? p.candidates : []);
 
         const qty = Number(p.quantity || p.qty || 1);
         let rateA = 0;
@@ -505,14 +615,13 @@ export default function CreateQuotationPage() {
 
         if (matchedProd) {
           matchedCount++;
-          rateA = Number(matchedProd.sellingPrice || 0);
+          rateA = Number(matchedProd.sellingPrice || matchedProd.salePrice || 0);
           rateB = Number(matchedProd.wholesalePrice || Math.round(rateA * 0.95));
           rateC = Number(matchedProd.dealerPrice || matchedProd.p3Rate || Math.round(rateA * 0.90));
           initialRate = activeRateTier === 'B' ? rateB : activeRateTier === 'C' ? rateC : rateA;
         } else {
           unknownCount++;
           isUnknown = true;
-          // If slip had a price, use it; otherwise leave as 0 for owner review
           const slipPrice = Number(p.price || p.rate || 0);
           rateA = slipPrice;
           rateB = slipPrice;
@@ -526,7 +635,7 @@ export default function CreateQuotationPage() {
 
         return {
           id: `scanned_${Date.now()}_${idx}`,
-          productId: matchedProd?._id || null,
+          productId: matchedProd?._id || matchedProd?.id || null,
           name: matchedProd ? matchedProd.name : (p.rawName || p.name || `सामान ${idx + 1}`),
           rawName: p.rawName || p.name || '',
           category: matchedProd?.category || '',
@@ -540,11 +649,11 @@ export default function CreateQuotationPage() {
           rate: initialRate,
           taxRate,
           total,
+          candidates: mergedCandidates,
           isUnknown
         };
       });
 
-      // If customer name was found on slip and not currently set
       if (detectedPartyName && !formData.customerName) {
         setFormData(prev => ({ ...prev, customerName: detectedPartyName }));
         setCustomerMode('new');
@@ -552,13 +661,13 @@ export default function CreateQuotationPage() {
 
       setFormData(prev => ({
         ...prev,
-        items: [...prev.items, ...newScannedItems]
+        items: ocrReplaceMode ? newScannedItems : [...prev.items, ...newScannedItems]
       }));
 
       alert(
-        `✨ AI ने पर्ची से ${newScannedItems.length} सामान कोटेशन में जोड़ दिए!\n` +
-        `• ${matchedCount} सामान दुकान के रेट (रेट ${activeRateTier}) से लिंक हो गए।\n` +
-        (unknownCount > 0 ? `• ⚠️ ${unknownCount} सामान नए/अज्ञात हैं (नीचे पीला बॉर्डर दिखेगा), कृपया उनका रेट भर लें।` : '')
+        `✨ AI ने ${files.length} पेज से ${newScannedItems.length} सामान कोटेशन में ${ocrReplaceMode ? 'नए सिरे से जोड़े' : 'जोड़े'}!\n` +
+        `• ${matchedCount} सामान दुकान के रेट (${selectedBrand ? `${selectedBrand} • ` : ''}रेट ${activeRateTier}) से लिंक हो गए।\n` +
+        (unknownCount > 0 ? `• ⚠️ ${unknownCount} सामान पीले रंग में हैं — हर लाइन पर "🔍 बदलें / रेट चुनें" दबाकर अपने स्टॉक से चुन सकते हैं!` : '')
       );
     } catch (err) {
       console.error('Quotation AI Scan error:', err);
@@ -757,6 +866,7 @@ export default function CreateQuotationPage() {
         type="file"
         ref={galleryInputRef}
         accept="image/*"
+        multiple
         className="hidden"
         onChange={handleOcrFileSelect}
       />
@@ -827,7 +937,7 @@ export default function CreateQuotationPage() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <button
               type="button"
               disabled={ocrLoading}
@@ -841,15 +951,54 @@ export default function CreateQuotationPage() {
               disabled={ocrLoading}
               onClick={() => galleryInputRef.current?.click()}
               className="flex items-center gap-1.5 px-3.5 py-2 bg-white/20 hover:bg-white/30 text-white border border-white/40 rounded-xl text-xs font-extrabold shadow-sm transition active:scale-95 cursor-pointer"
+              title="एक साथ 1, 2 या कई पेज की फोटो चुनें"
             >
-              <Upload size={15} /> <span>🖼️ गैलरी अपलोड</span>
+              <Upload size={15} /> <span>🖼️ गैलरी (1 या कई पेज)</span>
             </button>
           </div>
         </div>
 
-        {ocrLoading && (
+        {/* Brand Preference + Multi-Page Append vs Replace Row inside Scanner */}
+        <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-white/15 text-xs">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="font-bold text-purple-100">🏷️ पसंदीदा ब्रांड (रेट लिंक हेतु):</span>
+            <select
+              value={selectedBrand}
+              onChange={(e) => handleGlobalBrandSwitch(e.target.value)}
+              className="px-2.5 py-1.5 rounded-xl bg-white text-slate-900 font-extrabold text-xs outline-none cursor-pointer shadow-xs"
+            >
+              <option value="">-- सभी ब्रांड्स (Auto Match) --</option>
+              {brandsList.map(b => (
+                <option key={b} value={b}>{b}</option>
+              ))}
+            </select>
+          </div>
+
+          <div className="inline-flex p-0.5 bg-black/25 rounded-xl border border-white/15 text-[11px] font-bold">
+            <button
+              type="button"
+              onClick={() => setOcrReplaceMode(false)}
+              className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                !ocrReplaceMode ? 'bg-white text-indigo-900 shadow-xs font-black' : 'text-purple-100 hover:text-white'
+              }`}
+            >
+              ➕ लिस्ट में जोड़ें (पेज 2+)
+            </button>
+            <button
+              type="button"
+              onClick={() => setOcrReplaceMode(true)}
+              className={`px-2.5 py-1 rounded-lg transition cursor-pointer ${
+                ocrReplaceMode ? 'bg-amber-400 text-slate-950 shadow-xs font-black' : 'text-purple-100 hover:text-white'
+              }`}
+            >
+              🔄 पुरानी हटाकर नया स्कैन
+            </button>
+          </div>
+        </div>
+
+        {(ocrLoading || ocrStatus) && (
           <div className="bg-black/30 backdrop-blur-md p-3 rounded-2xl border border-white/20 flex items-center gap-3">
-            <RefreshCw size={18} className="animate-spin text-amber-300 shrink-0" />
+            {ocrLoading && <RefreshCw size={18} className="animate-spin text-amber-300 shrink-0" />}
             <p className="text-xs font-bold text-amber-100">{ocrStatus || 'AI पर्ची पढ़ रहा है...'}</p>
           </div>
         )}
@@ -1158,7 +1307,7 @@ export default function CreateQuotationPage() {
             </label>
             <select
               value={selectedBrand}
-              onChange={(e) => setSelectedBrand(e.target.value)}
+              onChange={(e) => handleGlobalBrandSwitch(e.target.value)}
               className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-bold focus:ring-2 focus:ring-indigo-500 outline-none bg-slate-50/50 text-slate-800"
             >
               <option value="">-- सभी ब्रांड्स ({brandsList.length}) --</option>
@@ -1279,7 +1428,21 @@ export default function CreateQuotationPage() {
             </p>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            {formData.items.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (window.confirm(`क्या आप कोटेशन के सभी ${formData.items.length} आइटम्स साफ़ करना चाहते हैं?`)) {
+                    setFormData(prev => ({ ...prev, items: [] }));
+                    setActiveRowPickerIdx(null);
+                  }
+                }}
+                className="text-xs font-bold text-rose-600 hover:text-rose-800 flex items-center gap-1 bg-rose-50 hover:bg-rose-100 border border-rose-200 px-3 py-1.5 rounded-xl transition cursor-pointer"
+              >
+                <Trash2 size={14} /> <span>सभी हटाएं (Clear List)</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleAddCustomItem}
@@ -1318,14 +1481,34 @@ export default function CreateQuotationPage() {
                   <tr key={item.id || index} className={`hover:bg-slate-50/80 transition ${item.isUnknown ? 'bg-amber-50/50' : ''}`}>
                     <td className="p-3 text-center font-bold text-slate-400">{index + 1}</td>
                     
-                    {/* Item Name */}
-                    <td className="p-3">
-                      <input
-                        type="text"
-                        value={item.name}
-                        onChange={(e) => handleUpdateItemField(index, 'name', e.target.value)}
-                        className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-bold focus:ring-2 focus:ring-blue-500 outline-none text-slate-900 bg-white"
-                      />
+                    {/* Item Name + Inline Inventory Picker & Multi-Brand Candidates */}
+                    <td className="p-3 relative">
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={item.name}
+                          onFocus={() => setActiveRowPickerIdx(index)}
+                          onChange={(e) => {
+                            handleUpdateItemField(index, 'name', e.target.value);
+                            setActiveRowPickerIdx(index);
+                          }}
+                          placeholder="सामान का नाम लिखें या स्टॉक से चुनें..."
+                          className="w-full px-2.5 py-1.5 border border-slate-300 rounded-lg text-xs font-bold focus:ring-2 focus:ring-blue-500 outline-none text-slate-900 bg-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setActiveRowPickerIdx(activeRowPickerIdx === index ? null : index)}
+                          className={`px-2 py-1.5 rounded-lg text-[10px] font-black border shrink-0 cursor-pointer transition flex items-center gap-1 ${
+                            activeRowPickerIdx === index
+                              ? 'bg-indigo-600 text-white border-indigo-600'
+                              : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border-indigo-200'
+                          }`}
+                          title="अपने स्टॉक व ब्रांड्स में से मिलते-जुलते प्रोडक्ट व रेट चुनें"
+                        >
+                          <Search size={11} /> <span>चुनें</span>
+                        </button>
+                      </div>
+
                       <div className="flex items-center gap-1.5 flex-wrap mt-1 text-[10px]">
                         {item.rawName && item.rawName !== item.name && (
                           <span className="bg-indigo-50 text-indigo-700 border border-indigo-200 px-1.5 py-0.5 rounded font-semibold">
@@ -1336,10 +1519,126 @@ export default function CreateQuotationPage() {
                         {item.brand && <span className="bg-slate-100 text-slate-600 px-1.5 py-0.2 rounded font-semibold">{item.brand}</span>}
                         {item.isUnknown && (
                           <span className="bg-amber-200 text-amber-900 px-1.5 py-0.2 rounded-full font-bold flex items-center gap-0.5">
-                            <AlertCircle size={10} /> ⚠️ नया / रेट जांचें
+                            <AlertCircle size={10} /> ⚠️ स्टॉक से चुनें या रेट भरें
                           </span>
                         )}
                       </div>
+
+                      {/* 1-Click Quick Brand / Similar Product Rate Pills */}
+                      {(() => {
+                        const rowCands = Array.isArray(item.candidates) && item.candidates.length > 0
+                          ? item.candidates
+                          : findHardwareCandidates(item.rawName || item.name, products, { preferredBrand: selectedBrand, limit: 5 });
+                        if (!rowCands || rowCands.length === 0) return null;
+
+                        return (
+                          <div className="flex items-center gap-1 flex-wrap mt-1.5">
+                            {rowCands.slice(0, 3).map(cand => {
+                              const cRate = activeRateTier === 'B'
+                                ? Number(cand.wholesalePrice || Math.round((cand.sellingPrice || 0) * 0.95))
+                                : activeRateTier === 'C'
+                                ? Number(cand.dealerPrice || cand.p3Rate || Math.round((cand.sellingPrice || 0) * 0.9))
+                                : Number(cand.sellingPrice || 0);
+                              const isCurrent = String(item.productId || '') === String(cand._id || cand.id);
+                              return (
+                                <button
+                                  key={cand._id || cand.id || cand.name}
+                                  type="button"
+                                  onClick={() => handleAssignProductToRow(index, cand)}
+                                  className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold border transition cursor-pointer ${
+                                    isCurrent
+                                      ? 'bg-emerald-600 text-white border-emerald-600'
+                                      : 'bg-slate-50 hover:bg-indigo-50 text-slate-700 hover:text-indigo-800 border-slate-200'
+                                  }`}
+                                  title={`${cand.name} चुनें`}
+                                >
+                                  {cand.brand ? `[${cand.brand}] ` : ''}{cand.name.slice(0, 22)} • ₹{cRate}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        );
+                      })()}
+
+                      {/* Inline Searchable Inventory & Similar Products Picker Dropdown */}
+                      {activeRowPickerIdx === index && (() => {
+                        const qText = String(item.name || '').toLowerCase().trim();
+                        const baseCands = findHardwareCandidates(item.rawName || item.name, products, {
+                          preferredBrand: selectedBrand,
+                          limit: 8
+                        });
+                        const typedMatches = qText
+                          ? products.filter(p => {
+                              const nm = String(p.name || '').toLowerCase();
+                              const br = String(p.brand || '').toLowerCase();
+                              const words = qText.split(/\s+/).filter(w => w.length >= 2);
+                              return nm.includes(qText) || br.includes(qText) || (words.length > 0 && words.every(w => nm.includes(w) || br.includes(w)));
+                            }).slice(0, 12)
+                          : [];
+
+                        // Deduplicate typedMatches + AI candidates
+                        const seen = new Set();
+                        const combined = [];
+                        [...baseCands, ...typedMatches].forEach(p => {
+                          const pid = String(p._id || p.id || p.name);
+                          if (!seen.has(pid)) {
+                            seen.add(pid);
+                            combined.push(p);
+                          }
+                        });
+
+                        return (
+                          <div className="mt-2 p-2.5 bg-white border-2 border-indigo-400 rounded-2xl shadow-xl space-y-1.5 max-h-60 overflow-y-auto z-30 relative">
+                            <div className="flex items-center justify-between text-[10px] font-black text-indigo-800 border-b border-slate-100 pb-1">
+                              <span>📦 स्टॉक में से सही सामान व ब्रांड चुनें ({combined.length} मिले):</span>
+                              <button
+                                type="button"
+                                onClick={() => setActiveRowPickerIdx(null)}
+                                className="text-slate-400 hover:text-rose-600 cursor-pointer px-1"
+                              >
+                                ✕ बंद करें
+                              </button>
+                            </div>
+                            {combined.length === 0 ? (
+                              <p className="text-[11px] text-slate-400 py-2 text-center">
+                                कोई मिलता-जुलता उत्पाद नहीं मिला। ऊपर बॉक्स में दूसरा शब्द लिखकर खोजें।
+                              </p>
+                            ) : (
+                              combined.map(p => {
+                                const rA = Number(p.sellingPrice || p.salePrice || 0);
+                                const rB = Number(p.wholesalePrice || Math.round(rA * 0.95));
+                                const rC = Number(p.dealerPrice || p.p3Rate || Math.round(rA * 0.90));
+                                return (
+                                  <button
+                                    key={p._id || p.id || p.name}
+                                    type="button"
+                                    onClick={() => handleAssignProductToRow(index, p)}
+                                    className="w-full text-left p-2 rounded-xl hover:bg-indigo-50 border border-slate-100 hover:border-indigo-300 transition flex items-center justify-between gap-2 cursor-pointer"
+                                  >
+                                    <div className="min-w-0">
+                                      <div className="font-bold text-xs text-slate-900 truncate flex items-center gap-1.5">
+                                        <span>{p.name}</span>
+                                        {p.brand && (
+                                          <span className="px-1.5 py-0.2 rounded bg-purple-100 text-purple-800 text-[9px] font-black shrink-0">
+                                            {p.brand}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="text-[10px] text-slate-500">
+                                        {p.category || 'General'} • स्टॉक: {p.currentStock || 0} {p.unit || 'Pcs'}
+                                      </div>
+                                    </div>
+                                    <div className="text-right shrink-0 text-[10px] font-mono">
+                                      <span className="font-black text-emerald-700 block">A: ₹{rA}</span>
+                                      <span className="text-slate-500">B: ₹{rB} | C: ₹{rC}</span>
+                                    </div>
+                                  </button>
+                                );
+                              })
+                            )}
+                          </div>
+                        );
+                      })()}
                     </td>
 
                     {/* Quantity */}

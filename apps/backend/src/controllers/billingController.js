@@ -31,7 +31,7 @@ import { supabase } from "../config/supabase.js";
 import { getBillsFromSupabase, getBillByIdFromSupabase } from "../services/supabaseReadService.js";
 import { scanBillToEntry } from "../bill-scanner/index.js";
 import { parseBillMetadata, parseLineItems, parseStatementRows, parseStatementReport } from "../bill-scanner/ocrExtractor.js";
-import { findSmartHardwareMatch as sharedFindHardwareMatch } from "../../../../packages/shared/src/utils/hardwareProductMatcher.js";
+import { findSmartHardwareMatch as sharedFindHardwareMatch, findHardwareCandidates as sharedFindCandidates } from "../../../../packages/shared/src/utils/hardwareProductMatcher.js";
 
 export const createBill = async (req, res) => {
   try {
@@ -1232,13 +1232,15 @@ CRITICAL ZERO-HALLUCINATION RULES:
   "rawText": string
 }`;
 
+    const preferredBrand = String(req.body?.preferredBrand || req.body?.brand || "").trim();
+
     // Fetch product catalog and party list for tenant once to enable smart matching
     let productCatalog = [];
     let partyNamesList = [];
     if (req.companyId) {
       try {
         productCatalog = await Product.find({ companyId: req.companyId })
-          .select("_id name barcode sku aliases sellingPrice costPrice unit currentStock hsnCode")
+          .select("_id name brand category barcode sku aliases sellingPrice wholesalePrice dealerPrice p3Rate gstRate costPrice unit currentStock hsnCode")
           .lean();
       } catch (catErr) {
         console.warn("[parseBillImage] Catalog fetch note:", catErr.message);
@@ -1254,8 +1256,9 @@ CRITICAL ZERO-HALLUCINATION RULES:
       }
     }
 
-    // Enhanced Size-Aware Hardware & Plumbing Product Matcher (from @repo/shared)
-    const findSmartHardwareMatch = (rawItemName, catalog) => sharedFindHardwareMatch(rawItemName, catalog);
+    // Enhanced Size-Aware & Brand-Aware Hardware Matcher (from @repo/shared)
+    const findSmartHardwareMatch = (rawItemName, catalog) =>
+      sharedFindHardwareMatch(rawItemName, catalog, { preferredBrand });
 
     const parseSingleImage = async (b64) => {
       let mimeType = "image/jpeg";
@@ -1629,8 +1632,9 @@ Extract all visible fields according to the schema.`;
             const price = (it.price !== null && it.price !== undefined && !isNaN(it.price)) ? Number(it.price) : 0;
             const rawItemName = it.name.trim();
 
-            // Size & material guarded hardware match (NEVER matches wrong size/type!)
+            // Size & material guarded hardware match + multi-brand similar candidates
             const matchedProd = findSmartHardwareMatch(rawItemName, productCatalog);
+            const candidateProds = sharedFindCandidates(rawItemName, productCatalog, { preferredBrand, limit: 6 });
 
             const finalPrice = (price > 0)
               ? price
@@ -1642,7 +1646,7 @@ Extract all visible fields according to the schema.`;
 
             return {
               productId: matchedProd?._id || undefined,
-              // For quotation/slip review keep transparent match: catalog name when safely matched, verbatim parchi name otherwise
+              // Keep transparent match: catalog name when safely matched, verbatim parchi name otherwise
               name: matchedProd ? matchedProd.name : rawItemName,
               rawName: rawItemName,
               category: matchedProd?.category || "",
@@ -1653,6 +1657,18 @@ Extract all visible fields according to the schema.`;
               price: finalPrice,
               rate: finalPrice,
               total: total,
+              candidates: candidateProds.map(cp => ({
+                _id: cp._id,
+                name: cp.name,
+                brand: cp.brand || "",
+                category: cp.category || "",
+                sellingPrice: Number(cp.sellingPrice || 0),
+                wholesalePrice: Number(cp.wholesalePrice || 0),
+                dealerPrice: Number(cp.dealerPrice || cp.p3Rate || 0),
+                gstRate: Number(cp.gstRate || 0),
+                unit: cp.unit || "Pcs",
+                currentStock: Number(cp.currentStock || 0)
+              })),
               matchedCatalogItem: matchedProd ? {
                 id: matchedProd._id,
                 _id: matchedProd._id,
@@ -1661,6 +1677,8 @@ Extract all visible fields according to the schema.`;
                 brand: matchedProd.brand || "",
                 sellingPrice: matchedProd.sellingPrice || 0,
                 wholesalePrice: matchedProd.wholesalePrice || 0,
+                dealerPrice: matchedProd.dealerPrice || matchedProd.p3Rate || 0,
+                gstRate: matchedProd.gstRate || 0,
                 unit: matchedProd.unit || "Pcs",
                 currentStock: matchedProd.currentStock || 0
               } : null,
