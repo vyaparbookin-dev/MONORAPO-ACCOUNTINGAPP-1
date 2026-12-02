@@ -124,14 +124,27 @@ export const processAutoSavingsDebits = async (list, companyId, onExpenseAdded) 
     const savId = String(item._id || item.id || item.clientId || "");
 
     const existingInsts = Array.isArray(item.installments) ? [...item.installments] : [];
+    const seenInstMonths = new Set(
+      existingInsts.map(x => String(x.monthKey || String(x.date || "").slice(0, 7))).filter(m => /^\d{4}-\d{2}$/.test(m))
+    );
 
-    // Build month keys that are due: catch up missed months strictly after lastMonth up to currentMonthKey
-    const monthsToDebit = [];
-    if (lastMonth && /^\d{4}-\d{2}$/.test(lastMonth) && lastMonth < currentMonthKey) {
-      const [ly, lm] = lastMonth.split("-").map(Number);
-      let cursor = new Date(ly, lm, 1); // first day of month AFTER lastMonth
+    // Cutoff date before which installments ONLY belong to RD Passbook (NEVER added to Shop/Ghar Expenses)
+    const fallbackCutoff = item.createdAt ? toLocalDateStr(item.createdAt) : todayStr;
+    const cutoffDateStr = (/^\d{4}-\d{2}-\d{2}$/.test(String(item.expenseStartDate || "").slice(0, 10))
+      ? String(item.expenseStartDate).slice(0, 10)
+      : fallbackCutoff) || todayStr;
+
+    let workingItem = { ...item };
+    let itemModified = false;
+    let addedDeposit = 0;
+    let addedCount = 0;
+
+    // 1️⃣ Automatic Historical Passbook Sync from startDate up to (strictly before) cutoffDateStr — NO expenses generated
+    if (startDateStr && /^\d{4}-\d{2}-\d{2}$/.test(startDateStr) && item.autoPaidTillToday !== false) {
+      const [sY, sM] = startDateStr.split("-").map(Number);
+      let cursor = new Date(sY, sM - 1, 1);
       let guard = 0;
-      while (guard < 12) {
+      while (guard < 360) {
         guard++;
         const cy = cursor.getFullYear();
         const cm = cursor.getMonth();
@@ -139,30 +152,61 @@ export const processAutoSavingsDebits = async (list, companyId, onExpenseAdded) 
         if (mk > currentMonthKey) break;
         const daysInM = new Date(cy, cm + 1, 0).getDate();
         const clampedDue = Math.min(dueDay, daysInM);
-        if (mk < currentMonthKey || currentDay >= clampedDue) {
-          monthsToDebit.push({ year: cy, month: cm, monthKey: mk, dueDate: `${mk}-${String(clampedDue).padStart(2, "0")}` });
+        const dueDateStr = `${mk}-${String(clampedDue).padStart(2, "0")}`;
+
+        // Only pre-cutoff due dates that are on or before today
+        if (dueDateStr >= cutoffDateStr || dueDateStr > todayStr) {
+          cursor = new Date(cy, cm + 1, 1);
+          continue;
+        }
+        if (!seenInstMonths.has(mk)) {
+          seenInstMonths.add(mk);
+          const monthLabel = cursor.toLocaleDateString("hi-IN", { month: "short", year: "numeric" });
+          existingInsts.push({
+            id: `inst_hist_${savId}_${mk}`,
+            amount: instAmt,
+            date: dueDateStr,
+            monthKey: mk,
+            sourceOfFund: item.fundSource || "personal_funds",
+            notes: `📌 पूर्व संचित किस्त (${monthLabel} - खर्च से पहले)`,
+            isHistoricalPreCutoff: true,
+            isAutoDebited: false
+          });
+          addedCount++;
+          addedDeposit += instAmt;
+          itemModified = true;
+          hasChanges = true;
+          if (!workingItem.lastPaidDate || dueDateStr > String(workingItem.lastPaidDate).slice(0, 10)) {
+            workingItem.lastPaidDate = dueDateStr;
+          }
         }
         cursor = new Date(cy, cm + 1, 1);
       }
-    } else {
-      const daysInCurrentMonth = new Date(currentYear, currentMonth + 1, 0).getDate();
-      const clampedDueThisMonth = Math.min(dueDay, daysInCurrentMonth);
-      if (currentDay >= clampedDueThisMonth && lastMonth !== currentMonthKey) {
-        monthsToDebit.push({
-          year: currentYear,
-          month: currentMonth,
-          monthKey: currentMonthKey,
-          dueDate: `${currentMonthKey}-${String(clampedDueThisMonth).padStart(2, "0")}`
-        });
+      if (itemModified) {
+        existingInsts.sort((a, b) => String(a.date || "").localeCompare(String(b.date || "")));
       }
     }
 
-    if (monthsToDebit.length === 0) return item;
-
-    let workingItem = { ...item };
-    let itemModified = false;
-    let addedDeposit = 0;
-    let addedCount = 0;
+    // 2️⃣ Build post-cutoff month keys that are due (>= cutoffDateStr and <= todayStr) -> recorded in RD + Expenses
+    const monthsToDebit = [];
+    const scanStartDateStr = startDateStr && startDateStr > cutoffDateStr ? startDateStr : cutoffDateStr;
+    const [scanY, scanM] = scanStartDateStr.slice(0, 7).split("-").map(Number);
+    let scanCursor = new Date(scanY, scanM - 1, 1);
+    let scanGuard = 0;
+    while (scanGuard < 24) {
+      scanGuard++;
+      const cy = scanCursor.getFullYear();
+      const cm = scanCursor.getMonth();
+      const mk = `${cy}-${String(cm + 1).padStart(2, "0")}`;
+      if (mk > currentMonthKey) break;
+      const daysInM = new Date(cy, cm + 1, 0).getDate();
+      const clampedDue = Math.min(dueDay, daysInM);
+      const dueDate = `${mk}-${String(clampedDue).padStart(2, "0")}`;
+      if (dueDate >= cutoffDateStr && dueDate <= todayStr && (!lastMonth || mk > lastMonth || !seenInstMonths.has(mk))) {
+        monthsToDebit.push({ year: cy, month: cm, monthKey: mk, dueDate });
+      }
+      scanCursor = new Date(cy, cm + 1, 1);
+    }
 
     for (const target of monthsToDebit) {
       // Never double-charge if passbook already has an entry for this month
@@ -251,9 +295,9 @@ export const processAutoSavingsDebits = async (list, companyId, onExpenseAdded) 
 
     const existingSum = existingInsts.reduce((s, x) => s + Number(x.amount || 0), 0);
     const prevBaseTotal = Math.max(Number(item.totalDeposited || item.principalAmount || 0), Number(item.alreadyDepositedAmount || 0));
-    const newTotalDeposited = addedCount > 0 ? Math.max(prevBaseTotal + addedDeposit, existingSum) : prevBaseTotal;
+    const newTotalDeposited = Math.max(prevBaseTotal + (existingSum > prevBaseTotal ? 0 : addedDeposit), existingSum);
     const explicitPaidCount = Number(item.alreadyPaidCount || 0);
-    const newPaidCount = Math.max(explicitPaidCount + addedCount, existingInsts.length);
+    const newPaidCount = Math.max(explicitPaidCount, existingInsts.length);
 
     return {
       ...workingItem,
@@ -638,6 +682,7 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
     initialDeposit: "",
     interestRate: "",
     startDate: toLocalDateStr(),
+    expenseStartDate: toLocalDateStr(),
     tenureYears: "1",
     isOldOngoingAccount: false,
     autoPaidTillToday: true,
@@ -1064,6 +1109,7 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
 
     const isAutoDebitEnabled = formData.isAutoDebitEnabled !== false;
     const normalizedMember = normalizeRdFamilyMember(formData.classification || "personal", formData.familyMember);
+    const effectiveExpenseStart = formData.expenseStartDate || toLocalDateStr(selectedCompany?.createdAt || new Date());
 
     // Avoid double-charging current month on immediate reload when startDate->today payments are already recorded
     const now = new Date();
@@ -1075,6 +1121,7 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
       ...formData,
       companyId: currentCoId,
       familyMember: normalizedMember,
+      expenseStartDate: effectiveExpenseStart,
       isAutoDebitEnabled,
       dueDayOfMonth: dueDay,
       tenureYears,
@@ -1092,23 +1139,38 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
 
     setSaving(true);
     try {
+      const targetInfoForSave = resolveRdExpenseTarget(payload);
+      const splitHistoricalVsPostCutoff = (instList) => {
+        if (!Array.isArray(instList)) return [];
+        if (type === "FD" || !isAutoDebitEnabled || targetInfoForSave.skip) return instList;
+        return instList
+          .filter(x => String(x.date || "").slice(0, 10) < effectiveExpenseStart)
+          .map(x => ({ ...x, isHistoricalPreCutoff: true }));
+      };
+
       if (editingId) {
         const existing = savingsList.find(x => (x._id || x.id) === editingId);
         let updatedInsts = Array.isArray(existing?.installments) ? [...existing.installments] : [];
 
-        if (type !== "FD" && effectivePaidCount > 0 && instAmt > 0 && (updatedInsts.length < effectivePaidCount || computedTotal !== Number(existing?.totalDeposited))) {
-          updatedInsts = generatePastInstallments(payload.startDate, effectivePaidCount, instAmt, payload.fundSource, payload.dueDayOfMonth, computedTotal);
+        const cutoffChanged = String(existing?.expenseStartDate || "").slice(0, 10) !== effectiveExpenseStart;
+        if (type !== "FD" && effectivePaidCount > 0 && instAmt > 0 && (updatedInsts.length < effectivePaidCount || computedTotal !== Number(existing?.totalDeposited) || cutoffChanged)) {
+          const allGenerated = generatePastInstallments(payload.startDate, effectivePaidCount, instAmt, payload.fundSource, payload.dueDayOfMonth, computedTotal);
+          updatedInsts = splitHistoricalVsPostCutoff(allGenerated);
         }
 
-        const hasCurrentMonthInInst = updatedInsts.some(x => x.monthKey === curMonthKey || String(x.date || "").startsWith(curMonthKey));
-        const derivedLastAutoMonth = existing?.lastAutoDebitMonth || (hasCurrentMonthInInst ? curMonthKey : (effectivePaidCount >= elapsedMonths && elapsedMonths > 0 ? prevMonthKey : ""));
+        const preCutoffSum = updatedInsts.reduce((s, x) => s + Number(x.amount || 0), 0);
+        const keepFullPreExp = type === "FD" || !isAutoDebitEnabled || targetInfoForSave.skip;
+        const effectiveSavePaidCount = keepFullPreExp ? effectivePaidCount : updatedInsts.length;
+        const effectiveSaveTotal = keepFullPreExp ? computedTotal : preCutoffSum;
 
         const updatePayload = {
           ...payload,
-          lastAutoDebitMonth: derivedLastAutoMonth,
+          lastAutoDebitMonth: cutoffChanged ? "" : (existing?.lastAutoDebitMonth || ""),
           installments: updatedInsts,
-          totalDeposited: computedTotal,
-          currentValue: computedTotal
+          alreadyPaidCount: effectiveSavePaidCount,
+          alreadyDepositedAmount: effectiveSaveTotal,
+          totalDeposited: effectiveSaveTotal,
+          currentValue: effectiveSaveTotal
         };
 
         let serverSaved = null;
@@ -1124,7 +1186,7 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
         if (currentCoId) localStorage.setItem(`vb_local_savings_${currentCoId}`, JSON.stringify(local));
       } else {
         const clientId = "sav_" + Date.now();
-        const pastInstallments = type !== "FD" && effectivePaidCount > 0 && instAmt > 0
+        const rawPastInstallments = type !== "FD" && effectivePaidCount > 0 && instAmt > 0
           ? generatePastInstallments(payload.startDate, effectivePaidCount, instAmt, payload.fundSource, payload.dueDayOfMonth, computedTotal)
           : (type === "FD" && initDeposit > 0
               ? [{
@@ -1135,15 +1197,20 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
                 }]
               : []);
 
-        const hasCurrentMonthInInst = pastInstallments.some(x => x.monthKey === curMonthKey || String(x.date || "").startsWith(curMonthKey));
-        const derivedLastAutoMonth = hasCurrentMonthInInst ? curMonthKey : (effectivePaidCount >= elapsedMonths && elapsedMonths > 0 ? prevMonthKey : "");
+        const pastInstallments = splitHistoricalVsPostCutoff(rawPastInstallments);
+        const preCutoffSum = pastInstallments.reduce((s, x) => s + Number(x.amount || 0), 0);
+        const keepFullPreExp = type === "FD" || !isAutoDebitEnabled || targetInfoForSave.skip;
 
         const newRecord = {
           ...payload,
           _id: clientId,
           id: clientId,
           clientId,
-          lastAutoDebitMonth: derivedLastAutoMonth,
+          lastAutoDebitMonth: "",
+          alreadyPaidCount: keepFullPreExp ? effectivePaidCount : pastInstallments.length,
+          alreadyDepositedAmount: keepFullPreExp ? computedTotal : preCutoffSum,
+          totalDeposited: keepFullPreExp ? computedTotal : preCutoffSum,
+          currentValue: keepFullPreExp ? computedTotal : preCutoffSum,
           createdAt: new Date().toISOString(),
           status: "ACTIVE",
           installments: pastInstallments
@@ -1200,6 +1267,7 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
       initialDeposit: String(item.initialDeposit || ""),
       interestRate: String(item.interestRate || ""),
       startDate: sDate,
+      expenseStartDate: item.expenseStartDate ? String(item.expenseStartDate).slice(0, 10) : toLocalDateStr(item.createdAt || selectedCompany?.createdAt || new Date()),
       tenureYears: tYrs,
       isOldOngoingAccount: effectivePaid > 0,
       autoPaidTillToday: effectivePaid >= elapsed,
@@ -1232,6 +1300,7 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
       initialDeposit: "",
       interestRate: "",
       startDate: today,
+      expenseStartDate: toLocalDateStr(selectedCompany?.createdAt || new Date()),
       tenureYears: "1",
       isOldOngoingAccount: false,
       autoPaidTillToday: true,
@@ -2554,6 +2623,24 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
                         />
                         <span>✅ शुरुआत से आज तक सभी {elapsedMonths} किस्तें भरी जा चुकी हैं</span>
                       </label>
+
+                      {/* Expense Cutoff Date (खाता/खर्च जुड़ने की शुरुआत तारीख) */}
+                      <div className="bg-white/90 p-2 rounded-xl border border-amber-300/80 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="text-[11px] font-black text-slate-800">
+                            📅 किस तारीख से खर्च (Ghar/Shop) में जोड़ें:
+                          </label>
+                          <input
+                            type="date"
+                            value={formData.expenseStartDate || toLocalDateStr()}
+                            onChange={e => setFormData(prev => ({ ...prev, expenseStartDate: e.target.value }))}
+                            className="text-xs font-black px-2 py-1 rounded-lg border border-amber-300 bg-amber-50/40 text-slate-900"
+                          />
+                        </div>
+                        <p className="text-[10px] text-slate-600 font-medium leading-snug">
+                          💡 इस तारीख से पहले की पुरानी किस्तें केवल आपकी RD पासबुक व कुल जमा में दिखेंगी (पुराना खर्च/गल्ला माइनस नहीं होगा)। इस तारीख के बाद हर माह तय दिन को किस्त स्वतः आपके चुने खर्च में जुड़ेगी।
+                        </p>
+                      </div>
 
                       <button
                         type="button"

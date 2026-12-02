@@ -132,6 +132,14 @@ const savingsSchema = new mongoose.Schema(
       type: String,
       default: "",
     },
+    expenseStartDate: {
+      type: String,
+      default: "",
+    },
+    autoPaidTillToday: {
+      type: Boolean,
+      default: true,
+    },
     sourceOfFunds: {
       type: String,
       enum: ["shop_cash", "business_salary", "business_capital", "personal_funds", "bank_transfer"],

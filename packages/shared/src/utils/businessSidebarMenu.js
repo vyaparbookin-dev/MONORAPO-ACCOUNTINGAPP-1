@@ -54,24 +54,24 @@ export const getBusinessSidebarMenu = (company) => {
             ? '⚡ Barcode POS & Scanner'
             : '⚡ Fast POS';
 
-  const inventoryLabel = mode.isRestaurant
-    ? '🥘 Recipe BOM & Stock'
-    : mode.isGamezone
-      ? '🎁 Prize & Token Inventory'
-      : mode.isBanquet
-        ? '🍽️ Crockery & Event Assets'
-        : mode.isService
-          ? '🧴 Salon Products & Stock'
-          : mode.isGarments
-            ? '👗 Size / Color Matrix Stock'
-            : mode.isKirana
-              ? '📦 FMCG Stock & Expiry'
-              : mode.isPharma
-                ? '📦 Medicine Stock (Inventory)'
-                : mode.isElectronics
-                  ? '📦 Phones & Accessories Stock'
-                  : mode.isHardware
-                    ? '📦 Hardware & Electrical Stock'
+  const inventoryLabel = mode.isHardware
+    ? '📦 Hardware & Electrical Stock'
+    : mode.isRestaurant
+      ? '🥘 Recipe BOM & Stock'
+      : mode.isGamezone
+        ? '🎁 Prize & Token Inventory'
+        : mode.isBanquet
+          ? '🍽️ Crockery & Event Assets'
+          : mode.isService
+            ? '🧴 Salon Products & Stock'
+            : mode.isGarments
+              ? '👗 Size / Color Matrix Stock'
+              : mode.isKirana
+                ? '📦 FMCG Stock & Expiry'
+                : mode.isPharma
+                  ? '📦 Medicine Stock (Inventory)'
+                  : mode.isElectronics
+                    ? '📦 Phones & Accessories Stock'
                     : '📦 Inventory & Stock';
 
   const partyLabel = mode.isRestaurant
@@ -126,7 +126,6 @@ export const getBusinessSidebarMenu = (company) => {
   }
 
   add({ iconKey: 'ShoppingCart', label: posLabel, href: '/fast-pos', color: 'text-amber-500', roles: BASE_ROLES_ALL });
-  add({ iconKey: 'Mic', label: '🎤 Voice Hub (बोलकर बिल/खाता)', href: '/voice-assistant', color: 'text-indigo-400', roles: BASE_ROLES_ALL });
 
   // 2. Sales, B2B, Quotations & Returns
   add({ iconKey: 'FileText', label: billingLabel, href: '/billing', color: 'text-green-500', roles: BASE_ROLES_ALL });
@@ -139,12 +138,9 @@ export const getBusinessSidebarMenu = (company) => {
     add({ iconKey: 'Receipt', label: quotationLabel, href: '/quotations', color: 'text-orange-500', roles: BASE_ROLES_MGMT });
   }
 
-  add({ iconKey: 'RotateCcw', label: '↩️ Sales & Purchase Return', href: '/billing/return', color: 'text-rose-400', roles: BASE_ROLES_MGMT });
-
   // 3. Inventory, Purchases, Batch/Dimensions & Godown Transfers
   add({ iconKey: 'Package', label: inventoryLabel, href: '/inventory', color: 'text-purple-500', roles: BASE_ROLES_MGMT });
   add({ iconKey: 'Inbox', label: '📥 Purchase Entry (खरीद)', href: '/inventory/purchase', color: 'text-teal-400', roles: BASE_ROLES_MGMT });
-  add({ iconKey: 'Layers', label: '🗂️ Categories & Brands', href: '/inventory/categories', color: 'text-violet-400', roles: BASE_ROLES_MGMT });
 
   if (mode.isHardware) {
     add({ iconKey: 'PenTool', label: '📐 Dimensions & Cut-Loss Batch', href: '/inventory/batch', color: 'text-orange-600', roles: BASE_ROLES_MGMT });
@@ -159,8 +155,13 @@ export const getBusinessSidebarMenu = (company) => {
     add({ iconKey: 'BarChart3', label: '📈 Best Seller Matrix', href: '/inventory/analytics', color: 'text-blue-500', roles: BASE_ROLES_MGMT });
   }
 
-  // 4. Parties & Customer Loyalty / Promotions
+  // 4. Parties, Supplier Ledger & Sitewise Tracking
   add({ iconKey: 'Users', label: partyLabel, href: '/parties', color: 'text-blue-400', roles: BASE_ROLES_ALL });
+
+  if (mode.isHardware) {
+    add({ iconKey: 'Briefcase', label: '🏭 सप्लायर लेज़र (Supplier Khata)', href: '/reports/supplier-ledger', color: 'text-rose-400', roles: BASE_ROLES_MGMT });
+    add({ iconKey: 'Building2', label: '🏗️ साइट-वाइज़ प्रोजेक्ट बिक्री (Sitewise)', href: '/reports/sitewise', color: 'text-amber-400', roles: BASE_ROLES_MGMT });
+  }
 
   if (mode.isGamezone) {
     add({ iconKey: 'ShieldCheck', label: '🏆 VIP Players & Wallets', href: '/membership', color: 'text-teal-400', roles: BASE_ROLES_ALL });
@@ -168,7 +169,7 @@ export const getBusinessSidebarMenu = (company) => {
     add({ iconKey: 'ShieldCheck', label: '👑 VIP Club & Packages', href: '/membership', color: 'text-teal-400', roles: BASE_ROLES_ALL });
   }
 
-  if (mode.isRestaurant || mode.isKirana || mode.isGarments) {
+  if ((mode.isRestaurant || mode.isKirana || mode.isGarments) && !mode.isHardware) {
     add({ iconKey: 'Gift', label: '🏷️ Offers & Coupons', href: '/coupons', color: 'text-pink-500', roles: BASE_ROLES_MGMT });
   }
 
@@ -183,15 +184,13 @@ export const getBusinessSidebarMenu = (company) => {
   add({ iconKey: 'DollarSign', label: expenseLabel, href: '/expenses', color: 'text-orange-500', roles: BASE_ROLES_MGMT });
   add({ iconKey: 'UserCheck', label: staffLabel, href: '/salary/attendance', color: 'text-emerald-500', roles: BASE_ROLES_MGMT });
 
-  // 6. Accounting Reports & AI Copilot
+  // 6. Accounting Reports & AI Copilot (strictly 1 Balance Sheet + distinct Trial Balance)
   add({ iconKey: 'BarChart3', label: '📈 All Reports Hub', href: '/reports', color: 'text-sky-400', roles: BASE_ROLES_MGMT });
   add({ iconKey: 'DollarSign', label: '📊 Sales & Profit/Loss', href: '/reports/profitloss', color: 'text-emerald-400', roles: BASE_ROLES_ADMIN });
   add({ iconKey: 'Scale', label: '⚖️ तुलन पत्र (Balance Sheet)', href: '/reports/balancesheet', color: 'text-indigo-400', roles: BASE_ROLES_MGMT });
-  add({ iconKey: 'Scale', label: '⚖️ तलपट (Trial Balance)', href: '/reports/trialbalance', color: 'text-teal-400', roles: BASE_ROLES_MGMT });
+  add({ iconKey: 'Calculator', label: '🧮 तलपट / खाता मिलान (Trial Balance)', href: '/reports/trialbalance', color: 'text-teal-400', roles: BASE_ROLES_MGMT });
   add({ iconKey: 'BookOpen', label: '📖 Day Book Ledger', href: '/reports/daybook', color: 'text-rose-400', roles: BASE_ROLES_ADMIN });
-
   add({ iconKey: 'FileText', label: '📑 GST Tax Reports', href: '/reports/gst', color: 'text-blue-500', roles: BASE_ROLES_ADMIN });
-
   add({ iconKey: 'Bot', label: '🤖 AI मुनीम जी Advisor', href: '/ai-advisor', color: 'text-purple-400', roles: BASE_ROLES_ALL });
 
   return items;

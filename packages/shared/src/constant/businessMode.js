@@ -6,15 +6,15 @@
 
 export const BUSINESS_MODULE_OPTIONS = [
   { id: 'restaurant', label: 'Restaurant & Cafe', aliases: ['restaurant', 'cafe', 'food', 'dine', 'dhaba', 'bakery', 'sweet', 'canteen'] },
-  { id: 'hardware', label: 'Hardware & Electricals', aliases: ['hardwareelectrical', 'hardware', 'electrical', 'paint', 'sanitary', 'plywood', 'building', 'steel', 'tile', 'marble', 'cement', 'tmt', 'pipe', 'plumbing'] },
+  { id: 'hardware', label: 'Hardware & Electricals', aliases: ['hardwareelectrical', 'hardware', 'electrical', 'electric', 'wire', 'cable', 'switchgear', 'paint', 'sanitary', 'plywood', 'building', 'steel', 'tile', 'marble', 'cement', 'tmt', 'pipe', 'plumbing'] },
   { id: 'gamezone', label: 'Gamezone & FEC', aliases: ['gamezone', 'arcade', 'gaming', 'bowling', 'vr', 'trampoline'] },
-  { id: 'supermarket', label: 'Supermarket & Grocery', aliases: ['supermarket', 'grocery', 'kirana', 'fmcg', 'provisions', 'retail'] },
+  { id: 'supermarket', label: 'Supermarket & Grocery', aliases: ['supermarket', 'grocery', 'kirana', 'fmcg', 'provisions'] },
   { id: 'electronics', label: 'Electronics & Mobile', aliases: ['electronics', 'mobile', 'computer', 'appliance', 'cctv'] },
   { id: 'garments', label: 'Garments & Fashion', aliases: ['garments', 'fashion', 'textile', 'cloth', 'footwear', 'shoe', 'apparel', 'boutique', 'saree', 'readymade'] },
   { id: 'banquet', label: 'Banquet & Events', aliases: ['banquet', 'events', 'hotel', 'wedding', 'party hall', 'resort'] },
   { id: 'pharma', label: 'Pharma & Healthcare', aliases: ['pharma', 'healthcare', 'medical', 'chemist', 'medicine', 'drug'] },
   { id: 'service', label: 'Salon & Services', aliases: ['salon', 'spa', 'beauty', 'parlour', 'service', 'consultant'] },
-  { id: 'general', label: 'General Trade', aliases: ['general', 'trading', 'wholesale', 'distribution', 'core', 'multi-industry'] }
+  { id: 'general', label: 'General Trade', aliases: ['general', 'trading', 'wholesale', 'distribution', 'core', 'multi-industry', 'retail'] }
 ];
 
 const extractIndustryText = (company) => {
@@ -23,9 +23,16 @@ const extractIndustryText = (company) => {
     parts.push(typeof company.industryType === 'string' ? company.industryType : (company.industryType?.name || ''));
   }
   if (Array.isArray(company?.businessType)) {
-    parts.push(company.businessType.join(' '));
+    // Ignore legacy generic fallback 'retail' when industryType already identifies the real vertical
+    const filteredBt = company.businessType.filter(
+      (b) => !(parts.length > 0 && String(b || '').trim().toLowerCase() === 'retail')
+    );
+    parts.push(filteredBt.join(' '));
   } else if (company?.businessType) {
-    parts.push(typeof company.businessType === 'string' ? company.businessType : (company.businessType?.name || ''));
+    const btStr = typeof company.businessType === 'string' ? company.businessType : (company.businessType?.name || '');
+    if (!(parts.length > 0 && btStr.trim().toLowerCase() === 'retail')) {
+      parts.push(btStr);
+    }
   }
   if (company?.businessDescription) {
     parts.push(String(company.businessDescription));
@@ -66,115 +73,136 @@ export const hasLinkedModule = (company, moduleId) => {
 
 export const getBusinessMode = (selectedCompany) => {
   const ind = extractIndustryText(selectedCompany);
-  const moduleList = getCompanyModuleList(selectedCompany);
+  const explicitRaw = Array.isArray(selectedCompany?.modulesEnabled)
+    ? selectedCompany.modulesEnabled
+    : Array.isArray(selectedCompany?.activeModules)
+      ? selectedCompany.activeModules
+      : Array.isArray(selectedCompany?.linkedModules)
+        ? selectedCompany.linkedModules
+        : [];
+  const explicitModules = explicitRaw.map((m) => String(m || '').trim().toLowerCase()).filter(Boolean);
+  const hasExplicitSet = explicitModules.length > 0;
+  const moduleList = hasExplicitSet ? [...new Set(explicitModules)] : getCompanyModuleList(selectedCompany);
   const hasExplicit = (id) => moduleList.includes(id);
+
+  // When explicit modulesEnabled were chosen on the company (e.g. ["hardware"]), never let unrelated
+  // legacy industry/description keywords (like stale "fmcg"/"retail") inject unselected vertical modules.
+  const matchText = hasExplicitSet ? moduleList.join(' ') : ind;
 
   const isGarments =
     hasExplicit('garments') ||
-    ind.includes('garment') ||
-    ind.includes('textile') ||
-    ind.includes('cloth') ||
-    ind.includes('fashion') ||
-    ind.includes('footwear') ||
-    ind.includes('shoe') ||
-    ind.includes('apparel') ||
-    ind.includes('boutique') ||
-    ind.includes('saree') ||
-    ind.includes('readymade');
+    matchText.includes('garment') ||
+    matchText.includes('textile') ||
+    matchText.includes('cloth') ||
+    matchText.includes('fashion') ||
+    matchText.includes('footwear') ||
+    matchText.includes('shoe') ||
+    matchText.includes('apparel') ||
+    matchText.includes('boutique') ||
+    matchText.includes('saree') ||
+    matchText.includes('readymade');
 
   const isHardware =
     hasExplicit('hardware') ||
     hasExplicit('hardwareelectrical') ||
     hasExplicit('electrical') ||
-    ind.includes('hardwareelectrical') ||
-    ind.includes('hardware') ||
-    ind.includes('electrical') ||
-    ind.includes('paint') ||
-    ind.includes('sanitary') ||
-    ind.includes('building') ||
-    ind.includes('plywood') ||
-    ind.includes('steel') ||
-    ind.includes('tile') ||
-    ind.includes('marble') ||
-    ind.includes('cement') ||
-    ind.includes('tmt') ||
-    ind.includes('plumbing');
+    matchText.includes('hardwareelectrical') ||
+    matchText.includes('hardware') ||
+    matchText.includes('electrical') ||
+    matchText.includes('electric') ||
+    matchText.includes('wire') ||
+    matchText.includes('switchgear') ||
+    matchText.includes('paint') ||
+    matchText.includes('sanitary') ||
+    matchText.includes('building') ||
+    matchText.includes('plywood') ||
+    matchText.includes('steel') ||
+    matchText.includes('tile') ||
+    matchText.includes('marble') ||
+    matchText.includes('cement') ||
+    matchText.includes('tmt') ||
+    matchText.includes('plumbing');
 
   const isPharma =
     hasExplicit('pharma') ||
-    ind.includes('pharma') ||
-    ind.includes('medical') ||
-    ind.includes('chemist') ||
-    ind.includes('medicine') ||
-    ind.includes('drug') ||
-    ind.includes('healthcare');
+    matchText.includes('pharma') ||
+    matchText.includes('medical') ||
+    matchText.includes('chemist') ||
+    matchText.includes('medicine') ||
+    matchText.includes('drug') ||
+    matchText.includes('healthcare');
 
   const isKirana =
     hasExplicit('supermarket') ||
     hasExplicit('kirana') ||
-    ind.includes('kirana') ||
-    ind.includes('grocery') ||
-    ind.includes('supermarket') ||
-    ind.includes('fmcg') ||
-    ind.includes('provisions');
+    hasExplicit('fmcg') ||
+    (!hasExplicitSet && !isHardware && (
+      matchText.includes('kirana') ||
+      matchText.includes('grocery') ||
+      matchText.includes('supermarket') ||
+      matchText.includes('fmcg') ||
+      matchText.includes('provisions')
+    ));
 
-  const isCafe = !isKirana && (ind === 'cafe' || ind.includes('coffee shop') || ind.includes('tea bar'));
+  const isCafe = !isKirana && (matchText === 'cafe' || matchText.includes('coffee shop') || matchText.includes('tea bar'));
 
   const isRestaurant =
     (!isKirana &&
       (hasExplicit('restaurant') ||
-        ind.includes('restaurant') ||
-        ind.includes('dhaba') ||
-        ind.includes('canteen') ||
-        ind.includes('dine_in') ||
-        ind.includes('food_court') ||
-        ind.includes('fast_food_restaurant') ||
-        ind.includes('bakery') ||
-        ind.includes('sweet') ||
-        ind.includes('kitchen') ||
-        ind.includes('food') ||
-        ind === 'cafe')) ||
+        matchText.includes('restaurant') ||
+        matchText.includes('dhaba') ||
+        matchText.includes('canteen') ||
+        matchText.includes('dine_in') ||
+        matchText.includes('food_court') ||
+        matchText.includes('fast_food_restaurant') ||
+        matchText.includes('bakery') ||
+        matchText.includes('sweet') ||
+        matchText.includes('kitchen') ||
+        matchText.includes('food') ||
+        matchText === 'cafe')) ||
     isCafe;
 
   const isGamezone =
     hasExplicit('gamezone') ||
-    ind.includes('gamezone') ||
-    ind.includes('arcade') ||
-    ind.includes('gaming') ||
-    ind.includes('bowling') ||
-    ind.includes('vr') ||
-    ind.includes('trampoline');
+    matchText.includes('gamezone') ||
+    matchText.includes('arcade') ||
+    matchText.includes('gaming') ||
+    matchText.includes('bowling') ||
+    matchText.includes('vr') ||
+    matchText.includes('trampoline');
 
   const isBanquet =
     hasExplicit('banquet') ||
-    ind.includes('banquet') ||
-    ind.includes('marriage hall') ||
-    ind.includes('party hall') ||
-    ind.includes('hotel') ||
-    ind.includes('resort');
+    matchText.includes('banquet') ||
+    matchText.includes('marriage hall') ||
+    matchText.includes('party hall') ||
+    matchText.includes('hotel') ||
+    matchText.includes('resort');
 
   const isElectronics =
     hasExplicit('electronics') ||
-    ind.includes('electronic') ||
-    ind.includes('mobile') ||
-    ind.includes('computer') ||
-    ind.includes('appliance') ||
-    ind.includes('cctv');
+    (!hasExplicitSet && (
+      matchText.includes('electronic') ||
+      matchText.includes('mobile') ||
+      matchText.includes('computer') ||
+      matchText.includes('appliance') ||
+      matchText.includes('cctv')
+    ));
 
   const isService =
     hasExplicit('service') ||
-    ind.includes('salon') ||
-    ind.includes('parlour') ||
-    ind.includes('spa') ||
-    ind.includes('beauty') ||
-    ind.includes('consultant');
+    matchText.includes('salon') ||
+    matchText.includes('parlour') ||
+    matchText.includes('spa') ||
+    matchText.includes('beauty') ||
+    matchText.includes('consultant');
 
   const isJewellery =
     hasExplicit('jewellery') ||
-    ind.includes('jewellery') ||
-    ind.includes('jewelry') ||
-    ind.includes('goldsmith') ||
-    ind.includes('silver');
+    matchText.includes('jewellery') ||
+    matchText.includes('jewelry') ||
+    matchText.includes('goldsmith') ||
+    matchText.includes('silver');
 
   const isGeneral =
     !isGarments &&

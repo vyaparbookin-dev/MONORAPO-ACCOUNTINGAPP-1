@@ -719,7 +719,7 @@ export const mapSupabaseCompanyToCompany = (row) => {
     ? row.business_type
     : typeof row.business_type === "string" && row.business_type.trim()
       ? row.business_type.split(",").map((s) => s.trim()).filter(Boolean)
-      : ["retail"];
+      : [row.industry_type || "general"];
   const vbMeta = row.whatsapp_settings?._vbMeta || {};
   return {
     _id: row.id,

@@ -31,7 +31,7 @@ export const addCompany = async (req, res) => {
       ? restBody.businessType.filter(Boolean)
       : restBody.businessType
         ? [String(restBody.businessType).trim()]
-        : (normalizedModules.length > 0 ? normalizedModules : [cleanIndustry || "retail"]);
+        : (normalizedModules.length > 0 ? normalizedModules : [cleanIndustry || "general"]);
 
     const companyData = {
       ...restBody,
@@ -40,7 +40,7 @@ export const addCompany = async (req, res) => {
       industryType: normalizedModules.length > 0 && (!cleanIndustry || cleanIndustry === "general" || cleanIndustry === "multi-industry")
         ? normalizedModules.join(", ")
         : cleanIndustry,
-      businessType: normalizedBusinessType.length > 0 ? normalizedBusinessType : ["retail"],
+      businessType: normalizedBusinessType.length > 0 ? normalizedBusinessType : [cleanIndustry || "general"],
       ownerName: restBody.ownerName || req.user?.name || "Owner",
       ownerEmail: isRealUserEmail ? rawEmail : (restBody.ownerEmail || ""),
       officeContacts: normalizeOfficeContacts(officeContacts),

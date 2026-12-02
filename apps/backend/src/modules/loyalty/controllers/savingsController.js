@@ -50,6 +50,12 @@ const normalizeSavingsPayload = (raw = {}) => {
 
   data.familyMember = normalizeFamilyMemberForSavings(cls, data.familyMember);
   data.skipExpenseLogging = Boolean(data.skipExpenseLogging);
+  if (data.expenseStartDate) {
+    data.expenseStartDate = String(data.expenseStartDate).slice(0, 10);
+  }
+  if (data.autoPaidTillToday === undefined) {
+    data.autoPaidTillToday = sType !== "FD";
+  }
   if (!data.expenseTarget) {
     data.expenseTarget = data.skipExpenseLogging
       ? "no_expense"

@@ -242,6 +242,7 @@ export default function DashboardLayout() {
     Mic,
     RotateCcw,
     Layers,
+    Calculator,
   };
 
   const getMenuForBusiness = (company) =>
