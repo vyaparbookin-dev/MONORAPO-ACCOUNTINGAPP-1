@@ -1,4 +1,5 @@
 import PDFDocument from 'pdfkit';
+import { getCompanyBrandInfo } from './companyContacts.js';
 
 // Helper function to format currency
 const formatCurrency = (amount) => {
@@ -31,11 +32,12 @@ export const generateInvoicePDF = (billData, companyData, res) => {
 
 function generateHeader(doc, company) {
   let textLeft = 50;
+  const brand = getCompanyBrandInfo(company);
 
-  if (company?.logo) {
+  if (brand.logo) {
     try {
       // Draw logo if exists (Base64)
-      doc.image(company.logo, 50, 45, { width: 50, height: 50 });
+      doc.image(brand.logo, 50, 45, { width: 50, height: 50 });
       textLeft = 115; // Shift text to the right side of the logo
     } catch (err) {
       console.error("Error drawing logo:", err.message);
@@ -44,7 +46,11 @@ function generateHeader(doc, company) {
 
   doc
     .fontSize(20)
-    .text(company?.name || 'Your Company', textLeft, 57)
+    .text(brand.brandName || 'Your Company', textLeft, 50);
+  if (brand.legalSubline) {
+    doc.fontSize(9).text(brand.legalSubline, textLeft, 74);
+  }
+  doc
     .fontSize(10)
     .text(company?.address || '123 Main St, Your City', 200, 65, { align: 'right' })
     .text(company?.email || 'company@example.com', 200, 80, { align: 'right' })

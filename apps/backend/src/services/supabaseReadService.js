@@ -695,10 +695,13 @@ export const mapSupabaseCompanyToCompany = (row) => {
     : typeof row.business_type === "string" && row.business_type.trim()
       ? row.business_type.split(",").map((s) => s.trim()).filter(Boolean)
       : ["retail"];
+  const vbMeta = row.whatsapp_settings?._vbMeta || {};
   return {
     _id: row.id,
     id: row.id,
     name: row.name,
+    legalName: vbMeta.legalName || "",
+    tradeName: vbMeta.tradeName || "",
     email: row.email || "",
     phone: row.phone_number || "",
     address: row.address || "",
@@ -707,6 +710,7 @@ export const mapSupabaseCompanyToCompany = (row) => {
     upiId: row.upi_id || "",
     businessType: bTypes,
     industryType: row.industry_type || "",
+    modulesEnabled: Array.isArray(vbMeta.modulesEnabled) ? vbMeta.modulesEnabled : [],
     gstType: row.gst_type || "regular",
     ownershipType: row.ownership_type || "Proprietorship",
     enableGst: row.enable_gst !== false,

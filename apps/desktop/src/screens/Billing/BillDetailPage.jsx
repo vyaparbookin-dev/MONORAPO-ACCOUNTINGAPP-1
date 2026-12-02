@@ -6,7 +6,7 @@ import { useCompany } from "../../contexts/CompanyContext";
 import { useLanguage } from "../../contexts/LanguageContext";
 import { ShieldCheck, KeyRound } from "lucide-react";
 import UdharOtpVerificationModal from "../../components/modals/UdharOtpVerificationModal";
-import { formatCompanyContactsWhatsApp, formatCompanyContactsInline } from "@repo/shared";
+import { formatCompanyContactsWhatsApp, formatCompanyContactsInline, getCompanyBrandInfo } from "@repo/shared";
 
 export default function BillDetailPage({ bill: propBill, onBack }) {
   const { id } = useParams();
@@ -90,9 +90,26 @@ export default function BillDetailPage({ bill: propBill, onBack }) {
       
       <div className="flex justify-between items-start mb-6 border-b pb-6">
         <div>
-          {selectedCompany?.name && (
-            <p className="text-sm font-black text-slate-800">{selectedCompany.name}</p>
-          )}
+          {(() => {
+            const brand = getCompanyBrandInfo(selectedCompany);
+            return (
+              <div className="mb-1 flex items-center gap-2.5">
+                {brand.logo && (
+                  <img src={brand.logo} alt="" className="w-10 h-10 rounded-lg object-cover border border-slate-200" />
+                )}
+                <div>
+                  {brand.brandName && <p className="text-sm font-black text-slate-900">{brand.brandName}</p>}
+                  {(brand.hasDistinctLegal || brand.gstNumber) && (
+                    <p className="text-[11px] font-semibold text-indigo-700">
+                      {brand.hasDistinctLegal ? `Operated by: ${brand.legalName}` : ""}
+                      {brand.hasDistinctLegal && brand.gstNumber ? " • " : ""}
+                      {brand.gstNumber ? `GSTIN: ${brand.gstNumber}` : ""}
+                    </p>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
           {formatCompanyContactsInline(selectedCompany) && (
             <p className="text-xs font-semibold text-slate-600 mb-1">
               📞 {formatCompanyContactsInline(selectedCompany)}

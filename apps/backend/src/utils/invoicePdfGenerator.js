@@ -1,6 +1,6 @@
 import PDFDocument from 'pdfkit';
 import QRCode from 'qrcode';
-import { formatCompanyContactsInline } from './companyContacts.js';
+import { formatCompanyContactsInline, getCompanyBrandInfo } from './companyContacts.js';
 
 export const generateInvoicePdf = async (invoiceData, companyData, res) => {
   const doc = new PDFDocument({ margin: 50 });
@@ -14,13 +14,17 @@ export const generateInvoicePdf = async (invoiceData, companyData, res) => {
   const themeColor = companyData.invoiceThemeColor || '#007bff'; // Default blue
   const templateType = companyData.invoiceTemplateType || 'classic';
   const contactText = formatCompanyContactsInline(companyData) || companyData.phone || 'N/A';
+  const brandInfo = getCompanyBrandInfo(companyData);
 
   if (templateType === 'modern') {
     // --- MODERN TEMPLATE ---
-    doc.rect(0, 0, doc.page.width, 110).fill(themeColor);
-    doc.fillColor('#ffffff').fontSize(24).text(companyData.name, 50, 30);
-    doc.fontSize(10).text(companyData.address || 'Address N/A', 50, 60);
-    doc.fontSize(9).text(`Contact: ${contactText}`, 50, 75);
+    doc.rect(0, 0, doc.page.width, 120).fill(themeColor);
+    doc.fillColor('#ffffff').fontSize(22).text(brandInfo.brandName, 50, 25);
+    if (brandInfo.legalSubline) {
+      doc.fontSize(9).text(brandInfo.legalSubline, 50, 52);
+    }
+    doc.fontSize(10).text(companyData.address || 'Address N/A', 50, 68);
+    doc.fontSize(9).text(`Contact: ${contactText}`, 50, 84);
     
     doc.fillColor(themeColor).fontSize(20).text("INVOICE", 450, 30, { align: 'right' });
     doc.fillColor('#ffffff').fontSize(10).text(`Bill No: ${invoiceData.billNumber}`, 450, 60, { align: 'right' });
@@ -59,8 +63,11 @@ export const generateInvoicePdf = async (invoiceData, companyData, res) => {
     doc.fillColor('#000000').fontSize(26).text("INVOICE", 50, 50);
     doc.fontSize(10).fillColor('#666').text(`Invoice Number: ${invoiceData.billNumber}`, 50, 80);
     doc.text(`Date: ${new Date(invoiceData.date || invoiceData.createdAt).toLocaleDateString()}`, 50, 95);
-    doc.fontSize(14).fillColor(themeColor).text(companyData.name, 400, 50, { align: 'right' });
-    doc.fontSize(10).fillColor('#666').text(companyData.address || '', 400, 70, { align: 'right' });
+    doc.fontSize(14).fillColor(themeColor).text(brandInfo.brandName, 400, 50, { align: 'right' });
+    if (brandInfo.legalSubline) {
+      doc.fontSize(8).fillColor('#555').text(brandInfo.legalSubline, 360, 68, { align: 'right' });
+    }
+    doc.fontSize(10).fillColor('#666').text(companyData.address || '', 400, 82, { align: 'right' });
     doc.moveDown(3);
     doc.fontSize(12).fillColor('#000').text("Bill To:", 50, 140);
     doc.fontSize(10).fillColor('#444').text(invoiceData.customerName, 50, 160);
@@ -86,13 +93,24 @@ export const generateInvoicePdf = async (invoiceData, companyData, res) => {
 
   } else {
     // --- CLASSIC TEMPLATE (Default) ---
+    let textLeft = 50;
+    if (brandInfo.logo) {
+      try {
+        doc.image(brandInfo.logo, 50, 46, { width: 48, height: 48 });
+        textLeft = 108;
+      } catch (e) {}
+    }
     doc.fillColor('#333')
        .fontSize(20)
-       .text(companyData.name || 'Company Name', 50, 50)
+       .text(brandInfo.brandName || 'Company Name', textLeft, 48);
+    if (brandInfo.hasDistinctLegal) {
+      doc.fontSize(9).fillColor('#555').text(`Legal Firm: ${brandInfo.legalName}`, textLeft, 71);
+    }
+    doc.fillColor('#333')
        .fontSize(10)
-       .text(companyData.address || '', 50, 75)
-       .text(`Phone: ${contactText}`, 50, 90)
-       .text(`GSTIN: ${companyData.gstNumber || 'N/A'}`, 50, 105);
+       .text(companyData.address || '', textLeft, brandInfo.hasDistinctLegal ? 85 : 74)
+       .text(`Phone: ${contactText}`, textLeft, brandInfo.hasDistinctLegal ? 100 : 89)
+       .text(`GSTIN: ${brandInfo.gstNumber || 'N/A'}`, textLeft, brandInfo.hasDistinctLegal ? 115 : 104);
 
     doc.fillColor(themeColor)
        .fontSize(20)

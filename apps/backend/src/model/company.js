@@ -1,7 +1,9 @@
 import mongoose from "mongoose";
 
 const companySchema = new mongoose.Schema({
-  name: { type: String, required: true },
+  name: { type: String, required: true }, // Brand / Trade Display Name (e.g. "Bee Verse")
+  legalName: { type: String, default: "" }, // Registered Legal / GST Firm Name (e.g. "Shri Ganesh Ventures")
+  tradeName: { type: String, default: "" },
   email: String,
   phone: String,
   alternatePhone: { type: String, default: "" }, // 2nd Mobile Number

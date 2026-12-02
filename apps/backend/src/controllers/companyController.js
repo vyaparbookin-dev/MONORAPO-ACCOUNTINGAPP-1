@@ -19,20 +19,32 @@ export const addCompany = async (req, res) => {
     const { modulesEnabled, activeModules, linkedModules, officeContacts, ...restBody } = req.body || {};
 
     const cleanIndustry = String(restBody.industryType || "general").trim();
+    const parsedModules = Array.isArray(modulesEnabled)
+      ? modulesEnabled
+      : Array.isArray(activeModules)
+        ? activeModules
+        : Array.isArray(linkedModules)
+          ? linkedModules
+          : [];
+    const normalizedModules = parsedModules.map((m) => String(m || "").trim()).filter(Boolean);
     const normalizedBusinessType = Array.isArray(restBody.businessType)
       ? restBody.businessType.filter(Boolean)
       : restBody.businessType
         ? [String(restBody.businessType).trim()]
-        : [cleanIndustry || "retail"];
+        : (normalizedModules.length > 0 ? normalizedModules : [cleanIndustry || "retail"]);
 
     const companyData = {
       ...restBody,
-      industryType: cleanIndustry,
+      legalName: String(restBody.legalName || "").trim(),
+      tradeName: String(restBody.tradeName || "").trim(),
+      industryType: normalizedModules.length > 0 && (!cleanIndustry || cleanIndustry === "general" || cleanIndustry === "multi-industry")
+        ? normalizedModules.join(", ")
+        : cleanIndustry,
       businessType: normalizedBusinessType.length > 0 ? normalizedBusinessType : ["retail"],
       ownerName: restBody.ownerName || req.user?.name || "Owner",
       ownerEmail: isRealUserEmail ? rawEmail : (restBody.ownerEmail || ""),
       officeContacts: normalizeOfficeContacts(officeContacts),
-      modulesEnabled: Array.isArray(modulesEnabled) ? modulesEnabled : Array.isArray(activeModules) ? activeModules : Array.isArray(linkedModules) ? linkedModules : [],
+      modulesEnabled: normalizedModules,
       user: userId
     };
     const company = new Company(companyData);
@@ -131,12 +143,13 @@ export const updateCompany = async (req, res) => {
       return res.status(403).json({ success: false, message: 'आप केवल अपने ही बिज़नेस की जानकारी बदल सकते हैं।' });
     }
 
-    const { name, email, phone, alternatePhone, alternatePhone2, gstType, industryType, ownershipType, gstNumber, address, upiId, customQrCode, businessType, modulesEnabled, activeModules, linkedModules, website, panNumber, bankName, accountName, accountNumber, ifscCode, caName, caPhone, invoiceThemeColor, invoiceTemplateType, logo, theme, notifications, enableGst, googleReviewUrl, instagramUrl, facebookUrl, youtubeUrl, whatsappBusinessNumber, callingContactNumber, officeContacts, hidePrimaryPhoneOnDocs, mapLocationUrl, reviewRewardCouponCode, reviewRewardCouponDiscount } = req.body;
+    const { name, legalName, tradeName, email, phone, alternatePhone, alternatePhone2, gstType, industryType, ownershipType, gstNumber, address, upiId, customQrCode, businessType, modulesEnabled, activeModules, linkedModules, website, panNumber, bankName, accountName, accountNumber, ifscCode, caName, caPhone, invoiceThemeColor, invoiceTemplateType, logo, theme, notifications, enableGst, googleReviewUrl, instagramUrl, facebookUrl, youtubeUrl, whatsappBusinessNumber, callingContactNumber, officeContacts, hidePrimaryPhoneOnDocs, mapLocationUrl, reviewRewardCouponCode, reviewRewardCouponDiscount } = req.body;
     
     let finalEnableGst = enableGst;
     if (gstType === 'unregistered') finalEnableGst = false;
 
-    const updateData = { name, email, phone, alternatePhone, alternatePhone2, gstType, industryType, ownershipType, gstNumber, address, upiId, customQrCode, businessType, modulesEnabled: Array.isArray(modulesEnabled) ? modulesEnabled : Array.isArray(activeModules) ? activeModules : Array.isArray(linkedModules) ? linkedModules : undefined, website, panNumber, bankName, accountName, accountNumber, ifscCode, caName, caPhone, invoiceThemeColor, invoiceTemplateType, logo, theme, notifications, googleReviewUrl, instagramUrl, facebookUrl, youtubeUrl, whatsappBusinessNumber, callingContactNumber, mapLocationUrl, reviewRewardCouponCode, reviewRewardCouponDiscount };
+    const parsedModules = Array.isArray(modulesEnabled) ? modulesEnabled : Array.isArray(activeModules) ? activeModules : Array.isArray(linkedModules) ? linkedModules : undefined;
+    const updateData = { name, legalName, tradeName, email, phone, alternatePhone, alternatePhone2, gstType, industryType, ownershipType, gstNumber, address, upiId, customQrCode, businessType, modulesEnabled: parsedModules, website, panNumber, bankName, accountName, accountNumber, ifscCode, caName, caPhone, invoiceThemeColor, invoiceTemplateType, logo, theme, notifications, googleReviewUrl, instagramUrl, facebookUrl, youtubeUrl, whatsappBusinessNumber, callingContactNumber, mapLocationUrl, reviewRewardCouponCode, reviewRewardCouponDiscount };
     if (officeContacts !== undefined) updateData.officeContacts = normalizeOfficeContacts(officeContacts);
     if (hidePrimaryPhoneOnDocs !== undefined) updateData.hidePrimaryPhoneOnDocs = Boolean(hidePrimaryPhoneOnDocs);
     if (finalEnableGst !== undefined) updateData.enableGst = finalEnableGst;
@@ -189,7 +202,7 @@ export const deleteCompany = async (req, res) => {
 export const getPublicCompanyInfo = async (req, res) => {
   try {
     const company = await Company.findById(req.params.id)
-      .select("name logo address phone email upiId googleReviewUrl instagramUrl facebookUrl youtubeUrl whatsappBusinessNumber callingContactNumber officeContacts hidePrimaryPhoneOnDocs mapLocationUrl reviewRewardCouponCode reviewRewardCouponDiscount businessDescription")
+      .select("name legalName tradeName logo address phone email upiId googleReviewUrl instagramUrl facebookUrl youtubeUrl whatsappBusinessNumber callingContactNumber officeContacts hidePrimaryPhoneOnDocs mapLocationUrl reviewRewardCouponCode reviewRewardCouponDiscount businessDescription")
       .lean();
     if (!company) return res.status(404).json({ success: false, message: "Company not found" });
     res.json({ success: true, company });

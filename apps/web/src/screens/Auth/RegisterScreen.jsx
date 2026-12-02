@@ -14,8 +14,38 @@ export default function RegisterScreen() {
     password: "",
     phone: "",
     businessName: "",
+    legalName: "",
     industryType: "general",
+    modulesEnabled: ["general"],
   });
+
+  const REGISTER_MODULE_OPTIONS = [
+    { id: "general", label: "🏪 सामान्य व्यापार" },
+    { id: "hardware", label: "🔧 हार्डवेयर व इलेक्ट्रिकल्स" },
+    { id: "gamezone", label: "🎮 गेमज़ोन / VR" },
+    { id: "restaurant", label: "🍽️ रेस्टोरेंट / कैफे" },
+    { id: "supermarket", label: "🛒 किराना / मार्ट" },
+    { id: "electronics", label: "📱 मोबाइल / इलेक्ट्रॉनिक्स" },
+    { id: "garments", label: "👗 कपड़ा / गारमेंट्स" },
+    { id: "banquet", label: "🏰 बैंक्वेट / होटल" },
+    { id: "pharma", label: "💊 मेडिकल / फार्मा" },
+    { id: "service", label: "💇‍♀️ सैलून / सर्विस" },
+  ];
+
+  const toggleRegisterModule = (modId) => {
+    setForm((prev) => {
+      const current = Array.isArray(prev.modulesEnabled) ? prev.modulesEnabled : [];
+      let next = current.includes(modId)
+        ? current.filter((m) => m !== modId)
+        : [...current.filter((m) => modId === "general" ? true : m !== "general"), modId];
+      if (next.length === 0) next = ["general"];
+      return {
+        ...prev,
+        modulesEnabled: next,
+        industryType: next.join(", "),
+      };
+    });
+  };
   const [showPassword, setShowPassword] = useState(false);
   const [msg, setMsg] = useState("");
   const [isError, setIsError] = useState(false);
@@ -249,29 +279,48 @@ export default function RegisterScreen() {
                   type="text"
                   name="businessName"
                   value={form.businessName}
-                  placeholder="दुकान / बिज़नेस नाम"
+                  placeholder="दुकान / ब्रांड नाम (जैसे: Bee Verse)"
                   onChange={handleChange}
                   className="border border-slate-300 pl-8 pr-3 py-2.5 w-full rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 bg-slate-50 text-xs"
                 />
               </div>
             </div>
 
-            <div>
-              <select
-                name="industryType"
-                value={form.industryType}
+            <div className="relative">
+              <Building2 size={15} className="absolute left-3 top-1/2 -translate-y-1/2 text-indigo-400" />
+              <input
+                type="text"
+                name="legalName"
+                value={form.legalName}
+                placeholder="कानूनी / GST फर्म नाम (वैकल्पिक — जैसे: Shri Ganesh Ventures)"
                 onChange={handleChange}
-                className="border border-slate-300 px-3 py-2.5 w-full rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 bg-slate-50 text-xs font-semibold text-slate-700"
-              >
-                <option value="general">🏪 सामान्य दुकान / रिटेल / होलसेल</option>
-                <option value="gamezone">🎮 गेमज़ोन व VR पार्क (Game Zone)</option>
-                <option value="hardware">📐 हार्डवेयर, पेंट्स व सेनेटरी</option>
-                <option value="restaurant">🍽️ रेस्टोरेंट, कैफे व होटल</option>
-                <option value="clothes">👗 कपड़ा व गारमेंट्स</option>
-                <option value="supermarket">🛒 किराना व सुपरमार्केट</option>
-                <option value="electronics">📱 मोबाइल व इलेक्ट्रॉनिक्स</option>
-                <option value="banquet">🏰 बैंक्वेट व कैटरिंग</option>
-              </select>
+                className="border border-slate-300 pl-8 pr-3 py-2 w-full rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 bg-slate-50 text-xs"
+              />
+            </div>
+
+            <div>
+              <p className="text-[11px] font-bold text-slate-700 mb-1.5">
+                बिज़नेस प्रकार चुनें (1 या एक से अधिक चुन सकते हैं):
+              </p>
+              <div className="grid grid-cols-2 gap-1.5 max-h-40 overflow-y-auto p-1 border border-slate-200 rounded-xl bg-slate-50">
+                {REGISTER_MODULE_OPTIONS.map((opt) => {
+                  const selected = Array.isArray(form.modulesEnabled) && form.modulesEnabled.includes(opt.id);
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => toggleRegisterModule(opt.id)}
+                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-left border transition cursor-pointer ${
+                        selected
+                          ? "bg-indigo-600 text-white border-indigo-600 shadow-xs"
+                          : "bg-white text-slate-700 border-slate-200 hover:border-indigo-300"
+                      }`}
+                    >
+                      {selected ? "✓ " : ""}{opt.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <button

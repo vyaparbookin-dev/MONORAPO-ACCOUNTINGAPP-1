@@ -8,7 +8,7 @@ import {
   disconnectWhatsApp,
   sendDirectWhatsAppMessage
 } from "../services/whatsappQrService.js";
-import { formatCompanyContactsWhatsApp } from "../utils/companyContacts.js";
+import { formatCompanyContactsWhatsApp, getCompanyBrandInfo } from "../utils/companyContacts.js";
 
 const router = express.Router();
 
@@ -127,9 +127,10 @@ router.post("/send-invoice", async (req, res) => {
     const targetMobile = mobileNumber || bill.customerMobile || bill.customerPhone || bill.phone;
 
     // Generate Payment Link (Format: upi://pay?pa=...)
-    const paymentLink = company?.upiId ? `upi://pay?pa=${company.upiId}&pn=${encodeURIComponent(company.name)}&am=${bill.finalAmount}&cu=INR` : '';
+    const brandInfo = getCompanyBrandInfo(company);
+    const paymentLink = company?.upiId ? `upi://pay?pa=${company.upiId}&pn=${encodeURIComponent(brandInfo.legalName || brandInfo.brandName)}&am=${bill.finalAmount}&cu=INR` : '';
 
-    let message = customText || `नमस्ते ${bill.customerName || 'ग्राहक जी'},\n\n${company?.name || 'हमारी दुकान'} से आपका इनवॉइस #${bill.billNumber || bill.invoiceNumber} तैयार है।\nकुल देय राशि: ₹${bill.finalAmount}\n\n${paymentLink ? `💳 इस लिंक से तुरंत भुगतान करें:\n${paymentLink}\n\n` : ''}`;
+    let message = customText || `नमस्ते ${bill.customerName || 'ग्राहक जी'},\n\n${brandInfo.whatsappHeader}\nसे आपका इनवॉइस #${bill.billNumber || bill.invoiceNumber} तैयार है।\nकुल देय राशि: ₹${bill.finalAmount}\n\n${paymentLink ? `💳 इस लिंक से तुरंत भुगतान करें:\n${paymentLink}\n\n` : ''}`;
 
     const contactsBlock = formatCompanyContactsWhatsApp(company);
     if (contactsBlock && !message.includes(contactsBlock)) {

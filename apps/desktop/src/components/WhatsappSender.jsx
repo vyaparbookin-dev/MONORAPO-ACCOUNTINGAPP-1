@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { MessageCircle, CheckCircle2 } from "lucide-react";
 import api from "../services/api";
 import { useCompany } from "../contexts/CompanyContext";
-import { formatCompanyContactsWhatsApp } from "@repo/shared";
+import { formatCompanyContactsWhatsApp, getCompanyBrandInfo } from "@repo/shared";
 
 export default function WhatsappSender({ bill, isPaid = false }) {
   const [loading, setLoading] = useState(false);
@@ -23,13 +23,14 @@ export default function WhatsappSender({ bill, isPaid = false }) {
       const liveBillLink = `${window.location.origin}/bill/view/${bill._id || bill.id}`;
       const totalAmt = Number(bill.total || bill.finalAmount || 0);
       const isPaidBill = isPaid || bill.paymentStatus === 'paid' || bill.paymentMethod === 'CASH' || bill.paymentMethod === 'UPI' || (bill.balance === 0 && totalAmt > 0);
+      const brand = getCompanyBrandInfo(selectedCompany);
       const contactsBlock = formatCompanyContactsWhatsApp(selectedCompany);
       const contactFooter = contactsBlock ? `\n${contactsBlock}\n` : "";
 
       // Custom message if paid bill
       let customText = undefined;
       if (isPaidBill) {
-        customText = `🧾 *भुगतान पावती व चुकता बिल (PAID BILL RECEIPT)*\n` +
+        customText = `${brand.whatsappHeader ? `${brand.whatsappHeader}\n` : ""}🧾 *भुगतान पावती व चुकता बिल (PAID BILL RECEIPT)*\n` +
           `👤 ग्राहक: *${bill.customerName || 'सम्मानित ग्राहक'}*\n` +
           `📄 बिल नं: *#${bill.billNumber || bill.billNo || bill.invoiceNumber || '-'}*\n` +
           `📅 दिनांक: *${bill.date ? new Date(bill.date).toLocaleDateString('hi-IN') : new Date().toLocaleDateString('hi-IN')}*\n` +

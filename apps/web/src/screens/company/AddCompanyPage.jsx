@@ -2,16 +2,20 @@ import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import api from "../../services/api";
 import { useCompany } from "../../contexts/CompanyContext";
+import { BUSINESS_MODULE_OPTIONS } from "../../utils/businessMode";
 import { Building2, CheckCircle2, ArrowRight, ShieldCheck, Landmark, Sparkles } from "lucide-react";
 
 export default function AddCompanyPage({ onAdded }) {
   const navigate = useNavigate();
-  const { selectCompany, refetchCompanies } = useCompany();
+  const { companies = [], addCompany, selectCompany, refetchCompanies } = useCompany();
   const [activeStep, setActiveStep] = useState(1); // 1 = Essential Details (30s), 2 = Optional Tax & Bank
   const [loading, setLoading] = useState(false);
+  const [inheritFromId, setInheritFromId] = useState("");
 
   const [form, setForm] = useState({
     name: "",
+    legalName: "",
+    logo: "",
     email: "",
     phone: "",
     address: "",
@@ -37,6 +41,42 @@ export default function AddCompanyPage({ onAdded }) {
   const handleChange = (e) =>
     setForm({ ...form, [e.target.name]: e.target.value });
 
+  const handleInheritFirm = (chosenId) => {
+    setInheritFromId(chosenId);
+    if (!chosenId) return;
+    const parent = (companies || []).find((c) => String(c._id || c.id) === String(chosenId));
+    if (!parent) return;
+    setForm((prev) => ({
+      ...prev,
+      legalName: parent.legalName || parent.name || prev.legalName,
+      gstNumber: parent.gstNumber || prev.gstNumber,
+      gstType: parent.gstType || prev.gstType,
+      panNumber: parent.panNumber || prev.panNumber,
+      bankName: parent.bankName || prev.bankName,
+      accountName: parent.accountName || prev.accountName,
+      accountNumber: parent.accountNumber || prev.accountNumber,
+      ifscCode: parent.ifscCode || prev.ifscCode,
+      upiId: parent.upiId || prev.upiId,
+      caName: parent.caName || prev.caName,
+      caPhone: parent.caPhone || prev.caPhone,
+      address: prev.address || parent.address || "",
+      phone: prev.phone || parent.phone || "",
+    }));
+  };
+
+  const handleLogoUpload = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 1024 * 1024) {
+      return alert("लोगो इमेज 1MB से छोटी होनी चाहिए।");
+    }
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      setForm((prev) => ({ ...prev, logo: reader.result || "" }));
+    };
+    reader.readAsDataURL(file);
+  };
+
   const handleBusinessTypeChange = (type) => {
     setForm((prev) => {
       const currentTypes = Array.isArray(prev.businessType) ? prev.businessType : [];
@@ -55,13 +95,17 @@ export default function AddCompanyPage({ onAdded }) {
         ? current.filter((item) => item !== moduleId)
         : [...current, moduleId];
 
-      return { ...prev, modulesEnabled: updated };
+      return {
+        ...prev,
+        modulesEnabled: updated,
+        industryType: updated.length > 0 ? updated.join(", ") : "multi-industry"
+      };
     });
   };
 
   const handleSubmit = async (e) => {
     if (e && e.preventDefault) e.preventDefault();
-    if (!form.name.trim()) return alert("कृपया दुकान या कंपनी का नाम दर्ज करें!");
+    if (!form.name.trim()) return alert("कृपया दुकान या ब्रांड का नाम दर्ज करें!");
 
     setLoading(true);
     try {
@@ -69,13 +113,17 @@ export default function AddCompanyPage({ onAdded }) {
       let userObj = null;
       try { userObj = JSON.parse(userStr); } catch (err) {}
 
+      const cleanMods = Array.isArray(form.modulesEnabled) ? form.modulesEnabled : [];
       // Clean, bulletproof payload
       const payload = {
         ...form,
         name: form.name.trim(),
+        legalName: (form.legalName || "").trim(),
+        logo: form.logo || "",
         gstType: (form.gstType || "regular").toLowerCase(),
         user: userObj?._id || userObj?.id || undefined,
-        modulesEnabled: Array.isArray(form.modulesEnabled) ? form.modulesEnabled : [],
+        modulesEnabled: cleanMods,
+        industryType: cleanMods.length > 0 ? cleanMods.join(", ") : form.industryType,
         enableGst: Boolean(form.gstNumber?.trim())
       };
 
@@ -89,7 +137,13 @@ export default function AddCompanyPage({ onAdded }) {
         localStorage.setItem("companyId", newCompany._id);
         localStorage.setItem("selectedCompany", newCompany._id);
         localStorage.setItem("companyName", newCompany.name);
-        try { selectCompany && selectCompany(newCompany); } catch (e) {}
+        try {
+          if (addCompany) {
+            addCompany(newCompany, true);
+          } else {
+            selectCompany && selectCompany(newCompany);
+          }
+        } catch (e) {}
         try { refetchCompanies && refetchCompanies(); } catch (e) {}
       }
       navigate("/dashboard");
@@ -151,18 +205,88 @@ export default function AddCompanyPage({ onAdded }) {
         {/* STEP 1: ESSENTIAL DETAILS (30 Seconds Fast Onboarding) */}
         {activeStep === 1 && (
           <div className="space-y-6 animate-in fade-in duration-200">
-            <div>
-              <label className="block text-xs font-black text-slate-900 uppercase tracking-wide mb-1.5">
-                दुकान / कंपनी का नाम <span className="text-red-500">*</span>
-              </label>
-              <input
-                name="name"
-                placeholder="e.g. Shree Ganesh Supermarket / Royal Restro"
-                value={form.name}
-                onChange={handleChange}
-                className="border-2 border-slate-300 focus:border-blue-500 p-3 rounded-xl w-full text-sm font-bold text-slate-800 outline-none transition"
-                required
-              />
+            {companies.filter((c) => !c.isDemo).length > 0 && (
+              <div className="p-3.5 bg-indigo-50/80 border border-indigo-200 rounded-xl">
+                <label className="block text-xs font-black text-indigo-900 mb-1.5">
+                  🏢 क्या यह किसी मौजूदा फर्म का नया ब्रांड / यूनिट है? (Optional - Legal/GST/Bank कॉपी करें)
+                </label>
+                <select
+                  value={inheritFromId}
+                  onChange={(e) => handleInheritFirm(e.target.value)}
+                  className="w-full p-2.5 border border-indigo-200 rounded-xl text-xs font-bold text-slate-800 bg-white"
+                >
+                  <option value="">-- नई स्वतंत्र कंपनी / फर्म बनाएं --</option>
+                  {companies.filter((c) => !c.isDemo).map((c) => (
+                    <option key={c._id || c.id} value={c._id || c.id}>
+                      {c.legalName || c.name} {c.gstNumber ? `(GST: ${c.gstNumber})` : ""}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-[11px] text-indigo-700 mt-1">
+                  जैसे फर्म का नाम Shri Ganesh Ventures और नया ब्रांड Bee Verse — चुनने पर GSTIN, PAN और बैंक विवरण अपने आप भर जाएंगे।
+                </p>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-black text-slate-900 uppercase tracking-wide mb-1.5">
+                  दुकान / ब्रांड का नाम (Brand / Trade Name) <span className="text-red-500">*</span>
+                </label>
+                <input
+                  name="name"
+                  placeholder="e.g. Bee Verse / Royal Restro"
+                  value={form.name}
+                  onChange={handleChange}
+                  className="border-2 border-slate-300 focus:border-blue-500 p-3 rounded-xl w-full text-sm font-bold text-slate-800 outline-none transition"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-black text-slate-900 uppercase tracking-wide mb-1.5">
+                  कानूनी / रजिस्टर्ड GST फर्म का नाम (Legal Firm Name)
+                </label>
+                <input
+                  name="legalName"
+                  placeholder="e.g. Shri Ganesh Ventures (यदि ब्रांड नाम से अलग हो)"
+                  value={form.legalName}
+                  onChange={handleChange}
+                  className="border border-slate-300 focus:border-indigo-500 p-3 rounded-xl w-full text-sm font-bold text-slate-800 outline-none transition"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-4 p-3 bg-slate-50 border border-slate-200 rounded-xl">
+              {form.logo ? (
+                <img src={form.logo} alt="Brand Logo" className="w-14 h-14 rounded-xl object-cover border border-slate-300 bg-white" />
+              ) : (
+                <div className="w-14 h-14 rounded-xl border border-dashed border-slate-300 bg-white flex items-center justify-center text-xs font-bold text-slate-400">
+                  Logo
+                </div>
+              )}
+              <div className="flex-1 min-w-[200px]">
+                <label className="block text-xs font-black text-slate-800 mb-1">
+                  ब्रांड / कंपनी लोगो (Logo for Bills & Statements)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleLogoUpload}
+                    className="text-xs text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"
+                  />
+                  {form.logo && (
+                    <button
+                      type="button"
+                      onClick={() => setForm((prev) => ({ ...prev, logo: "" }))}
+                      className="text-xs font-bold text-red-600 hover:underline"
+                    >
+                      हटाएं
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -223,34 +347,25 @@ export default function AddCompanyPage({ onAdded }) {
 
             <div>
               <label className="block text-xs font-black text-slate-900 uppercase tracking-wide mb-2">
-                Linked Business Modules
+                Linked Business Modules (Multi-Business Selection)
               </label>
               <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
-                {[
-                  { id: 'restaurant', label: 'Restaurant' },
-                  { id: 'hardware', label: 'Hardware' },
-                  { id: 'gamezone', label: 'Gamezone' },
-                  { id: 'supermarket', label: 'Supermarket' },
-                  { id: 'electronics', label: 'Electronics' },
-                  { id: 'garments', label: 'Garments' },
-                  { id: 'banquet', label: 'Banquet' },
-                  { id: 'pharma', label: 'Pharma' },
-                  { id: 'service', label: 'Service' }
-                ].map((module) => {
+                {BUSINESS_MODULE_OPTIONS.map((module) => {
                   const selected = form.modulesEnabled.includes(module.id);
                   return (
                     <button
                       key={module.id}
                       type="button"
                       onClick={() => handleModuleToggle(module.id)}
-                      className={`p-2.5 rounded-xl text-xs font-bold border transition ${selected ? 'bg-indigo-50 border-indigo-600 text-indigo-700' : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-400'}`}
+                      className={`p-2.5 rounded-xl text-xs font-bold border transition flex items-center justify-between ${selected ? 'bg-indigo-600 border-indigo-600 text-white shadow-sm' : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-400'}`}
                     >
-                      {module.label}
+                      <span className="truncate">{module.label}</span>
+                      {selected && <CheckCircle2 size={14} className="text-white flex-shrink-0" />}
                     </button>
                   );
                 })}
               </div>
-              <p className="text-[10px] text-slate-500 mt-2">Only linked modules will show in this business dashboard. Unlinked modules remain hidden.</p>
+              <p className="text-[10px] text-slate-500 mt-2">एक से ज्यादा मॉड्यूल चुन सकते हैं (जैसे Gamezone + Restaurant/Cafe)। चुने गए मॉड्यूल्स ही साइडबार में दिखेंगे।</p>
             </div>
 
             <div>

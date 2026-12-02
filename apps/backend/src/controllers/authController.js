@@ -90,7 +90,7 @@ export const resolveUserCompanies = async (user) => {
 // Register (Supports Mobile Number + Password without Gmail, OR Gmail + Password)
 export const register = async (req, res) => {
   try {
-    const { name, email, password, phone, role, businessName, industryType, skipOtp } = req.body;
+    const { name, email, password, phone, role, businessName, legalName, industryType, modulesEnabled, skipOtp } = req.body;
     const normalizedEmail = String(email || "").trim().toLowerCase();
     const { clean: cleanPhone, last10, variants: phoneVariants } = extractPhoneMeta(phone);
     const cleanPassword = String(password || "").trim();
@@ -207,15 +207,21 @@ export const register = async (req, res) => {
     await user.save();
     syncUserToSupabase(user).catch(() => {});
 
+    const normalizedModules = Array.isArray(modulesEnabled) && modulesEnabled.length > 0
+      ? modulesEnabled.map((m) => String(m || "").trim()).filter(Boolean)
+      : (industryType ? [String(industryType).trim()] : ["general"]);
+
     const company = new Company({
       _id: companyId,
       name: businessName?.trim() || `${derivedName}'s Business`,
+      legalName: String(legalName || "").trim(),
       ownerName: derivedName,
       ownerEmail: hasRealEmail ? finalEmail : "",
       user: userId,
       phone: canonicalPhone || "",
-      industryType: industryType || "general",
-      businessType: [industryType || "general"],
+      industryType: normalizedModules.join(", "),
+      businessType: normalizedModules,
+      modulesEnabled: normalizedModules,
     });
     await company.save();
     await awaitDualWrite(syncCompanyToSupabase(company), "registerCompany");

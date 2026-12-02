@@ -45,10 +45,10 @@ import MobileSavingsModal from "./mobile/MobileSavingsModal";
 import { useNavigate, Outlet, useLocation } from "react-router-dom";
 import { useCompany } from "../contexts/CompanyContext";
 import { useLanguage } from "../contexts/LanguageContext";
-import { SecurityTracker, restoreAuthSessionSync, restoreAuthSessionAsync, clearAuthSession } from "@repo/shared";
+import { SecurityTracker, restoreAuthSessionSync, restoreAuthSessionAsync, clearAuthSession, getCompanyBrandInfo } from "@repo/shared";
 import CloudSyncToggel from "./CloudSyncToggel";
 import LanguageSwitchButton from "./LanguageSwitchButton";
-import { getBusinessSidebarMenu } from "../utils/businessMode";
+import { getBusinessSidebarMenu, BUSINESS_MODULE_OPTIONS } from "../utils/businessMode";
 import api from "../services/api";
 
 // Resilient Page-Level Error Boundary to protect sidebar & topbar navigation
@@ -104,7 +104,10 @@ export default function DashboardLayout() {
   const [showQuickCreateBusinessModal, setShowQuickCreateBusinessModal] = useState(false);
   const [newBusinessForm, setNewBusinessForm] = useState({
     name: "",
-    industryType: "restaurant",
+    legalName: "",
+    industryType: "hardware",
+    modulesEnabled: ["hardware"],
+    inheritFromCompanyId: "",
     address: "",
     phone: ""
   });
@@ -155,15 +158,36 @@ export default function DashboardLayout() {
 
   const handleQuickCreateBusiness = async (e) => {
     e.preventDefault();
-    if (!newBusinessForm.name.trim()) return alert("कृपया व्यापार का नाम दर्ज करें!");
+    if (!newBusinessForm.name.trim()) return alert("कृपया व्यापार / ब्रांड का नाम दर्ज करें!");
 
     try {
+      const mods = Array.isArray(newBusinessForm.modulesEnabled) && newBusinessForm.modulesEnabled.length > 0
+        ? newBusinessForm.modulesEnabled
+        : [newBusinessForm.industryType || "retail"];
+      const parentCo = newBusinessForm.inheritFromCompanyId
+        ? (companies || []).find((c) => String(c._id || c.id) === String(newBusinessForm.inheritFromCompanyId))
+        : null;
+
       const payload = {
         name: newBusinessForm.name.trim(),
-        industryType: newBusinessForm.industryType,
-        businessType: [newBusinessForm.industryType || "retail"],
-        address: newBusinessForm.address.trim() || "Local Market",
-        phone: newBusinessForm.phone.trim() || "9876543210"
+        legalName: (newBusinessForm.legalName || parentCo?.legalName || parentCo?.name || "").trim(),
+        industryType: mods.join(", "),
+        businessType: mods,
+        modulesEnabled: mods,
+        address: newBusinessForm.address.trim() || parentCo?.address || "Local Market",
+        phone: newBusinessForm.phone.trim() || parentCo?.phone || "9876543210",
+        ...(parentCo ? {
+          gstNumber: parentCo.gstNumber || "",
+          gstType: parentCo.gstType || "regular",
+          panNumber: parentCo.panNumber || "",
+          bankName: parentCo.bankName || "",
+          accountName: parentCo.accountName || "",
+          accountNumber: parentCo.accountNumber || "",
+          ifscCode: parentCo.ifscCode || "",
+          upiId: parentCo.upiId || "",
+          caName: parentCo.caName || "",
+          caPhone: parentCo.caPhone || "",
+        } : {})
       };
       const res = await api.post("/api/company", payload);
       const createdCo = res?.company || res?.data?.company || res?.data || res;
@@ -176,7 +200,7 @@ export default function DashboardLayout() {
         selectCompany(createdCo);
       }
       setShowQuickCreateBusinessModal(false);
-      setNewBusinessForm({ name: "", industryType: "restaurant", address: "", phone: "" });
+      setNewBusinessForm({ name: "", legalName: "", industryType: "hardware", modulesEnabled: ["hardware"], inheritFromCompanyId: "", address: "", phone: "" });
       alert(`🎉 "${createdCo.name}" सफलतापूर्वक बन गया और एक्टिव हो गया!`);
     } catch (err) {
       alert(err?.message || "नया बिज़नेस बनाने में त्रुटि हुई!");
@@ -447,10 +471,21 @@ export default function DashboardLayout() {
                     onClick={() => setCompanyMenuOpen(!companyMenuOpen)}
                     className="flex items-center gap-2 px-3 py-2 bg-gray-100 rounded-lg hover:bg-gray-200 transition"
                   >
-                    <Building2 size={16} className="text-gray-600" />
-                    <span className="text-sm font-medium text-gray-700">
-                      {selectedCompany ? selectedCompany.name : "Select Company"}
-                    </span>
+                    {selectedCompany?.logo ? (
+                      <img src={selectedCompany.logo} alt="" className="w-5 h-5 rounded object-cover border border-gray-200" />
+                    ) : (
+                      <Building2 size={16} className="text-gray-600" />
+                    )}
+                    <div className="text-left leading-tight">
+                      <span className="block text-sm font-medium text-gray-700">
+                        {selectedCompany ? selectedCompany.name : "Select Company"}
+                      </span>
+                      {selectedCompany && getCompanyBrandInfo(selectedCompany).hasDistinctLegal && (
+                        <span className="block text-[10px] font-semibold text-indigo-600">
+                          {getCompanyBrandInfo(selectedCompany).legalName}
+                        </span>
+                      )}
+                    </div>
                     <ChevronDown size={14} className="text-gray-500" />
                   </button>
                   {companyMenuOpen && (
@@ -476,8 +511,22 @@ export default function DashboardLayout() {
                                 isSelected ? "bg-blue-50 text-blue-700 font-bold" : "text-gray-700"
                               }`}
                             >
-                              <div className="font-medium text-xs sm:text-sm">{company.name}</div>
-                              <div className="text-[10px] text-gray-500 capitalize">{Array.isArray(company.businessType) ? company.businessType.join(', ') : (company.businessType || 'business')}</div>
+                              <div className="font-medium text-xs sm:text-sm flex items-center gap-1.5">
+                                {company.logo && <img src={company.logo} alt="" className="w-4 h-4 rounded object-cover border border-gray-200" />}
+                                <span>{company.name}</span>
+                              </div>
+                              {getCompanyBrandInfo(company).hasDistinctLegal && (
+                                <div className="text-[10px] text-indigo-600 font-semibold">
+                                  Unit of: {getCompanyBrandInfo(company).legalName}
+                                </div>
+                              )}
+                              <div className="text-[10px] text-gray-500 capitalize">
+                                {Array.isArray(company.modulesEnabled) && company.modulesEnabled.length > 0
+                                  ? company.modulesEnabled.join(', ')
+                                  : Array.isArray(company.businessType)
+                                    ? company.businessType.join(', ')
+                                    : (company.industryType || company.businessType || 'business')}
+                              </div>
                             </button>
                           );
                         })}
@@ -761,12 +810,42 @@ function QuickCalculatorModal({ onClose }) {
               </button>
             </div>
 
-            <form onSubmit={handleQuickCreateBusiness} className="py-4 space-y-3.5 text-xs">
+            <form onSubmit={handleQuickCreateBusiness} className="py-4 space-y-3.5 text-xs max-h-[75vh] overflow-y-auto pr-1">
+              {companies.filter((c) => !c.isDemo).length > 0 && (
+                <div className="p-2.5 bg-indigo-50/70 border border-indigo-200 rounded-xl">
+                  <label className="block text-indigo-900 font-black mb-1">
+                    🏢 मौजूदा फर्म के तहत नई ब्रांड / यूनिट? (Optional - Legal/GST/Bank कॉपी करें)
+                  </label>
+                  <select
+                    value={newBusinessForm.inheritFromCompanyId || ""}
+                    onChange={(e) => {
+                      const chosenId = e.target.value;
+                      const parent = companies.find((c) => String(c._id || c.id) === String(chosenId));
+                      setNewBusinessForm((prev) => ({
+                        ...prev,
+                        inheritFromCompanyId: chosenId,
+                        legalName: parent ? (parent.legalName || parent.name || "") : prev.legalName,
+                        phone: parent && !prev.phone ? (parent.phone || "") : prev.phone,
+                        address: parent && !prev.address ? (parent.address || "") : prev.address,
+                      }));
+                    }}
+                    className="w-full p-2 border border-indigo-200 rounded-lg font-bold text-slate-800 bg-white"
+                  >
+                    <option value="">-- अलग स्वतंत्र फर्म (Standalone Firm) --</option>
+                    {companies.filter((c) => !c.isDemo).map((c) => (
+                      <option key={c._id || c.id} value={c._id || c.id}>
+                        {c.legalName || c.name} {c.gstNumber ? `(GST: ${c.gstNumber})` : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <div>
-                <label className="block text-slate-700 font-black mb-1">1. व्यापार का नाम (Business / Shop Name)*</label>
+                <label className="block text-slate-700 font-black mb-1">1. ब्रांड / दुकान का नाम (Brand / Display Name)*</label>
                 <input
                   type="text"
-                  placeholder="उदा: शर्मा रेस्टोरेंट & कैफे या गुप्ता हार्डवेयर..."
+                  placeholder="उदा: Bee Verse, शर्मा रेस्टोरेंट या गुप्ता हार्डवेयर..."
                   required
                   value={newBusinessForm.name}
                   onChange={(e) => setNewBusinessForm({ ...newBusinessForm, name: e.target.value })}
@@ -775,23 +854,59 @@ function QuickCalculatorModal({ onClose }) {
               </div>
 
               <div>
-                <label className="block text-slate-700 font-black mb-1">2. व्यापार प्रकार (Industry Type)*</label>
-                <select
-                  value={newBusinessForm.industryType}
-                  onChange={(e) => setNewBusinessForm({ ...newBusinessForm, industryType: e.target.value })}
-                  className="w-full p-2.5 border border-slate-300 rounded-xl font-bold text-slate-800 bg-white"
-                >
-                  <option value="restaurant">🍽️ रेस्टोरेंट, कैफे व ढाबा (KOT & Tables)</option>
-                  <option value="banquet">🏨 होटल व बैंक्वेट (Event & Room Booking)</option>
-                  <option value="gamezone">🎮 गेमज़ोन व VR पार्क (RFID Playcard & Timers)</option>
-                  <option value="supermarket">🛒 सुपरमार्केट, किराना व प्रोविजन (Barcode POS)</option>
-                  <option value="electronics">📱 मोबाइल व इलेक्ट्रॉनिक्स (IMEI Tracking)</option>
-                  <option value="hardwareelectrical">🔧🔌 हार्डवेयर व इलेक्ट्रिकल्स (Hardware & Electricals)</option>
-                  <option value="hardware">🔧 हार्डवेयर, पेंट्स व प्लाईवुड (Sq.Ft Calculator)</option>
-                  <option value="salon">💇‍♀️ सैलून, ब्यूटी पार्लर व स्पा (Stylist Commission)</option>
-                  <option value="garments">👗 रेडीमेड गारमेंट्स व फुटवियर (Size Matrix)</option>
-                  <option value="general">🏢 अन्य सामान्य रिटेल व होलसेल व्यापार</option>
-                </select>
+                <label className="block text-slate-700 font-black mb-1">कानूनी / रजिस्टर्ड GST फर्म का नाम (Legal Firm Name - यदि अलग हो)</label>
+                <input
+                  type="text"
+                  placeholder="उदा: Shri Ganesh Ventures (बिल पर ब्रांड नाम के नीचे दिखेगा)"
+                  value={newBusinessForm.legalName || ""}
+                  onChange={(e) => setNewBusinessForm({ ...newBusinessForm, legalName: e.target.value })}
+                  className="w-full p-2.5 border border-slate-300 rounded-xl font-bold text-slate-900 bg-white focus:ring-2 focus:ring-indigo-500 outline-none"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-slate-700 font-black">2. व्यापार प्रकार चुनें (Multi-Business Modules)*</label>
+                  <span className="text-[10px] font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-full">
+                    {(newBusinessForm.modulesEnabled || []).length || 1} selected
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {BUSINESS_MODULE_OPTIONS.map((mod) => {
+                    const currentMods = Array.isArray(newBusinessForm.modulesEnabled) && newBusinessForm.modulesEnabled.length > 0
+                      ? newBusinessForm.modulesEnabled
+                      : [newBusinessForm.industryType || "hardware"];
+                    const active = currentMods.includes(mod.id);
+                    return (
+                      <button
+                        type="button"
+                        key={mod.id}
+                        onClick={() => {
+                          const exists = currentMods.includes(mod.id);
+                          const next = exists
+                            ? (currentMods.length > 1 ? currentMods.filter((m) => m !== mod.id) : currentMods)
+                            : [...currentMods, mod.id];
+                          setNewBusinessForm({
+                            ...newBusinessForm,
+                            modulesEnabled: next,
+                            industryType: next.join(", "),
+                          });
+                        }}
+                        className={`text-left px-2.5 py-2 rounded-xl border font-bold transition flex items-center justify-between ${
+                          active
+                            ? "bg-blue-600 text-white border-blue-600 shadow-sm"
+                            : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                        }`}
+                      >
+                        <span className="truncate">{mod.label}</span>
+                        {active && <span className="ml-1 text-[10px]">✓</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-[10px] text-slate-500 mt-1">
+                  एक साथ 1 या कई व्यवसाय चुन सकते हैं (जैसे Gamezone + Cafe या Hardware + Electronics)।
+                </p>
               </div>
 
               <div className="grid grid-cols-2 gap-3">
@@ -1000,12 +1115,42 @@ function ReferralCashTokensModal({ company, onClose }) {
               </button>
             </div>
 
-            <form onSubmit={handleQuickCreateBusiness} className="py-4 space-y-3.5 text-xs">
+            <form onSubmit={handleQuickCreateBusiness} className="py-4 space-y-3.5 text-xs max-h-[75vh] overflow-y-auto pr-1">
+              {companies.filter((c) => !c.isDemo).length > 0 && (
+                <div className="p-2.5 bg-indigo-50/70 border border-indigo-200 rounded-xl">
+                  <label className="block text-indigo-900 font-black mb-1">
+                    🏢 मौजूदा फर्म के तहत नई ब्रांड / यूनिट? (Optional - Legal/GST/Bank कॉपी करें)
+                  </label>
+                  <select
+                    value={newBusinessForm.inheritFromCompanyId || ""}
+                    onChange={(e) => {
+                      const chosenId = e.target.value;
+                      const parent = companies.find((c) => String(c._id || c.id) === String(chosenId));
+                      setNewBusinessForm((prev) => ({
+                        ...prev,
+                        inheritFromCompanyId: chosenId,
+                        legalName: parent ? (parent.legalName || parent.name || "") : prev.legalName,
+                        phone: parent && !prev.phone ? (parent.phone || "") : prev.phone,
+                        address: parent && !prev.address ? (parent.address || "") : prev.address,
+                      }));
+                    }}
+                    className="w-full p-2 border border-indigo-200 rounded-lg font-bold text-slate-800 bg-white"
+                  >
+                    <option value="">-- अलग स्वतंत्र फर्म (Standalone Firm) --</option>
+                    {companies.filter((c) => !c.isDemo).map((c) => (
+                      <option key={c._id || c.id} value={c._id || c.id}>
+                        {c.legalName || c.name} {c.gstNumber ? `(GST: ${c.gstNumber})` : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               <div>
-                <label className="block text-slate-700 font-black mb-1">1. व्यापार का नाम (Business / Shop Name)*</label>
+                <label className="block text-slate-700 font-black mb-1">1. ब्रांड / दुकान का नाम (Brand / Display Name)*</label>
                 <input
                   type="text"
-                  placeholder="उदा: शर्मा रेस्टोरेंट & कैफे या गुप्ता हार्डवेयर..."
+                  placeholder="उदा: Bee Verse, शर्मा रेस्टोरेंट या गुप्ता हार्डवेयर..."
                   required
                   value={newBusinessForm.name}
                   onChange={(e) => setNewBusinessForm({ ...newBusinessForm, name: e.target.value })}
@@ -1014,23 +1159,59 @@ function ReferralCashTokensModal({ company, onClose }) {
               </div>
 
               <div>
-                <label className="block text-slate-700 font-black mb-1">2. व्यापार प्रकार (Industry Type)*</label>
-                <select
-                  value={newBusinessForm.industryType}
-                  onChange={(e) => setNewBusinessForm({ ...newBusinessForm, industryType: e.target.value })}
-                  className="w-full p-2.5 border border-slate-300 rounded-xl font-bold text-slate-800 bg-white"
-                >
-                  <option value="restaurant">🍽️ रेस्टोरेंट, कैफे व ढाबा (KOT & Tables)</option>
-                  <option value="banquet">🏨 होटल व बैंक्वेट (Event & Room Booking)</option>
-                  <option value="gamezone">🎮 गेमज़ोन व VR पार्क (RFID Playcard & Timers)</option>
-                  <option value="supermarket">🛒 सुपरमार्केट, किराना व प्रोविजन (Barcode POS)</option>
-                  <option value="electronics">📱 मोबाइल व इलेक्ट्रॉनिक्स (IMEI Tracking)</option>
-                  <option value="hardwareelectrical">🔧🔌 हार्डवेयर व इलेक्ट्रिकल्स (Hardware & Electricals)</option>
-                  <option value="hardware">🔧 हार्डवेयर, पेंट्स व प्लाईवुड (Sq.Ft Calculator)</option>
-                  <option value="salon">💇‍♀️ सैलून, ब्यूटी पार्लर व स्पा (Stylist Commission)</option>
-                  <option value="garments">👗 रेडीमेड गारमेंट्स व फुटवियर (Size Matrix)</option>
-                  <option value="general">🏢 अन्य सामान्य रिटेल व होलसेल व्यापार</option>
-                </select>
+                <label className="block text-slate-700 font-black mb-1">कानूनी / रजिस्टर्ड GST फर्म का नाम (Legal Firm Name - यदि अलग हो)</label>
+                <input
+                  type="text"
+                  placeholder="उदा: Shri Ganesh Ventures (बिल पर ब्रांड नाम के नीचे दिखेगा)"
+                  value={newBusinessForm.legalName || ""}
+                  onChange={(e) => setNewBusinessForm({ ...newBusinessForm, legalName: e.target.value })}
+                  className="w-full p-2.5 border border-slate-300 rounded-xl font-bold text-slate-900 bg-white focus:ring-2 focus:ring-indigo-500 outline-none"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block text-slate-700 font-black">2. व्यापार प्रकार चुनें (Multi-Business Modules)*</label>
+                  <span className="text-[10px] font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-full">
+                    {(newBusinessForm.modulesEnabled || []).length || 1} selected
+                  </span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {BUSINESS_MODULE_OPTIONS.map((mod) => {
+                    const currentMods = Array.isArray(newBusinessForm.modulesEnabled) && newBusinessForm.modulesEnabled.length > 0
+                      ? newBusinessForm.modulesEnabled
+                      : [newBusinessForm.industryType || "hardware"];
+                    const active = currentMods.includes(mod.id);
+                    return (
+                      <button
+                        type="button"
+                        key={mod.id}
+                        onClick={() => {
+                          const exists = currentMods.includes(mod.id);
+                          const next = exists
+                            ? (currentMods.length > 1 ? currentMods.filter((m) => m !== mod.id) : currentMods)
+                            : [...currentMods, mod.id];
+                          setNewBusinessForm({
+                            ...newBusinessForm,
+                            modulesEnabled: next,
+                            industryType: next.join(", "),
+                          });
+                        }}
+                        className={`text-left px-2.5 py-2 rounded-xl border font-bold transition flex items-center justify-between ${
+                          active
+                            ? "bg-blue-600 text-white border-blue-600 shadow-sm"
+                            : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
+                        }`}
+                      >
+                        <span className="truncate">{mod.label}</span>
+                        {active && <span className="ml-1 text-[10px]">✓</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+                <p className="text-[10px] text-slate-500 mt-1">
+                  एक साथ 1 या कई व्यवसाय चुन सकते हैं (जैसे Gamezone + Cafe या Hardware + Electronics)।
+                </p>
               </div>
 
               <div className="grid grid-cols-2 gap-3">

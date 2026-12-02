@@ -681,8 +681,16 @@ export const syncCompanyToSupabase = async (company) => {
       ca_phone: company.caPhone || null,
       invoice_theme_color: company.invoiceThemeColor || null,
       invoice_template_type: company.invoiceTemplateType || null,
+      logo_base64: company.logo || null,
       theme: company.theme || null,
-      whatsapp_settings: company.settings?.whatsapp || null,
+      whatsapp_settings: {
+        ...(company.settings?.whatsapp || {}),
+        _vbMeta: {
+          legalName: company.legalName || "",
+          tradeName: company.tradeName || "",
+          modulesEnabled: Array.isArray(company.modulesEnabled) ? company.modulesEnabled : []
+        }
+      },
       is_active: company.isActive !== false,
       created_at: company.createdAt ? new Date(company.createdAt).toISOString() : new Date().toISOString(),
       updated_at: new Date().toISOString()

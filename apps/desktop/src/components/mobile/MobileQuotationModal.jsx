@@ -29,7 +29,7 @@ import {
   UserPlus
 } from "lucide-react";
 import api from "../../services/api";
-import { formatCompanyContactsWhatsApp, findSmartHardwareMatch, findHardwareCandidates } from "@repo/shared";
+import { formatCompanyContactsWhatsApp, findSmartHardwareMatch, findHardwareCandidates, getCompanyBrandInfo } from "@repo/shared";
 import { compressImageFile } from "../../utils/photoStorage";
 
 export default function MobileQuotationModal({
@@ -770,8 +770,9 @@ export default function MobileQuotationModal({
       ? new Date(quo.date).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })
       : "आज";
 
+    const brand = getCompanyBrandInfo(currentCompany);
     let msg = `📋 *कोटेशन / एस्टीमेट (Quotation)*\n`;
-    msg += `🏢 *${companyName}*\n`;
+    msg += `${brand.whatsappHeader || `🏢 *${companyName}*`}\n`;
     const roleContactsBlock = formatCompanyContactsWhatsApp(currentCompany);
     if (roleContactsBlock) {
       msg += `${roleContactsBlock}\n`;

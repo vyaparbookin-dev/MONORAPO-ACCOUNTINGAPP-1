@@ -33,7 +33,7 @@ import {
 import api from '../../services/api';
 import Loader from '../../components/Loader';
 import storageManager from '../../services/storageManager';
-import { formatCompanyContactsWhatsApp } from '@repo/shared';
+import { formatCompanyContactsWhatsApp, getCompanyBrandInfo } from '@repo/shared';
 
 export default function CreateQuotationPage() {
   const navigate = useNavigate();
@@ -816,10 +816,11 @@ export default function CreateQuotationPage() {
       itemLines += `${i + 1}️⃣ *${it.name}* (${it.quantity} ${it.unit || 'Pcs'}) @ ₹${it.rate} = ₹${it.total}\n`;
     });
 
+    const brand = getCompanyBrandInfo(currentCompany);
     const contactsBlock = formatCompanyContactsWhatsApp(currentCompany);
     const msg =
       `नमस्ते *${cName}* जी! 🙏\n\n` +
-      `🏢 *${shopName}* की ओर से आपके लिए तैयार कोटेशन विवरण:\n` +
+      `${brand.whatsappHeader || `🏢 *${shopName}*`} की ओर से आपके लिए तैयार कोटेशन विवरण:\n` +
       `📅 दिनांक: ${formData.date}\n` +
       (formData.validUntil ? `⏳ वैधता: ${formData.validUntil} तक\n` : '') +
       `🏷️ लागू रेट: रेट ${activeRateTier}\n\n` +

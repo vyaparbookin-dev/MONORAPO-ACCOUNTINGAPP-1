@@ -89,7 +89,7 @@ import { speakUpiPayment, playPaymentChime } from "../../utils/soundBox";
 import { storageManager, normalizePartyKey } from "../../services/storageManager";
 import SmartPdfBillModal from "../../components/SmartPdfBillModal";
 import { compressImageFile, persistPhotoToLocalCache, savePhotosToIndexedDB, getPhotosFromIndexedDB, removePhotoFromIndexedDB, getWebSafeImageUrl, getPersistedPhotos, isPdfUrl } from "../../utils/photoStorage";
-import { formatCompanyContactsWhatsApp, restoreAuthSessionSync, restoreAuthSessionAsync, clearAuthSession, findSmartHardwareMatch } from "@repo/shared";
+import { formatCompanyContactsWhatsApp, getCompanyBrandInfo, restoreAuthSessionSync, restoreAuthSessionAsync, clearAuthSession, findSmartHardwareMatch } from "@repo/shared";
 
 // 🛡️ Blacklist of generic tokens that must NEVER be used to suppress transactions
 const GENERIC_BLACKLIST_WORDS = new Set(["pay", "rec", "pur", "pay-entry", "rec-entry", "opening", "bill", "null", "undefined", "undefined_undefined", "nan", "0", ""]);
@@ -360,6 +360,7 @@ function MobileVyaparAppContent() {
   };
 
   const companyDisplayName = selectedCompany?.name || selectedCompany?.companyName || selectedCompany?.businessName || "VyaparBook";
+  const brandInfo = getCompanyBrandInfo(selectedCompany);
   const companyId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || (user?._id ? `co_${user._id}` : "")).trim();
 
   const [activeTab, setActiveTab] = useState(() => {
@@ -3410,7 +3411,8 @@ function MobileVyaparAppContent() {
     if (!bill) return;
     const itemsList = (bill.items || []).map(i => `• ${i.name || 'Item'} (x${i.qty || i.quantity || 1}) - ₹${(i.price || i.salePrice || 0) * (i.qty || i.quantity || 1)}`).join("\n");
     const contactsBlock = formatCompanyContactsWhatsApp(selectedCompany);
-    const rawText = `*🧾 इनवॉइस बिल नं: ${bill.id || '001'}*\n*दुकान:* ${companyDisplayName}\n*ग्राहक:* ${bill.customerName || 'नकद ग्राहक'}\n*तारीख:* ${bill.date || 'आज'}\n\n*सामान विवरण:*\n${itemsList || 'बिल उत्पाद'}\n\n*कुल राशि:* ₹${Number(bill.amount || bill.finalAmount || 0).toLocaleString('en-IN')}\n*भुगतान प्रकार:* ${bill.type || 'CASH'}${contactsBlock ? `\n\n${contactsBlock}` : ''}\n\n*धन्यवाद! फिर पधारें।*`;
+    const brandHeader = brandInfo.whatsappHeader || `*दुकान:* ${companyDisplayName}`;
+    const rawText = `*🧾 इनवॉइस बिल नं: ${bill.id || '001'}*\n${brandHeader}\n*ग्राहक:* ${bill.customerName || 'नकद ग्राहक'}\n*तारीख:* ${bill.date || 'आज'}\n\n*सामान विवरण:*\n${itemsList || 'बिल उत्पाद'}\n\n*कुल राशि:* ₹${Number(bill.amount || bill.finalAmount || 0).toLocaleString('en-IN')}\n*भुगतान प्रकार:* ${bill.type || 'CASH'}${contactsBlock ? `\n\n${contactsBlock}` : ''}\n\n*धन्यवाद! फिर पधारें।*`;
 
     const targetPhone = bill.phone || bill.customerMobile || bill.customerPhone;
     const partyId = bill.partyId || bill.customerId || (parties || []).find(p => p.name === bill.customerName)?._id;
@@ -6860,11 +6862,16 @@ function MobileVyaparAppContent() {
       }
     }
 
+    const mergedCo = { ...(selectedCompany || {}), ...(stData?.company || {}) };
+    const mergedBrand = getCompanyBrandInfo(mergedCo);
     let text = `नमस्ते *${party.name || 'पार्टी'}* जी,\n\n`;
-    if (shopName) text += `🏢 *${shopName}*\n`;
+    if (mergedBrand.whatsappHeader) {
+      text += `${mergedBrand.whatsappHeader}\n`;
+    } else if (shopName) {
+      text += `🏢 *${shopName}*\n`;
+    }
     if (shopAddress) text += `📍 पता: ${shopAddress}\n`;
     if (mapLocationUrl) text += `🗺️ दुकान लोकेशन (Google Maps): ${mapLocationUrl}\n`;
-    const mergedCo = { ...(selectedCompany || {}), ...(stData?.company || {}) };
     const contactsBlock = formatCompanyContactsWhatsApp(mergedCo);
     if (contactsBlock) {
       text += `${contactsBlock}\n`;
@@ -6941,7 +6948,7 @@ function MobileVyaparAppContent() {
 
     let text = `📜 *खाता विवरण (Account Statement)*\n`;
     text += `👤 *पार्टी:* ${party.name} (${isSupplier ? 'सप्लायर' : 'ग्राहक'})\n`;
-    text += `🏢 *दुकान:* ${companyDisplayName}\n`;
+    text += `${brandInfo.whatsappHeader || `🏢 *दुकान:* ${companyDisplayName}`}\n`;
     text += `📅 *दिनांक:* ${new Date().toLocaleDateString('hi-IN', { day: 'numeric', month: 'short', year: 'numeric' })}\n`;
     text += `━━━━━━━━━━━━━━━━━━━━━\n`;
 

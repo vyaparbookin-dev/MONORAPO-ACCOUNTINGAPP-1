@@ -3,7 +3,8 @@ import { Link, useNavigate } from "react-router-dom";
 import { Edit, Save, X, Building2, Mail, Phone, MapPin, FileText, Plus, Trash2, Briefcase, CreditCard, UserCheck, Share2, QrCode, Star, Gift, Percent, Video, MessageCircle, ExternalLink, Smartphone, Printer, Copy, Check, Shield } from "lucide-react";
 import api from "../../services/api";
 import { useCompany } from "../../contexts/CompanyContext";
-import { getEffectiveCompanyContacts } from "@repo/shared";
+import { getEffectiveCompanyContacts, getCompanyBrandInfo } from "@repo/shared";
+import { BUSINESS_MODULE_OPTIONS } from "../../utils/businessMode";
 
 const CompanyPage = () => {
   const navigate = useNavigate();
@@ -12,11 +13,14 @@ const CompanyPage = () => {
   const [error, setError] = useState(null);
   const [isEditing, setIsEditing] = useState(false);
   const [isAdding, setIsAdding] = useState(false);
+  const [inheritFromId, setInheritFromId] = useState("");
   const [showStandeeModal, setShowStandeeModal] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
   
   const getInitialFormState = (company = null) => ({
     name: company?.name || "",
+    legalName: company?.legalName || "",
+    logo: company?.logo || "",
     email: company?.email || "",
     phone: company?.phone || "",
     alternatePhone: company?.alternatePhone || "",
@@ -205,9 +209,154 @@ const CompanyPage = () => {
         ? current.filter((item) => item !== moduleId)
         : [...current, moduleId];
 
-      return { ...prev, modulesEnabled: updated };
+      return {
+        ...prev,
+        modulesEnabled: updated,
+        industryType: updated.length > 0 ? updated.join(", ") : prev.industryType
+      };
     });
   };
+
+  const handleLogoUpload = (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 1024 * 1024) return alert("Logo file size should be less than 1MB");
+    const reader = new FileReader();
+    reader.onloadend = () => setFormData((prev) => ({ ...prev, logo: reader.result || "" }));
+    reader.readAsDataURL(file);
+  };
+
+  const handleInheritFirm = (chosenId) => {
+    setInheritFromId(chosenId);
+    if (!chosenId) return;
+    const parent = (companies || []).find((c) => String(c._id || c.id) === String(chosenId));
+    if (!parent) return;
+    setFormData((prev) => ({
+      ...prev,
+      legalName: parent.legalName || parent.name || prev.legalName,
+      gstNumber: parent.gstNumber || prev.gstNumber,
+      gstType: parent.gstType || prev.gstType,
+      panNumber: parent.panNumber || prev.panNumber,
+      bankName: parent.bankName || prev.bankName,
+      accountName: parent.accountName || prev.accountName,
+      accountNumber: parent.accountNumber || prev.accountNumber,
+      ifscCode: parent.ifscCode || prev.ifscCode,
+      upiId: parent.upiId || prev.upiId,
+      caName: parent.caName || prev.caName,
+      caPhone: parent.caPhone || prev.caPhone,
+      address: prev.address || parent.address || "",
+      phone: prev.phone || parent.phone || "",
+    }));
+  };
+
+  const renderBrandIdentityFields = (allowInherit = false) => (
+    <div className="mb-4 space-y-3">
+      {allowInherit && (companies || []).filter((c) => !c.isDemo).length > 0 && (
+        <div className="p-3 bg-indigo-50 border border-indigo-200 rounded-xl">
+          <label className="block text-xs font-bold text-indigo-900 mb-1">
+            🏢 मौजूदा फर्म के तहत नया ब्रांड / यूनिट? (Optional - Legal/GST/Bank कॉपी करें)
+          </label>
+          <select
+            value={inheritFromId}
+            onChange={(e) => handleInheritFirm(e.target.value)}
+            className="w-full px-3 py-2 border border-indigo-200 rounded-lg text-sm font-medium bg-white"
+          >
+            <option value="">-- नई स्वतंत्र कंपनी / फर्म बनाएं --</option>
+            {(companies || []).filter((c) => !c.isDemo).map((c) => (
+              <option key={c._id || c.id} value={c._id || c.id}>
+                {c.legalName || c.name} {c.gstNumber ? `(GST: ${c.gstNumber})` : ""}
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-1">
+            ब्रांड / दुकान का नाम (Brand / Trade Name) *
+          </label>
+          <input
+            type="text"
+            name="name"
+            placeholder="उदा: Bee Verse / Shri Ganesh Hardware"
+            value={formData.name}
+            onChange={handleChange}
+            className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none font-semibold"
+            required
+          />
+        </div>
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-1">
+            कानूनी / रजिस्टर्ड GST फर्म का नाम (Legal Firm Name)
+          </label>
+          <input
+            type="text"
+            name="legalName"
+            placeholder="उदा: Shri Ganesh Ventures (यदि ब्रांड नाम से अलग हो)"
+            value={formData.legalName}
+            onChange={handleChange}
+            className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-indigo-500 outline-none"
+          />
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-3 p-3 bg-gray-50 border border-gray-200 rounded-lg">
+        {formData.logo ? (
+          <img src={formData.logo} alt="Logo" className="w-12 h-12 rounded-lg object-cover border border-gray-300 bg-white" />
+        ) : (
+          <div className="w-12 h-12 rounded-lg border border-dashed border-gray-300 bg-white flex items-center justify-center text-xs text-gray-400">
+            Logo
+          </div>
+        )}
+        <div className="flex-1 min-w-[200px]">
+          <label className="block text-xs font-bold text-gray-700 mb-1">
+            ब्रांड लोगो (Brand Logo - Bills/PDF/WhatsApp के लिए)
+          </label>
+          <div className="flex items-center gap-2">
+            <input type="file" accept="image/*" onChange={handleLogoUpload} className="text-xs text-gray-600" />
+            {formData.logo && (
+              <button
+                type="button"
+                onClick={() => setFormData((prev) => ({ ...prev, logo: "" }))}
+                className="text-xs text-red-600 font-semibold hover:underline"
+              >
+                Remove
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  const renderMultiModulesSelector = () => (
+    <div className="mb-4">
+      <label className="block text-sm font-medium text-gray-700 mb-2">
+        व्यापार मॉड्यूल (Multi-Business Modules - 1 या कई चुन सकते हैं)
+      </label>
+      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2">
+        {BUSINESS_MODULE_OPTIONS.map((mod) => {
+          const active = Array.isArray(formData.modulesEnabled) && formData.modulesEnabled.includes(mod.id);
+          return (
+            <button
+              type="button"
+              key={mod.id}
+              onClick={() => handleModuleToggle(mod.id)}
+              className={`px-3 py-2 rounded-lg text-xs font-semibold border transition flex items-center justify-between ${
+                active
+                  ? "bg-indigo-600 text-white border-indigo-600 shadow-sm"
+                  : "bg-gray-50 text-gray-700 border-gray-200 hover:bg-gray-100"
+              }`}
+            >
+              <span className="truncate">{mod.label}</span>
+              {active && <Check size={13} className="ml-1 flex-shrink-0" />}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
 
   const handleQrUpload = (e) => {
     const file = e.target.files[0];
@@ -795,6 +944,7 @@ const CompanyPage = () => {
             onClick={() => {
               setIsAdding(true);
               setIsEditing(false);
+              setInheritFromId("");
               setFormData(getInitialFormState());
             }}
             className="flex items-center gap-2 bg-green-600 text-white px-4 py-2 rounded-lg hover:bg-green-700 transition"
@@ -837,8 +987,20 @@ const CompanyPage = () => {
             >
               <Trash2 size={18} />
             </button>
-            <h3 className="font-semibold text-lg pr-8">{company.name}</h3>
-            <p className="text-sm text-gray-600 capitalize">{Array.isArray(company.businessType) ? company.businessType.join(', ') : company.businessType}</p>
+            <h3 className="font-semibold text-lg pr-8 flex items-center gap-2">
+              {company.logo && <img src={company.logo} alt="" className="w-6 h-6 rounded object-cover border border-gray-200" />}
+              <span>{company.name}</span>
+            </h3>
+            {getCompanyBrandInfo(company).hasDistinctLegal && (
+              <p className="text-xs font-semibold text-indigo-600">Unit of: {getCompanyBrandInfo(company).legalName}</p>
+            )}
+            <p className="text-sm text-gray-600 capitalize">
+              {Array.isArray(company.modulesEnabled) && company.modulesEnabled.length > 0
+                ? company.modulesEnabled.join(', ')
+                : Array.isArray(company.businessType)
+                  ? company.businessType.join(', ')
+                  : company.businessType}
+            </p>
             <p className="text-sm text-gray-500">{company.address}</p>
           </div>
         ))}
@@ -864,11 +1026,8 @@ const CompanyPage = () => {
               {/* Basic Info */}
               <div>
                 <h3 className="text-lg font-medium border-b pb-2 mb-3 text-gray-800">Basic Information</h3>
+                {renderBrandIdentityFields(false)}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Company / Firm Name *</label>
-                    <input type="text" name="name" value={formData.name} onChange={handleChange} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none" required />
-                  </div>
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">मुख्य मोबाइल नंबर (Primary Mobile) *</label>
                     <input type="text" name="phone" value={formData.phone} onChange={handleChange} placeholder="उदा. 9876543210" className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none" />
@@ -915,6 +1074,7 @@ const CompanyPage = () => {
                   ))}
                 </div>
               </div>
+                {renderMultiModulesSelector()}
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">Industry / Sector</label>
@@ -1147,12 +1307,21 @@ const CompanyPage = () => {
                 {/* Basic & Business Details */}
                 <div className="space-y-4">
                   <div className="flex items-start gap-3">
-                    <Building2 className="text-blue-600 mt-1" size={24} />
+                    {selectedCompany.logo ? (
+                      <img src={selectedCompany.logo} alt="" className="w-12 h-12 rounded-xl object-cover border border-gray-200 flex-shrink-0" />
+                    ) : (
+                      <Building2 className="text-blue-600 mt-1 flex-shrink-0" size={24} />
+                    )}
                     <div>
-                      <p className="text-sm text-gray-500">Company Name</p>
+                      <p className="text-sm text-gray-500">Brand / Company Name</p>
                       <p className="font-bold text-lg text-gray-900">{selectedCompany.name}</p>
+                      {getCompanyBrandInfo(selectedCompany).hasDistinctLegal && (
+                        <p className="text-xs font-semibold text-indigo-700 bg-indigo-50 inline-block px-2 py-0.5 rounded mt-0.5">
+                          Legal Firm: {getCompanyBrandInfo(selectedCompany).legalName}
+                        </p>
+                      )}
                       {selectedCompany.businessDescription && (
-                        <p className="text-sm text-blue-600 font-medium">{selectedCompany.businessDescription}</p>
+                        <p className="text-sm text-blue-600 font-medium mt-0.5">{selectedCompany.businessDescription}</p>
                       )}
                     </div>
                   </div>
@@ -1388,10 +1557,22 @@ const CompanyPage = () => {
                   <div className="absolute bottom-0 left-0 w-24 h-24 bg-purple-500 opacity-20 rounded-tr-full"></div>
                   
                   <div className="p-6 relative z-10">
-                    <div className="flex items-start justify-between mb-6 border-b border-gray-700 pb-4">
-                      <div>
-                        <h2 className="text-2xl font-black tracking-tight text-white mb-1">{selectedCompany.name || "Company Name"}</h2>
-                        <p className="text-blue-400 font-medium text-sm tracking-wide uppercase">{selectedCompany.businessDescription || selectedCompany.businessType || "Business Description"}</p>
+                    <div className="flex items-start justify-between mb-6 border-b border-gray-700 pb-4 gap-3">
+                      <div className="flex items-center gap-3">
+                        {selectedCompany.logo && (
+                          <img src={selectedCompany.logo} alt="" className="w-12 h-12 rounded-xl object-cover border border-gray-600 bg-white flex-shrink-0" />
+                        )}
+                        <div>
+                          <h2 className="text-2xl font-black tracking-tight text-white mb-0.5">{selectedCompany.name || "Company Name"}</h2>
+                          {getCompanyBrandInfo(selectedCompany).hasDistinctLegal && (
+                            <p className="text-xs font-semibold text-amber-300 mb-0.5">
+                              {getCompanyBrandInfo(selectedCompany).legalSubline}
+                            </p>
+                          )}
+                          <p className="text-blue-400 font-medium text-sm tracking-wide uppercase">
+                            {selectedCompany.businessDescription || (Array.isArray(selectedCompany.businessType) ? selectedCompany.businessType.join(", ") : selectedCompany.businessType) || "Business Description"}
+                          </p>
+                        </div>
                       </div>
                     </div>
                     
@@ -1425,11 +1606,8 @@ const CompanyPage = () => {
               {/* Basic Info */}
               <div>
                 <h3 className="text-lg font-medium border-b pb-2 mb-3 text-gray-800">Basic Information</h3>
+                {renderBrandIdentityFields(true)}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Company / Firm Name *</label>
-                    <input type="text" name="name" value={formData.name} onChange={handleChange} className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none" required />
-                  </div>
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">मुख्य मोबाइल नंबर (Primary Mobile) *</label>
                     <input type="text" name="phone" value={formData.phone} onChange={handleChange} placeholder="उदा. 9876543210" className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none" />
@@ -1476,6 +1654,7 @@ const CompanyPage = () => {
                   ))}
                 </div>
               </div>
+                {renderMultiModulesSelector()}
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">Industry / Sector</label>

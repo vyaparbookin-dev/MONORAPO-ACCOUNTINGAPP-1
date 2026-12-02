@@ -12,7 +12,7 @@ import {
   getQuotationsFromSupabase,
   getQuotationByIdFromSupabase
 } from '../services/supabaseReadService.js';
-import { formatCompanyContactsWhatsApp } from '../utils/companyContacts.js';
+import { formatCompanyContactsWhatsApp, getCompanyBrandInfo } from '../utils/companyContacts.js';
 
 // Helper to generate next quotation number
 const getNextQuotationNumber = async (companyId) => {
@@ -263,7 +263,7 @@ export const sendQuotationWhatsApp = async (req, res) => {
     if (!quotation) return res.status(404).json({ success: false, message: "Quotation not found" });
 
     const company = await Company.findById(req.companyId).lean();
-    const shopName = company?.businessName || company?.name || "हमारी दुकान";
+    const brandInfo = getCompanyBrandInfo(company);
     const contactsBlock = formatCompanyContactsWhatsApp(company);
 
     const targetPhone = req.body.toMobile || quotation.customerPhone;
@@ -279,7 +279,7 @@ export const sendQuotationWhatsApp = async (req, res) => {
     const validText = quotation.validUntil ? `\n⏳ *वैधता (Valid Until):* ${new Date(quotation.validUntil).toLocaleDateString('hi-IN')}` : '';
     const notesText = quotation.notes ? `\n📝 *नोट:* ${quotation.notes}` : '';
 
-    const defaultMsg = `🙏 *नमस्ते ${quotation.customerName || 'ग्राहक जी'}!*\n\n*${shopName}* की ओर से आपका कोटेशन तैयार है:\n\n` +
+    const defaultMsg = `🙏 *नमस्ते ${quotation.customerName || 'ग्राहक जी'}!*\n\n${brandInfo.whatsappHeader}\nकी ओर से आपका कोटेशन तैयार है:\n\n` +
       `📋 *कोटेशन नं:* #${quotation.quotationNumber}\n` +
       `📅 *दिनांक:* ${new Date(quotation.date || Date.now()).toLocaleDateString('hi-IN')}\n\n` +
       `📦 *सामान सूची:*\n${itemsList}\n\n` +

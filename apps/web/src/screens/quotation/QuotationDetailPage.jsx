@@ -4,7 +4,7 @@ import { ArrowLeft, Edit, Printer, Share2, MessageCircle } from 'lucide-react';
 import Loader from '../../components/Loader';
 import api from '../../services/api';
 import { useCompany } from '../../contexts/CompanyContext';
-import { formatCompanyContactsInline, formatCompanyContactsWhatsApp } from '@repo/shared';
+import { formatCompanyContactsInline, formatCompanyContactsWhatsApp, getCompanyBrandInfo } from '@repo/shared';
 
 export default function QuotationDetailPage() {
   const { id } = useParams();
@@ -46,10 +46,11 @@ export default function QuotationDetailPage() {
       itemLines += `${i + 1}️⃣ *${it.name || it.itemName}* (${it.quantity} ${it.unit || 'Pcs'}) @ ₹${it.rate} = ₹${it.total || (it.quantity * it.rate)}\n`;
     });
 
+    const brand = getCompanyBrandInfo(selectedCompany);
     const contactsBlock = formatCompanyContactsWhatsApp(selectedCompany);
     const msg =
       `नमस्ते *${cName}* जी! 🙏\n\n` +
-      `🏢 *${selectedCompany?.name || 'हमारी दुकान'}*\n` +
+      `${brand.whatsappHeader || `🏢 *${selectedCompany?.name || 'हमारी दुकान'}*`}\n` +
       `📋 कोटेशन #${quotation.quotationNumber}\n` +
       `📅 दिनांक: ${quotation.date ? new Date(quotation.date).toLocaleDateString('en-IN') : '-'}\n` +
       (quotation.rateTier ? `🏷️ रेट टियर: रेट ${quotation.rateTier}\n\n` : '\n') +
@@ -127,7 +128,24 @@ export default function QuotationDetailPage() {
       <div className="p-4 border-b border-slate-200 bg-slate-50 rounded-xl space-y-2">
         <div className="flex justify-between items-start">
           <div>
-            {selectedCompany?.name && <p className="text-xs font-black text-slate-700">{selectedCompany.name}</p>}
+            {(() => {
+              const brand = getCompanyBrandInfo(selectedCompany);
+              return (
+                <div className="flex items-center gap-2 mb-1">
+                  {brand.logo && <img src={brand.logo} alt="" className="w-8 h-8 rounded object-cover border border-slate-200 bg-white" />}
+                  <div>
+                    {brand.brandName && <p className="text-xs font-black text-slate-800">{brand.brandName}</p>}
+                    {(brand.hasDistinctLegal || brand.gstNumber) && (
+                      <p className="text-[10px] font-semibold text-indigo-700">
+                        {brand.hasDistinctLegal ? `Unit of ${brand.legalName}` : ""}
+                        {brand.hasDistinctLegal && brand.gstNumber ? " • " : ""}
+                        {brand.gstNumber ? `GSTIN: ${brand.gstNumber}` : ""}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
             {formatCompanyContactsInline(selectedCompany) && (
               <p className="text-[11px] font-bold text-slate-600">📞 {formatCompanyContactsInline(selectedCompany)}</p>
             )}

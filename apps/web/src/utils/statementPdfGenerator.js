@@ -4,16 +4,17 @@
  * Formats multi-page accounting ledgers with clean typography, borders, and running balance.
  */
 
-import { formatCompanyContactsInline } from "@repo/shared";
+import { formatCompanyContactsInline, getCompanyBrandInfo } from "@repo/shared";
 
 export const generateA4StatementHtml = (party = {}, statementData = {}, rawTransactions = [], company = {}, options = {}) => {
   const effectiveComp = { ...(statementData?.company || {}), ...(company || {}) };
-  const shopName = effectiveComp?.name || "VyaparBook";
+  const brand = getCompanyBrandInfo(effectiveComp);
+  const shopName = brand.brandName || effectiveComp?.name || "VyaparBook";
   const roleContactsLine = formatCompanyContactsInline(effectiveComp);
   const shopPhone = roleContactsLine || effectiveComp?.whatsappBusinessNumber || effectiveComp?.phone || "";
   const shopCalling = roleContactsLine ? "" : (effectiveComp?.callingContactNumber || "");
   const shopAddress = company?.address || statementData?.company?.address || "";
-  const shopGstin = company?.gstin || statementData?.company?.gstin || "";
+  const shopGstin = company?.gstNumber || company?.gstin || statementData?.company?.gstNumber || statementData?.company?.gstin || "";
   const shopEmail = company?.email || statementData?.company?.email || "";
   const upiId = company?.upiId || statementData?.company?.upiId || "";
 
@@ -354,12 +355,16 @@ export const generateA4StatementHtml = (party = {}, statementData = {}, rawTrans
   <div class="a4-container">
     <!-- Header -->
     <div class="doc-header">
-      <div>
-        <h1 class="shop-title">${shopName}</h1>
-        ${shopAddress ? `<p class="shop-meta">📍 पता: ${shopAddress}</p>` : ''}
-        ${shopPhone ? `<p class="shop-meta">📞 फ़ोन / WhatsApp: ${shopPhone} ${shopCalling && shopCalling !== shopPhone ? `| कॉल: ${shopCalling}` : ''}</p>` : ''}
-        ${shopGstin ? `<p class="shop-meta"><strong>GSTIN:</strong> ${shopGstin}</p>` : ''}
-        ${shopEmail ? `<p class="shop-meta">✉️ ${shopEmail}</p>` : ''}
+      <div style="display: flex; align-items: flex-start; gap: 12px;">
+        ${brand.logo ? `<img src="${brand.logo}" alt="" style="width: 48px; height: 48px; border-radius: 8px; object-fit: cover; border: 1px solid #cbd5e1;" />` : ''}
+        <div>
+          <h1 class="shop-title">${shopName}</h1>
+          ${brand.hasDistinctLegal ? `<p class="shop-meta" style="font-weight: 700; color: #3730a3; margin-bottom: 3px;">${brand.legalSubline}</p>` : ''}
+          ${shopAddress ? `<p class="shop-meta">📍 पता: ${shopAddress}</p>` : ''}
+          ${shopPhone ? `<p class="shop-meta">📞 फ़ोन / WhatsApp: ${shopPhone} ${shopCalling && shopCalling !== shopPhone ? `| कॉल: ${shopCalling}` : ''}</p>` : ''}
+          ${shopGstin ? `<p class="shop-meta"><strong>GSTIN:</strong> ${shopGstin}</p>` : ''}
+          ${shopEmail ? `<p class="shop-meta">✉️ ${shopEmail}</p>` : ''}
+        </div>
       </div>
       <div class="doc-title-badge">
         <div class="doc-badge">खाता विवरण (STATEMENT)</div>
