@@ -1,25 +1,35 @@
-import makeWASocket, { useMultiFileAuthState, DisconnectReason, Browsers, fetchLatestWaWebVersion } from "@whiskeysockets/baileys";
+import makeWASocket, { useMultiFileAuthState, DisconnectReason, Browsers, fetchLatestWaWebVersion, fetchLatestBaileysVersion } from "@whiskeysockets/baileys";
 
 let cachedWaWebVersion = null;
 let cachedWaWebVersionAt = 0;
 
 async function getLatestWaVersionSafe() {
   const now = Date.now();
-  if (cachedWaWebVersion && now - cachedWaWebVersionAt < 6 * 60 * 60 * 1000) {
+  if (cachedWaWebVersion && now - cachedWaWebVersionAt < 2 * 60 * 60 * 1000) {
     return cachedWaWebVersion;
   }
   try {
     const res = await fetchLatestWaWebVersion({});
-    if (res?.version && Array.isArray(res.version)) {
+    if (res?.isLatest && res?.version && Array.isArray(res.version)) {
       cachedWaWebVersion = res.version;
       cachedWaWebVersionAt = now;
-      console.log(`🌐 [WhatsApp Engine] Resolved latest WA Web version: ${cachedWaWebVersion.join(".")}`);
+      console.log(`🌐 [WhatsApp Engine] Resolved live WA Web version: ${cachedWaWebVersion.join(".")}`);
       return cachedWaWebVersion;
     }
   } catch (err) {
     console.warn("[WhatsApp Engine] fetchLatestWaWebVersion fallback notice:", err.message);
   }
-  return cachedWaWebVersion || undefined;
+  try {
+    const res2 = await fetchLatestBaileysVersion({});
+    if (res2?.isLatest && res2?.version && Array.isArray(res2.version)) {
+      cachedWaWebVersion = res2.version;
+      cachedWaWebVersionAt = now;
+      console.log(`🌐 [WhatsApp Engine] Resolved Baileys live version: ${cachedWaWebVersion.join(".")}`);
+      return cachedWaWebVersion;
+    }
+  } catch (err2) {}
+  // Never cache unverified/stale fallback versions; let Baileys use default or fresh check next call
+  return undefined;
 }
 import WhatsAppSessionAuth from "../model/whatsappSessionAuth.js";
 import WhatsAppMessageLog from "../model/whatsappMessageLog.js";
@@ -322,12 +332,12 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
     }
   }
 
-  // 🛡️ Wipe credentials ONLY if explicitly forced (e.g. user clicked "🔄 नया QR कोड बनाएं" or explicit reset)
-  if (forceNew) {
+  // 🛡️ Wipe credentials if forced OR if authDir only holds an unregistered incomplete pairing
+  if (forceNew || (!hasRegisteredCreds && fs.existsSync(authDir))) {
     if (fs.existsSync(authDir)) {
       try {
         fs.rmSync(authDir, { recursive: true, force: true });
-        console.log(`🧹 [WhatsApp Engine][${normChan}] Cleared credentials for fresh scan (forceNew=true) in ${sessKey}`);
+        console.log(`🧹 [WhatsApp Engine][${normChan}] Cleared ${forceNew ? 'forced' : 'unregistered'} credentials in ${sessKey}`);
       } catch (e) {}
     }
     await wipeAuthDb(companyId, normChan);
@@ -390,8 +400,10 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
 
     sock.ev.on("creds.update", async () => {
       await saveCreds();
-      // ☁️ Persist updated auth to MongoDB immediately
-      syncAuthDirToDb(companyId, normChan, authDir).catch(() => {});
+      // ☁️ Persist updated auth to MongoDB only when registered (avoid polluting DB with incomplete scans)
+      if (state?.creds?.registered) {
+        syncAuthDirToDb(companyId, normChan, authDir).catch(() => {});
+      }
     });
 
     sock.ev.on("connection.update", async (update) => {
@@ -484,10 +496,20 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
         } else if (statusCode !== DisconnectReason.connectionReplaced) {
           sessionObj.retryCount = (sessionObj.retryCount || 0) + 1;
 
+          // Clear cached version on 405 so next attempt fetches live WA Web version cleanly
+          if (statusCode === 405) {
+            cachedWaWebVersion = null;
+            cachedWaWebVersionAt = 0;
+            if (!sessionObj.isRegistered) {
+              try { fs.rmSync(authDir, { recursive: true, force: true }); } catch (e) {}
+              wipeAuthDb(companyId, normChan).catch(() => {});
+            }
+          }
+
           // Stop infinite reconnect loops on hard protocol rejection (e.g. 405 / 403)
           if (sessionObj.retryCount >= 3 && (statusCode === 405 || statusCode === 403 || (!sessionObj.qrDataUrl && !sessionObj.isRegistered))) {
             sessionObj.status = "FAILED";
-            sessionObj.lastError = `WhatsApp सर्वर से कनेक्शन जुड़ नहीं पा रहा (${errMsg})। आप सीधे 'WhatsApp में खोलें' बटन से भेज सकते हैं।`;
+            sessionObj.lastError = `WhatsApp सर्वर से QR कनेक्ट नहीं हो पा रहा (${errMsg})। आप नीचे '🔄 नया QR लाएं' दबाएं या सीधे 'WhatsApp में खोलें' से भेजें।`;
             safeResolveInitial();
             return;
           }
@@ -506,15 +528,15 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
             initWhatsAppSession(companyId, normChan, false).catch((err) => {
               console.warn(`[WhatsApp Engine][${normChan}] Auto-reconnect notice:`, err.message);
             });
-          }, 2000);
+          }, 1500);
         }
       }
     });
 
-    // Wait up to 4.5s for the initial QR code / connected status so start-session returns it immediately
+    // Wait up to 8.5s for the initial QR code / connected status (resolves immediately ~1-2s when QR arrives)
     await Promise.race([
       initialEventPromise,
-      new Promise((resolve) => setTimeout(resolve, 4500))
+      new Promise((resolve) => setTimeout(resolve, 8500))
     ]);
 
     return {
@@ -552,7 +574,14 @@ export function getWhatsAppStatus(companyId, requestedChannel = null) {
     const sKey = `${coKey}__${ch}`;
     const sess = sessions.get(sKey);
     const authDir = getAuthDir(companyId, ch);
-    const hasCreds = fs.existsSync(authDir) && fs.readdirSync(authDir).length > 0;
+    let hasCreds = false;
+    try {
+      const cf = path.join(authDir, "creds.json");
+      if (fs.existsSync(cf)) {
+        const parsed = JSON.parse(fs.readFileSync(cf, "utf-8"));
+        hasCreds = Boolean(parsed && parsed.registered);
+      }
+    } catch (e) {}
 
     if (!sess) {
       return {
@@ -850,6 +879,20 @@ export async function autoRestoreWhatsAppSessions() {
           const { companyId, channel } = s._id;
           const authDir = getAuthDir(companyId, channel);
           await hydrateAuthDirFromDb(companyId, channel, authDir);
+          let isReg = false;
+          try {
+            const cf = path.join(authDir, "creds.json");
+            if (fs.existsSync(cf)) {
+              const p = JSON.parse(fs.readFileSync(cf, "utf-8"));
+              isReg = Boolean(p && p.registered);
+            }
+          } catch (e) {}
+          if (!isReg) {
+            console.log(`🧹 [WhatsApp Cloud Engine] Skipping & cleaning unregistered DB session ${companyId} [${channel}]`);
+            try { fs.rmSync(authDir, { recursive: true, force: true }); } catch (e) {}
+            wipeAuthDb(companyId, channel).catch(() => {});
+            continue;
+          }
           console.log(`🔄 [WhatsApp Engine] Restoring cloud session for ${companyId} [${channel}]...`);
           initWhatsAppSession(companyId, channel, false).catch(e =>
             console.warn(`Failed to restore WA cloud session for ${companyId} [${channel}]:`, e.message)

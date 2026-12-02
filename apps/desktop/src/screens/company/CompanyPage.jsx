@@ -108,7 +108,8 @@ const CompanyPage = () => {
     setActiveWaModalChannel(channel);
     setShowWhatsAppQrModal(true);
     if (!waChannels[channel]?.isConnected) {
-      handleStartWhatsAppSession(channel, false);
+      const needsFresh = waChannels[channel]?.status === 'FAILED' || !waChannels[channel]?.qrDataUrl;
+      handleStartWhatsAppSession(channel, needsFresh);
     }
   };
 
@@ -119,7 +120,8 @@ const CompanyPage = () => {
       [channel]: {
         ...prev[channel],
         error: null,
-        ...(forceNew ? { qrDataUrl: null, status: 'INITIALIZING' } : {})
+        status: 'INITIALIZING',
+        ...(forceNew ? { qrDataUrl: null } : {})
       }
     }));
     try {
@@ -139,6 +141,14 @@ const CompanyPage = () => {
       }
     } catch (err) {
       console.warn("WhatsApp session start warning:", err.message);
+      setWaChannels(prev => ({
+        ...prev,
+        [channel]: {
+          ...prev[channel],
+          status: 'FAILED',
+          error: err?.response?.data?.error || err.message || 'QR लोड नहीं हो सका'
+        }
+      }));
     } finally {
       setLoadingWaAction(false);
     }
@@ -1786,11 +1796,25 @@ const CompanyPage = () => {
                       स्कैन होने की प्रतीक्षा कर रहा है...
                     </div>
                   </div>
+                ) : waChannels[activeWaModalChannel]?.status === 'FAILED' || waChannels[activeWaModalChannel]?.error ? (
+                  <div className="py-5 px-3 space-y-3 bg-amber-50 border border-amber-200 rounded-2xl">
+                    <p className="text-xs font-extrabold text-amber-900">
+                      ⚠️ {waChannels[activeWaModalChannel]?.error || 'QR कोड बनने में समस्या आई'}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => handleStartWhatsAppSession(activeWaModalChannel, true)}
+                      disabled={loadingWaAction}
+                      className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs rounded-xl shadow cursor-pointer transition active:scale-95"
+                    >
+                      {loadingWaAction ? "लोड हो रहा है..." : "🔄 नया QR कोड बनाएं (Retry)"}
+                    </button>
+                  </div>
                 ) : (
                   <div className="py-8 space-y-3.5">
                     <div className="w-9 h-9 border-3 border-emerald-500 border-t-transparent rounded-full animate-spin mx-auto shadow-sm" />
                     <p className="text-xs font-bold text-slate-700">QR कोड तैयार किया जा रहा है...</p>
-                    <p className="text-[10px] text-slate-400">कृपया कुछ सेकंड प्रतीक्षा करें, QR कोड स्वतः स्क्रीन पर आ जाएगा।</p>
+                    <p className="text-[10px] text-slate-400">कृपया 4-5 सेकंड प्रतीक्षा करें, QR कोड स्वतः स्क्रीन पर आ जाएगा।</p>
                     <button
                       type="button"
                       onClick={() => handleStartWhatsAppSession(activeWaModalChannel, true)}

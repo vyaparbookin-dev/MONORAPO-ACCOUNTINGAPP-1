@@ -1,5 +1,6 @@
 import React, { useState, useRef } from "react";
 import api from "../../services/api";
+import { compressImageFile } from "../../utils/photoStorage";
 import { Camera, RefreshCw, FileText, CheckCircle, Upload, Plus, Trash2 } from "lucide-react";
 
 export default function ParseBillFromImage() {
@@ -22,12 +23,18 @@ export default function ParseBillFromImage() {
 
     try {
       const base64List = await Promise.all(
-        files.map(file => new Promise((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(reader.result);
-          reader.onerror = reject;
-          reader.readAsDataURL(file);
-        }))
+        files.map(async file => {
+          try {
+            const comp = await compressImageFile(file, 1400, 0.80, true);
+            if (comp) return comp;
+          } catch (compErr) {}
+          return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.onerror = reject;
+            reader.readAsDataURL(file);
+          });
+        })
       );
 
       setImages(base64List);

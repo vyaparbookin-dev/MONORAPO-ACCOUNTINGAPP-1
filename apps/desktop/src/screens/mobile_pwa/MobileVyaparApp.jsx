@@ -89,7 +89,7 @@ import { speakUpiPayment, playPaymentChime } from "../../utils/soundBox";
 import { storageManager, normalizePartyKey } from "../../services/storageManager";
 import SmartPdfBillModal from "../../components/SmartPdfBillModal";
 import { compressImageFile, persistPhotoToLocalCache, savePhotosToIndexedDB, getPhotosFromIndexedDB, removePhotoFromIndexedDB, getWebSafeImageUrl, getPersistedPhotos, isPdfUrl } from "../../utils/photoStorage";
-import { formatCompanyContactsWhatsApp, restoreAuthSessionSync, restoreAuthSessionAsync, clearAuthSession } from "@repo/shared";
+import { formatCompanyContactsWhatsApp, restoreAuthSessionSync, restoreAuthSessionAsync, clearAuthSession, findSmartHardwareMatch } from "@repo/shared";
 
 // 🛡️ Blacklist of generic tokens that must NEVER be used to suppress transactions
 const GENERIC_BLACKLIST_WORDS = new Set(["pay", "rec", "pur", "pay-entry", "rec-entry", "opening", "bill", "null", "undefined", "undefined_undefined", "nan", "0", ""]);
@@ -1143,7 +1143,8 @@ function MobileVyaparAppContent() {
     isConnected: false,
     status: 'DISCONNECTED',
     qrDataUrl: null,
-    userPhone: null
+    userPhone: null,
+    error: null
   });
   const [loadingWaAction, setLoadingWaAction] = useState(false);
 
@@ -1160,11 +1161,16 @@ function MobileVyaparAppContent() {
         const effPhone = res.data.effectivePhone || res.data.userPhone ||
           res.data.channels?.recovery?.userPhone ||
           res.data.channels?.billing?.userPhone || null;
+        const incomingQr = res.data.qrDataUrl ||
+          res.data.channels?.billing?.qrDataUrl ||
+          res.data.channels?.recovery?.qrDataUrl ||
+          res.data.channels?.marketing?.qrDataUrl || null;
         setWaStatus(prev => ({
           isConnected: isConn,
           status: isConn ? 'CONNECTED' : (res.data.status || 'DISCONNECTED'),
-          qrDataUrl: res.data.qrDataUrl || prev.qrDataUrl || null,
-          userPhone: effPhone || prev.userPhone || null
+          qrDataUrl: incomingQr || (res.data.status === 'FAILED' ? null : prev.qrDataUrl) || null,
+          userPhone: effPhone || prev.userPhone || null,
+          error: isConn ? null : (res.data.error || null)
         }));
       }
     } catch (e) {}
@@ -1187,25 +1193,38 @@ function MobileVyaparAppContent() {
   const handleOpenWhatsAppModal = () => {
     setShowWhatsAppModal(true);
     if (!waStatus.isConnected) {
-      handleStartWhatsAppSession(false);
+      const needsFresh = waStatus.status === 'FAILED' || !waStatus.qrDataUrl;
+      handleStartWhatsAppSession(needsFresh);
     }
   };
 
   const handleStartWhatsAppSession = async (forceNew = false) => {
     setLoadingWaAction(true);
+    setWaStatus(prev => ({
+      ...prev,
+      error: null,
+      status: 'INITIALIZING',
+      ...(forceNew ? { qrDataUrl: null } : {})
+    }));
     try {
-      const res = await api.post('/api/whatsapp/start-session', { forceNew });
+      const res = await api.post('/api/whatsapp/start-session', { channel: 'billing', forceNew });
       if (res.data?.success) {
         setWaStatus(prev => ({
           ...prev,
-          status: res.data.status,
-          qrDataUrl: res.data.qrDataUrl,
+          status: res.data.status || prev.status,
+          qrDataUrl: res.data.qrDataUrl || (forceNew ? null : prev.qrDataUrl),
           isConnected: Boolean(res.data.isConnected),
-          userPhone: res.data.userPhone
+          userPhone: res.data.userPhone || prev.userPhone,
+          error: res.data.error || null
         }));
       }
     } catch (err) {
       console.warn("Start WA session error:", err);
+      setWaStatus(prev => ({
+        ...prev,
+        status: 'FAILED',
+        error: err?.response?.data?.error || err.message || 'QR लोड नहीं हो सका'
+      }));
     } finally {
       setLoadingWaAction(false);
     }
@@ -7539,26 +7558,9 @@ function MobileVyaparAppContent() {
             });
           }
 
-          // 3. Smart Token Overlap Match (>= 50% matching word tokens)
+          // 3. Size & material guarded hardware match from @repo/shared (prevents wrong pipe sizes)
           if (!matchedItem && rawName) {
-            const tokens = rawName.toLowerCase().split(/[\s,._\-/]+/).filter(t => t.length >= 2);
-            if (tokens.length > 0) {
-              let bestScore = 0;
-              let bestItem = null;
-              for (const catItem of items) {
-                const catName = (catItem.name || '').toLowerCase();
-                let matches = 0;
-                for (const t of tokens) {
-                  if (catName.includes(t)) matches++;
-                }
-                const score = matches / tokens.length;
-                if (score >= 0.5 && score > bestScore) {
-                  bestScore = score;
-                  bestItem = catItem;
-                }
-              }
-              if (bestItem) matchedItem = bestItem;
-            }
+            matchedItem = findSmartHardwareMatch(it.rawName || rawName, items);
           }
 
           // STRICT ZERO-GUESSING: Never fabricate 100 as price! If price not in bill, leave 0 or catalog price
@@ -14869,11 +14871,18 @@ function MobileVyaparAppContent() {
                       {waStatus.status === 'INITIALIZING' ? '⏳ लॉगिन हो रहा है... फ़ोन चालू रखें' : 'स्कैन होने की प्रतीक्षा कर रहा है...'}
                     </div>
                   </div>
+                ) : waStatus.status === 'FAILED' || waStatus.error ? (
+                  <div className="py-5 px-3 space-y-2.5 bg-amber-50 border border-amber-200 rounded-2xl">
+                    <p className="text-xs font-extrabold text-amber-900">⚠️ {waStatus.error || 'QR कोड बनने में समस्या आई'}</p>
+                    <p className="text-[11px] text-amber-800">
+                      नीचे "🔄 नया QR लाएं" दबाकर फ्रेश कोड बनाएं या सीधे "WhatsApp में खोलें" से भेजें।
+                    </p>
+                  </div>
                 ) : (
                   <div className="py-8 space-y-2">
                     <div className="w-10 h-10 border-3 border-emerald-500 border-t-transparent rounded-full animate-spin mx-auto" />
                     <p className="text-xs font-bold text-slate-700">QR कोड लोड हो रहा है...</p>
-                    <p className="text-[11px] text-slate-400">कृपया कुछ सेकंड प्रतीक्षा करें</p>
+                    <p className="text-[11px] text-slate-400">कृपया 4-5 सेकंड प्रतीक्षा करें</p>
                   </div>
                 )}
 

@@ -30,6 +30,7 @@ import {
 } from "lucide-react";
 import api from "../../services/api";
 import { formatCompanyContactsWhatsApp, findSmartHardwareMatch, findHardwareCandidates } from "@repo/shared";
+import { compressImageFile } from "../../utils/photoStorage";
 
 export default function MobileQuotationModal({
   isOpen,
@@ -466,65 +467,82 @@ export default function MobileQuotationModal({
     return items.reduce((s, it) => s + (Number(it.total) || Number(it.quantity || 0) * Number(it.rate || 0)), 0);
   }, [items]);
 
-  // 🤖 Camera / Multi-Page Slip OCR Scanner for Quotation
+  // 🤖 Camera / Multi-Page Slip OCR Scanner for Quotation (Compresses & scans 1, 2, 3+ pages reliably!)
   const handleOcrFileSelect = async (e) => {
     const files = Array.from(e.target.files || []);
     if (files.length === 0) return;
 
     setOcrLoading(true);
-    setOcrStatus(`📸 ${files.length} पर्ची पेज स्कैन हो रहे हैं...`);
+    setOcrStatus(`📸 ${files.length} पर्ची पेज कॉम्प्रेस व लोड हो रहे हैं...`);
 
     try {
       const base64Images = await Promise.all(
-        files.map(
-          (file) =>
-            new Promise((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onload = () => resolve(reader.result);
-              reader.onerror = reject;
-              reader.readAsDataURL(file);
-            })
-        )
+        files.map(async (file) => {
+          try {
+            const compressed = await compressImageFile(file, 1400, 0.80, true);
+            if (compressed) return compressed;
+          } catch (compErr) {}
+          return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result);
+            reader.onerror = reject;
+            reader.readAsDataURL(file);
+          });
+        })
       );
-
-      setOcrStatus(`🤖 AI ${files.length > 1 ? `${files.length} पेजों से ` : ""}सामान व मात्रा पढ़ रहा है...`);
 
       const openAiKey = (localStorage.getItem("OPENAI_API_KEY") || "").trim();
       const geminiKey = (localStorage.getItem("GEMINI_API_KEY") || "").trim();
 
-      const res = await api
-        .post("/api/billing/parse-image", {
-          images: base64Images,
-          scannerType: "quotation",
-          mode: "quotation",
-          preferredBrand: selectedBrand || undefined,
-          openaiApiKey: openAiKey || undefined,
-          geminiApiKey: geminiKey || undefined
-        })
-        .catch(err => {
-          console.warn("AI quotation parse error:", err);
-          return null;
-        });
-
       let parsedItems = [];
       let detectedPartyName = "";
+      let aiKeyMissing = false;
 
-      if (res?.data?.batch && Array.isArray(res.data.bills)) {
-        res.data.bills.forEach((b) => {
-          if (Array.isArray(b?.parsedItems) && b.parsedItems.length > 0) {
-            parsedItems.push(...b.parsedItems);
+      // Scan sequentially so 2-3+ phone photos never timeout or fail body limits
+      for (let pageIdx = 0; pageIdx < base64Images.length; pageIdx++) {
+        setOcrStatus(
+          base64Images.length > 1
+            ? `🤖 AI पेज ${pageIdx + 1} / ${base64Images.length} पढ़ रहा है...`
+            : "🤖 AI पर्ची से सामान व मात्रा पढ़ रहा है..."
+        );
+
+        const res = await api
+          .post("/api/billing/parse-image", {
+            images: [base64Images[pageIdx]],
+            scannerType: "quotation",
+            mode: "quotation",
+            preferredBrand: selectedBrand || undefined,
+            openaiApiKey: openAiKey || undefined,
+            geminiApiKey: geminiKey || undefined
+          })
+          .catch(err => {
+            console.warn(`AI quotation parse page ${pageIdx + 1} error:`, err);
+            return null;
+          });
+
+        if (res?.data?.aiKeyRequired) {
+          aiKeyMissing = true;
+          break;
+        }
+        if (res?.data?.batch && Array.isArray(res.data.bills)) {
+          res.data.bills.forEach((b) => {
+            if (Array.isArray(b?.parsedItems) && b.parsedItems.length > 0) {
+              parsedItems.push(...b.parsedItems);
+            }
+            if (!detectedPartyName && b?.partyName) {
+              detectedPartyName = b.partyName;
+            }
+          });
+        } else if (res?.data?.parsedItems) {
+          parsedItems.push(...res.data.parsedItems);
+          if (!detectedPartyName && res.data.partyName) {
+            detectedPartyName = res.data.partyName;
           }
-          if (!detectedPartyName && b?.partyName) {
-            detectedPartyName = b.partyName;
-          }
-        });
-      } else if (res?.data?.parsedItems) {
-        parsedItems = res.data.parsedItems;
-        detectedPartyName = res.data.partyName || "";
+        }
       }
 
       if (parsedItems.length === 0) {
-        if (res?.data?.aiKeyRequired) {
+        if (aiKeyMissing) {
           alert("⚠️ सर्वर पर AI विज़न कुंजी सक्रिय नहीं मिली। कृपया Render में GEMINI_API_KEY या OPENAI_API_KEY सेट करें।");
         } else {
           alert("⚠️ पर्ची से सामान स्पष्ट नहीं हो सका। कृपया साफ़ फोटो लें या नीचे मैन्युअल जोड़ें।");
