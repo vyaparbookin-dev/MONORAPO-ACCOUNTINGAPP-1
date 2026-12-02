@@ -2760,22 +2760,28 @@ export default function BillingPage() {
       />
 
       {/* Kitchen Production & AI Prep Modals */}
-      <KitchenProductionPlannerModal
-        isOpen={showPlannerModal}
-        onClose={() => setShowPlannerModal(false)}
-        inventory={inventory}
-      />
-      <KitchenPrepPredictionModal
-        isOpen={showPrepPredictionModal}
-        onClose={() => setShowPrepPredictionModal(false)}
-        bills={bills}
-        inventory={inventory}
-      />
-      <OnlineFoodAggregatorModal
-        isOpen={showAggregatorModal}
-        onClose={() => setShowAggregatorModal(false)}
-        onApplyPayoutToBill={(payoutItem) => appendItemsAndRecalc([payoutItem])}
-      />
+      {showPlannerModal && (
+        <KitchenProductionPlannerModal
+          isOpen={showPlannerModal}
+          onClose={() => setShowPlannerModal(false)}
+          inventory={inventory}
+        />
+      )}
+      {showPrepPredictionModal && (
+        <KitchenPrepPredictionModal
+          isOpen={showPrepPredictionModal}
+          onClose={() => setShowPrepPredictionModal(false)}
+          bills={bills}
+          inventory={inventory}
+        />
+      )}
+      {showAggregatorModal && (
+        <OnlineFoodAggregatorModal
+          isOpen={showAggregatorModal}
+          onClose={() => setShowAggregatorModal(false)}
+          onApplyPayoutToBill={(payoutItem) => appendItemsAndRecalc([payoutItem])}
+        />
+      )}
 
       {/* Garments & Footwear Size-Color Matrix Modal */}
       <GarmentsMatrixModal
@@ -2803,12 +2809,14 @@ export default function BillingPage() {
 
       
       {/* Restaurant Recipe BOM Modal */}
-      <RestaurantRecipeModal
-        isOpen={showRecipeModal}
-        onClose={() => setShowRecipeModal(false)}
-        inventory={inventory}
-        onRecipeSaved={() => loadInventory()}
-      />
+      {showRecipeModal && (
+        <RestaurantRecipeModal
+          isOpen={showRecipeModal}
+          onClose={() => setShowRecipeModal(false)}
+          inventory={inventory}
+          onRecipeSaved={() => loadInventory()}
+        />
+      )}
 
       {/* Banquet & Catering Modal */}
       <BanquetCateringModal

@@ -591,9 +591,12 @@ export default function PagarBookHub({ onClose, initialStaffId = null }) {
           if (s._id === selectedStaffId || s.id === selectedStaffId) {
             const curAdv = Number(s.totalAdvance || 0);
             const curBonus = Number(s.totalBonus || 0);
+            const curPaid = Number(s.totalSalaryPaid || 0);
+            const prevBal = Number(s.previousBalance || 0);
             const newAdv = (!isBonus && !isSettlement) ? curAdv + amt : curAdv;
+            const newPaid = isSettlement ? curPaid + amt : curPaid;
             const newBonus = isBonus ? curBonus + amt : curBonus;
-            const net = Number(s.earnedSalary || 0) - newAdv + newBonus;
+            const net = (Number(s.earnedSalary || 0) + prevBal) - (newAdv + newPaid);
             const newTx = {
               _id: "tx_" + Date.now(),
               type: payload.type,
@@ -624,6 +627,7 @@ export default function PagarBookHub({ onClose, initialStaffId = null }) {
       setAdvanceAmount("");
       setAdvanceNotes("");
       setShowLoanAdvanceModal(false);
+      fetchData(currentMonth, currentYear);
     } catch (err) {
       console.error("Advance error:", err);
       alert(err.response?.data?.error || "दर्ज करने में त्रुटि आई।");
@@ -2491,27 +2495,22 @@ export default function PagarBookHub({ onClose, initialStaffId = null }) {
                       </div>
 
                       <div className="bg-slate-50 rounded-xl p-3.5 border border-slate-200 text-xs text-slate-700 space-y-2 leading-relaxed">
-                        <div className="flex items-start gap-2">
-                          <span className="font-bold text-slate-900 shrink-0">•</span>
-                          <div>
-                            <span className="font-bold text-slate-900">सितंबर 2026:</span> हाजिरी बनी थी। कुल ₹1,000 एडवांस और ₹7,160 वेतन भुगतान (02-Oct व 05-Oct को) दिया गया। यह माह <span className="text-emerald-700 font-bold">पूर्ण चुकता (शेष ₹0)</span> है।
-                          </div>
-                        </div>
-                        <div className="flex items-start gap-2">
-                          <span className="font-bold text-slate-900 shrink-0">•</span>
-                          <div>
-                            <span className="font-bold text-slate-900">अक्टूबर 2026:</span> कुल 16 दिन काम का ₹5,120 बना। 04-नवंबर को ₹5,120 वेतन भुगतान दिया गया। यह माह भी <span className="text-emerald-700 font-bold">पूर्ण चुकता (शेष ₹0)</span> है।
-                          </div>
-                        </div>
-                        <div className="flex items-start gap-2">
-                          <span className="font-bold text-slate-900 shrink-0">•</span>
-                          <div>
-                            <span className="font-bold text-slate-900">नवंबर 2026:</span> आज दिनांक तक 14 दिन काम का ₹4,480 बना। 11-नवंबर को ₹500 दिवाली इनाम दिया गया (यह बोनस/उपहार है, सैलरी से नहीं कटेगा)। अतः <span className="text-rose-700 font-black">शुद्ध देय बाकी: ₹4,480</span> है।
-                          </div>
-                        </div>
-                        <div className="pt-2 border-t border-slate-200 text-[11px] text-slate-500 font-medium">
-                          💡 <span className="font-bold text-slate-700">ऑडिट स्पष्टीकरण:</span> पूर्व में सॉफ्टवेयर गणना में पिछले महीने का हिसाब आगे जुड़ जाने के कारण जो ₹2,560 शेष दिख रहा था, उसे सुधार दिया गया है। पूर्व के सभी चुकता महीनों का बकाया शून्य (₹0) कर दिया गया है।
-                        </div>
+                        {(multiMonthData.months || []).length === 0 ? (
+                          <p className="text-slate-500">इस अवधि के लिए कोई माह-वार लेनदेन उपलब्ध नहीं है।</p>
+                        ) : (
+                          (multiMonthData.months || []).map((m) => (
+                            <div key={`audit-${m.year}-${m.month}`} className="flex items-start gap-2">
+                              <span className="font-bold text-slate-900 shrink-0">•</span>
+                              <div>
+                                <span className="font-bold text-slate-900">{m.label}:</span>{" "}
+                                {m.auditNote}{" "}
+                                {Number(m.bonusGiven) > 0 && (
+                                  <span className="text-indigo-700 font-semibold">(बोनस/इनाम: ₹{Number(m.bonusGiven).toLocaleString("en-IN")})</span>
+                                )}
+                              </div>
+                            </div>
+                          ))
+                        )}
                       </div>
                     </div>
 

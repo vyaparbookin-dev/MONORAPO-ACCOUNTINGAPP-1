@@ -159,14 +159,16 @@ export default function MobileBankCCModal({ isOpen, onClose, onAccountsChange })
       try {
         if (typeof localStorage !== "undefined") {
           const currentCoId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
-          const candidateKeys = [
-            "vb_local_bank_accounts",
-            currentCoId ? `vb_local_bank_accounts_${currentCoId}` : null,
-            "bank_accounts",
-            "bankAccounts",
-            "local_bank_accounts",
-            "vb_bank_accounts"
-          ].filter(Boolean);
+          const candidateKeys = (currentCoId
+            ? [`vb_local_bank_accounts_${currentCoId}`]
+            : [
+                "vb_local_bank_accounts",
+                "bank_accounts",
+                "bankAccounts",
+                "local_bank_accounts",
+                "vb_bank_accounts"
+              ]
+          ).filter(Boolean);
 
           for (const k of candidateKeys) {
             const raw = localStorage.getItem(k);
@@ -232,7 +234,9 @@ export default function MobileBankCCModal({ isOpen, onClose, onAccountsChange })
       }
       if (list.length > 0 && typeof localStorage !== "undefined") {
         try {
-          localStorage.setItem("vb_local_bank_accounts", JSON.stringify(list));
+          const coKey = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
+          const storageKey = coKey ? `vb_local_bank_accounts_${coKey}` : "vb_local_bank_accounts";
+          localStorage.setItem(storageKey, JSON.stringify(list));
         } catch (e) {}
       }
     } catch (err) {
@@ -311,9 +315,11 @@ export default function MobileBankCCModal({ isOpen, onClose, onAccountsChange })
         const mergedUpdated = { ...payload, ...(updatedItem && typeof updatedItem === 'object' ? updatedItem : {}), _id: editingId, id: editingId };
         setAccounts(prev => prev.map(x => ((x._id || x.id) === editingId ? mergedUpdated : x)));
 
-        let local = JSON.parse(localStorage.getItem("vb_local_bank_accounts") || "[]");
+        const coKey = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
+        const storageKey = coKey ? `vb_local_bank_accounts_${coKey}` : "vb_local_bank_accounts";
+        let local = JSON.parse(localStorage.getItem(storageKey) || "[]");
         local = local.map(x => ((x._id || x.id) === editingId ? mergedUpdated : x));
-        localStorage.setItem("vb_local_bank_accounts", JSON.stringify(local));
+        localStorage.setItem(storageKey, JSON.stringify(local));
       } else {
         let serverCreated = null;
         try {
@@ -338,9 +344,11 @@ export default function MobileBankCCModal({ isOpen, onClose, onAccountsChange })
         // Immediately update state and localStorage
         setAccounts(prev => [newRecord, ...prev.filter(x => (x._id || x.id) !== newId)]);
 
-        let local = JSON.parse(localStorage.getItem("vb_local_bank_accounts") || "[]");
+        const coKey = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
+        const storageKey = coKey ? `vb_local_bank_accounts_${coKey}` : "vb_local_bank_accounts";
+        let local = JSON.parse(localStorage.getItem(storageKey) || "[]");
         local = [newRecord, ...local.filter(x => (x._id || x.id) !== newId)];
-        localStorage.setItem("vb_local_bank_accounts", JSON.stringify(local));
+        localStorage.setItem(storageKey, JSON.stringify(local));
 
         // Sync CURRENT account with company details
         if (payload.accountType === "CURRENT" && selectedCompany?._id) {

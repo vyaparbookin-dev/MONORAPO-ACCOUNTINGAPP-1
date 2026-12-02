@@ -9,16 +9,22 @@ const LaterpadListPage = () => {
 
   const fetchNotes = async () => {
     try {
-      const res = await api.get("/laterpad");
-      setNotes(res.data || []);
+      const res = await api.get("/api/laterpad");
+      const list = Array.isArray(res?.laterpads)
+        ? res.laterpads
+        : Array.isArray(res?.data)
+          ? res.data
+          : [];
+      setNotes(list);
     } catch (err) {
       console.error("Failed to load notes:", err);
+      setNotes([]);
     }
   };
 
   const handleDelete = async (id) => {
     if (!window.confirm("Delete this note?")) return;
-    await api.delete(`/laterpad/${id}`);
+    await api.delete(`/api/laterpad/${id}`);
     fetchNotes();
   };
 

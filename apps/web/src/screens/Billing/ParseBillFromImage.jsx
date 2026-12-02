@@ -1,9 +1,11 @@
 import React, { useState, useRef } from "react";
+import { useNavigate } from "react-router-dom";
 import api from "../../services/api";
 import { compressImageFile } from "../../utils/photoStorage";
 import { Camera, RefreshCw, FileText, CheckCircle, Upload, Plus, Trash2 } from "lucide-react";
 
 export default function ParseBillFromImage() {
+  const navigate = useNavigate();
   const [images, setImages] = useState([]);
   const [loading, setLoading] = useState(false);
   const [progress, setProgress] = useState(0);
@@ -44,24 +46,28 @@ export default function ParseBillFromImage() {
       const openAiKey = localStorage.getItem("OPENAI_API_KEY") || "";
       const geminiKey = localStorage.getItem("GEMINI_API_KEY") || "";
 
+      let parseErrMsg = null;
       const res = await api.post("/api/billing/parse-image", {
         images: base64List,
         openaiApiKey: openAiKey.trim() || undefined,
         geminiApiKey: geminiKey.trim() || undefined
       }).catch(err => {
-        console.warn("OCR API error:", err);
+        parseErrMsg = err?.message || err?.error || err?.response?.data?.message || "OCR API error";
+        console.warn("OCR API error:", parseErrMsg);
         return null;
       });
 
       setProgress(85);
       setStatusText("🔍 सटीक सामान, मात्रा व रेट डिजिटल किए जा रहे हैं...");
 
+      const payload = res?.data?.data || res?.data || res;
       let results = [];
-      if (res?.data?.batch && Array.isArray(res.data.bills)) {
-        results = res.data.bills;
-      } else if (res?.data?.success && res.data.parsedItems) {
-        results = [res.data];
+      if (payload?.batch && Array.isArray(payload.bills)) {
+        results = payload.bills;
+      } else if (payload?.success && (payload.parsedItems || payload.transactions)) {
+        results = [payload];
       } else {
+        if (parseErrMsg) alert(parseErrMsg);
         // STRICT ZERO-GUESSING: Never fabricate fake items or dummy party names
         results = base64List.map((_, i) => ({
           partyName: "",
@@ -69,7 +75,7 @@ export default function ParseBillFromImage() {
           parsedItems: [],
           totalAmount: 0,
           needsReview: true,
-          reviewReasons: ["बिल से सामान नहीं पढ़ा जा सका। कृपया स्पष्ट फोटो दोबारा अपलोड करें।"]
+          reviewReasons: [parseErrMsg || "बिल से सामान नहीं पढ़ा जा सका। कृपया स्पष्ट फोटो दोबारा अपलोड करें।"]
         }));
       }
 
@@ -210,6 +216,15 @@ export default function ParseBillFromImage() {
                 <span className="font-bold text-xs text-slate-600">कुल बिल राशि:</span>
                 <span className="font-black text-lg text-emerald-600">₹{parsedBills[activeIdx].totalAmount}</span>
               </div>
+
+              <button
+                type="button"
+                onClick={() => navigate("/billing", { state: { parsedBill: parsedBills[activeIdx] } })}
+                disabled={(parsedBills[activeIdx].parsedItems || []).length === 0}
+                className="w-full py-2.5 bg-indigo-600 hover:bg-indigo-700 disabled:bg-slate-300 text-white font-bold text-xs rounded-xl transition cursor-pointer"
+              >
+                🧾 इस पर्ची से पक्का बिल बनाएं (Open in Billing)
+              </button>
             </div>
           </div>
         </div>

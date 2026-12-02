@@ -14,7 +14,8 @@ export default function LeadListPage() {
       setLoading(true);
       try {
         const res = await api.get('/api/leads');
-        setLeads(res.data.data || []);
+        const list = Array.isArray(res?.data) ? res.data : (Array.isArray(res?.data?.data) ? res.data.data : []);
+        setLeads(list);
       } catch (err) {
         console.error("Failed to fetch leads", err);
       } finally {

@@ -22,8 +22,6 @@ import {
 import api from "../../services/api";
 
 export default function RestaurantRecipeModal({ isOpen, onClose, inventory = [], onRecipeSaved }) {
-  if (!isOpen) return null;
-
   const [dishName, setDishName] = useState("Shahi Paneer (Special Gravy)");
   const [sellingPrice, setSellingPrice] = useState("260");
 
@@ -84,6 +82,8 @@ export default function RestaurantRecipeModal({ isOpen, onClose, inventory = [],
       );
     }
   }, [inventory]);
+
+  if (!isOpen) return null;
 
   // Add raw material (links rawMaterialId from Inventory automatically)
   const handleAddIngredient = () => {

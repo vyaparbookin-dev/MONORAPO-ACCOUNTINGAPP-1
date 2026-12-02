@@ -2,8 +2,53 @@ import StockTransfer from "../models/stockTransfer.js";
 import Product from "../models/product.js";
 import Warehouse from "../models/warehouse.js";
 import Company from "../../../model/company.js";
-import { mongoIdToUuid } from "../../../services/supabaseSyncService.js";
+import { mongoIdToUuid, syncProductToSupabase, awaitDualWrite } from "../../../services/supabaseSyncService.js";
+import { resolveProductForCompany } from "../../../utils/stockUnitHelper.js";
 import mongoose from "mongoose";
+
+const ACTIVE_MOVE_STATUSES = ["completed", "dispatched", "received"];
+
+async function applyTransferStockDelta(transfer, companyId, direction = 1) {
+  const fromWh = transfer.fromWarehouseId ? String(transfer.fromWarehouseId) : "";
+  const toWh = transfer.toWarehouseId ? String(transfer.toWarehouseId) : "";
+  const updatedProds = [];
+
+  for (const item of transfer.items || []) {
+    if (!item.productId) continue;
+    const product = await Product.findOne({ _id: item.productId, companyId });
+    if (!product) continue;
+
+    if (!Array.isArray(product.stockLocations)) product.stockLocations = [];
+    const curTotalStock = Number(product.currentStock ?? product.stock ?? 0);
+
+    if (fromWh) {
+      const fIdx = product.stockLocations.findIndex((l) => String(l.warehouseId) === fromWh);
+      if (fIdx >= 0) {
+        product.stockLocations[fIdx].quantity = Math.max(0, Number(product.stockLocations[fIdx].quantity || 0) - direction * item.quantity);
+      } else if (direction > 0) {
+        const allocatedOther = product.stockLocations.reduce((s, l) => s + Number(l.quantity || 0), 0);
+        const remainingInSource = Math.max(0, curTotalStock - allocatedOther - item.quantity);
+        product.stockLocations.push({ warehouseId: transfer.fromWarehouseId, quantity: remainingInSource });
+      }
+    }
+
+    if (toWh) {
+      const tIdx = product.stockLocations.findIndex((l) => String(l.warehouseId) === toWh);
+      if (tIdx >= 0) {
+        product.stockLocations[tIdx].quantity = Math.max(0, Number(product.stockLocations[tIdx].quantity || 0) + direction * item.quantity);
+      } else if (direction > 0) {
+        product.stockLocations.push({ warehouseId: transfer.toWarehouseId, quantity: item.quantity });
+      }
+    }
+
+    await product.save();
+    updatedProds.push(product);
+  }
+
+  if (updatedProds.length > 0) {
+    await awaitDualWrite(Promise.all(updatedProds.map((p) => syncProductToSupabase(p))), "stockTransfer");
+  }
+}
 
 const getCompanyObjectId = async (coId) => {
   const coIdStr = String(coId || "");
@@ -74,22 +119,30 @@ export const initiateTransfer = async (req, res) => {
       return res.status(400).json({ success: false, message: "भेजने वाला गोदाम और प्राप्तकर्ता गोदाम अलग-अलग होने चाहिए" });
     }
 
-    // Resolve Location Names
+    // Resolve & enforce companyId ownership on warehouses
     let resolvedFromName = fromLocationName || "";
     let resolvedToName = toLocationName || "";
 
-    if (fromWarehouseId && mongoose.Types.ObjectId.isValid(fromWarehouseId)) {
-      const whFrom = await Warehouse.findById(fromWarehouseId).lean();
-      if (whFrom) resolvedFromName = whFrom.name;
+    if (fromWarehouseId) {
+      if (!mongoose.Types.ObjectId.isValid(fromWarehouseId)) {
+        return res.status(400).json({ success: false, message: "अमान्य स्रोत गोदाम ID" });
+      }
+      const whFrom = await Warehouse.findOne({ _id: fromWarehouseId, companyId }).lean();
+      if (!whFrom) return res.status(404).json({ success: false, message: "स्रोत गोदाम नहीं मिला" });
+      resolvedFromName = whFrom.name;
     }
-    if (toWarehouseId && mongoose.Types.ObjectId.isValid(toWarehouseId)) {
-      const whTo = await Warehouse.findById(toWarehouseId).lean();
-      if (whTo) resolvedToName = whTo.name;
+    if (toWarehouseId) {
+      if (!mongoose.Types.ObjectId.isValid(toWarehouseId)) {
+        return res.status(400).json({ success: false, message: "अमान्य गंतव्य गोदाम ID" });
+      }
+      const whTo = await Warehouse.findOne({ _id: toWarehouseId, companyId }).lean();
+      if (!whTo) return res.status(404).json({ success: false, message: "गंतव्य गोदाम नहीं मिला" });
+      resolvedToName = whTo.name;
     }
 
     const challanNumber = await generateChallanNumber(companyId);
 
-    // Calculate totals and enrich item data
+    // Calculate totals and enrich item data (supports Mongo ObjectId or Supabase UUID)
     let totalQty = 0;
     let totalAmt = 0;
     const enrichedItems = [];
@@ -101,13 +154,26 @@ export const initiateTransfer = async (req, res) => {
       let pName = item.name || "Unknown Product";
       let pRate = Number(item.rate || item.purchasePrice || item.sellingPrice || 0);
       let pUnit = item.unit || "Pcs";
+      let resolvedProdId = mongoose.Types.ObjectId.isValid(item.productId) ? item.productId : undefined;
 
-      if (item.productId && mongoose.Types.ObjectId.isValid(item.productId)) {
-        const prod = await Product.findOne({ _id: item.productId, companyId }).lean();
-        if (prod) {
-          pName = prod.name;
-          pRate = pRate || Number(prod.purchasePrice ?? prod.costPrice ?? prod.sellingPrice ?? 0);
-          pUnit = prod.unit || pUnit;
+      const prod = await resolveProductForCompany(companyId, item.productId, item.name);
+      if (prod) {
+        resolvedProdId = prod._id;
+        pName = prod.name;
+        pRate = pRate || Number(prod.purchasePrice ?? prod.costPrice ?? prod.sellingPrice ?? 0);
+        pUnit = prod.unit || pUnit;
+
+        if (ACTIVE_MOVE_STATUSES.includes(status) && fromWarehouseId) {
+          const locs = Array.isArray(prod.stockLocations) ? prod.stockLocations : [];
+          const fromLoc = locs.find((l) => String(l.warehouseId) === String(fromWarehouseId));
+          const otherStock = locs.filter((l) => String(l.warehouseId) !== String(fromWarehouseId)).reduce((s, l) => s + Number(l.quantity || 0), 0);
+          const avail = fromLoc ? Number(fromLoc.quantity || 0) : Math.max(0, Number(prod.currentStock ?? prod.stock ?? 0) - otherStock);
+          if (avail < qty) {
+            return res.status(400).json({
+              success: false,
+              message: `स्रोत गोदाम में "${prod.name}" का पर्याप्त स्टॉक नहीं है (उपलब्ध: ${avail}, मांगा: ${qty})`
+            });
+          }
         }
       }
 
@@ -116,7 +182,7 @@ export const initiateTransfer = async (req, res) => {
       totalAmt += itemTotal;
 
       enrichedItems.push({
-        productId: item.productId,
+        productId: resolvedProdId,
         name: pName,
         quantity: qty,
         unit: pUnit,
@@ -156,54 +222,8 @@ export const initiateTransfer = async (req, res) => {
     await transfer.save();
 
     // LIVE STOCK ADJUSTMENT: Update Product stockLocations
-    // (If transfer status is completed or dispatched, move stock)
-    if (status === "completed" || status === "dispatched" || status === "received") {
-      for (const item of enrichedItems) {
-        if (!item.productId || !mongoose.Types.ObjectId.isValid(item.productId)) continue;
-
-        try {
-          const product = await Product.findOne({ _id: item.productId, companyId });
-          if (!product) continue;
-
-          if (!Array.isArray(product.stockLocations)) {
-            product.stockLocations = [];
-          }
-
-          const curTotalStock = Number(product.currentStock ?? product.stock ?? 0);
-
-          // Update Source Warehouse Stock
-          if (fromWarehouseId) {
-            const fromIdx = product.stockLocations.findIndex(l => String(l.warehouseId) === String(fromWarehouseId));
-            if (fromIdx >= 0) {
-              product.stockLocations[fromIdx].quantity = Math.max(0, (product.stockLocations[fromIdx].quantity || 0) - item.quantity);
-            } else {
-              // Initialize source warehouse with existing balance minus transferred
-              const remainingInSource = Math.max(0, curTotalStock - item.quantity);
-              product.stockLocations.push({
-                warehouseId: fromWarehouseId,
-                quantity: remainingInSource
-              });
-            }
-          }
-
-          // Update Destination Warehouse Stock
-          if (toWarehouseId) {
-            const toIdx = product.stockLocations.findIndex(l => String(l.warehouseId) === String(toWarehouseId));
-            if (toIdx >= 0) {
-              product.stockLocations[toIdx].quantity = (product.stockLocations[toIdx].quantity || 0) + item.quantity;
-            } else {
-              product.stockLocations.push({
-                warehouseId: toWarehouseId,
-                quantity: item.quantity
-              });
-            }
-          }
-
-          await product.save();
-        } catch (stockErr) {
-          console.error(`[StockTransfer] Error updating stock for item ${item.name}:`, stockErr);
-        }
-      }
+    if (ACTIVE_MOVE_STATUSES.includes(status)) {
+      await applyTransferStockDelta(transfer, companyId, 1);
     }
 
     const populated = await StockTransfer.findById(transfer._id)
@@ -305,27 +325,14 @@ export const updateTransferStatus = async (req, res) => {
       return res.status(404).json({ success: false, message: "चालान नहीं मिला" });
     }
 
-    // If cancelling an active transfer, reverse stock movement
-    if (status === 'cancelled' && transfer.status !== 'cancelled') {
-      for (const item of transfer.items) {
-        if (!item.productId) continue;
-        try {
-          const product = await Product.findOne({ _id: item.productId, companyId });
-          if (product && Array.isArray(product.stockLocations)) {
-            // Add back to fromWarehouse
-            if (transfer.fromWarehouseId) {
-              const fIdx = product.stockLocations.findIndex(l => String(l.warehouseId) === String(transfer.fromWarehouseId));
-              if (fIdx >= 0) product.stockLocations[fIdx].quantity += item.quantity;
-            }
-            // Deduct from toWarehouse
-            if (transfer.toWarehouseId) {
-              const tIdx = product.stockLocations.findIndex(l => String(l.warehouseId) === String(transfer.toWarehouseId));
-              if (tIdx >= 0) product.stockLocations[tIdx].quantity = Math.max(0, product.stockLocations[tIdx].quantity - item.quantity);
-            }
-            await product.save();
-          }
-        } catch (e) {}
-      }
+    const wasMoved = ACTIVE_MOVE_STATUSES.includes(transfer.status);
+    const willMove = ACTIVE_MOVE_STATUSES.includes(status);
+
+    // Reverse only if stock had actually been moved previously
+    if (status === 'cancelled' && wasMoved) {
+      await applyTransferStockDelta(transfer, companyId, -1);
+    } else if (!wasMoved && willMove) {
+      await applyTransferStockDelta(transfer, companyId, 1);
     }
 
     transfer.status = status || transfer.status;
@@ -348,6 +355,10 @@ export const deleteTransfer = async (req, res) => {
     const { id } = req.params;
     const companyId = await getCompanyObjectId(rawCoId);
 
+    const existing = await StockTransfer.findOne({ _id: id, companyId, isDeleted: { $ne: true } });
+    if (existing && ACTIVE_MOVE_STATUSES.includes(existing.status)) {
+      await applyTransferStockDelta(existing, companyId, -1);
+    }
     await StockTransfer.findOneAndUpdate({ _id: id, companyId }, { isDeleted: true, status: 'cancelled' });
     res.status(200).json({ success: true, message: "चालान हटा दिया गया" });
   } catch (error) {

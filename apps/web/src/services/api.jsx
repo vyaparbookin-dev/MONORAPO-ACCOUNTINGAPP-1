@@ -46,9 +46,9 @@ export const staff = {
 };
 
 export const attendance = {
-  mark: (data) => api.post("/api/attendance", data),
+  mark: (data) => api.post("/api/attendance/mark", data),
   get: (params) => api.get("/api/attendance", { params }),
-  monthlyReport: (month, year) => api.get(`/api/attendance/report`, { params: { month, year } }),
+  monthlyReport: (month, year) => api.get(`/api/attendance/report/monthly`, { params: { month, year } }),
 };
 
 export const expenses = {

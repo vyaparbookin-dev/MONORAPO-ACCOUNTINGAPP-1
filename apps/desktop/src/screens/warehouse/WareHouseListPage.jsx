@@ -1,13 +1,13 @@
 import React, { useEffect, useState } from "react";
-import axios from "axios";
+import api from "../../services/api";
 
 const WarehouseListPage = () => {
   const [warehouses, setWarehouses] = useState([]);
 
   useEffect(() => {
-    axios
-      .get("/api/warehouse/list")
-      .then((res) => setWarehouses(res.data.warehouses || res.data || []))
+    api
+      .get("/api/warehouse")
+      .then((res) => setWarehouses(res?.warehouses || (Array.isArray(res?.data) ? res.data : (Array.isArray(res) ? res : []))))
       .catch(() => setWarehouses([]));
   }, []);
 
@@ -25,11 +25,11 @@ const WarehouseListPage = () => {
         </thead>
         <tbody>
           {(Array.isArray(warehouses) ? warehouses : []).map((w, i) => (
-            <tr key={i}>
+            <tr key={w._id || i}>
               <td className="border p-2">{w.name}</td>
-              <td className="border p-2">{w.location}</td>
-              <td className="border p-2">{w.manager}</td>
-              <td className="border p-2">{w.contact}</td>
+              <td className="border p-2">{w.location || w.address}</td>
+              <td className="border p-2">{w.managerName || w.manager}</td>
+              <td className="border p-2">{w.phone || w.contact}</td>
             </tr>
           ))}
         </tbody>

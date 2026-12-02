@@ -726,7 +726,7 @@ export const getBalanceSheet = async (req, res) => {
       }).lean();
     } catch (e) {}
 
-    const totalBankBalance = bankAccountsList.reduce((acc, b) => acc + (Number(b.balance ?? b.currentBalance ?? 0) || 0), 0);
+    const totalBankBalance = bankAccountsList.reduce((acc, b) => acc + (Number(b.currentBalance ?? b.balance ?? 0) || 0), 0);
 
     // B. Accounts Receivable (Sundry Debtors / देनदार ग्राहक)
     let partiesList = [];
@@ -1016,7 +1016,7 @@ export const getTrialBalance = async (req, res) => {
       }).lean();
     } catch (e) {}
 
-    const totalBankBalance = bankAccountsList.reduce((acc, b) => acc + (Number(b.balance ?? b.currentBalance ?? 0) || 0), 0);
+    const totalBankBalance = bankAccountsList.reduce((acc, b) => acc + (Number(b.currentBalance ?? b.balance ?? 0) || 0), 0);
 
     // 2. Sundry Debtors & Sundry Creditors (Parties)
     let partiesList = [];

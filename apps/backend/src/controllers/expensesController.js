@@ -50,10 +50,10 @@ export const addExpense = async (req, res) => {
     let staffDoc = null;
     if (isOperating && expanceData.staffId) {
       if (mongoose.Types.ObjectId.isValid(expanceData.staffId)) {
-        staffDoc = await Staff.findOne({ _id: expanceData.staffId, companyId: req.companyId }) || await Staff.findById(expanceData.staffId);
+        staffDoc = await Staff.findOne({ _id: expanceData.staffId, companyId: req.companyId });
       }
       if (!staffDoc) {
-        staffDoc = await Staff.findOne({ companyId: req.companyId, name: new RegExp(`^${expanceData.staffId}$`, "i") });
+        staffDoc = await Staff.findOne({ companyId: req.companyId, name: new RegExp(`^${String(expanceData.staffId).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i") });
       }
     }
 
@@ -349,7 +349,7 @@ export const updateExpense = async (req, res) => {
         }
         if (prevTx) syncStaffTxToSupabase(prevTx).catch(() => {});
         if (prevTx?.type !== 'bonus' && oldAmount > 0) {
-          const oldStaff = await Staff.findOne({ _id: oldStaffId, companyId: req.companyId }) || await Staff.findById(oldStaffId);
+          const oldStaff = await Staff.findOne({ _id: oldStaffId, companyId: req.companyId });
           if (oldStaff) {
             oldStaff.balance = (Number(oldStaff.balance) || 0) + oldAmount;
             oldStaff.updatedAt = new Date();
@@ -364,15 +364,16 @@ export const updateExpense = async (req, res) => {
 
     if (targetStaffId && amountNum > 0 && finalExpense.expenseType === 'operating') {
       try {
-        const staffDoc = await Staff.findOne({ _id: targetStaffId, companyId: req.companyId }) || await Staff.findById(targetStaffId);
+        const staffDoc = await Staff.findOne({ _id: targetStaffId, companyId: req.companyId });
         if (staffDoc) {
           let targetTx = null;
           if (finalExpense.staffTransactionId) {
-            targetTx = await StaffTransaction.findById(finalExpense.staffTransactionId);
+            targetTx = await StaffTransaction.findOne({ _id: finalExpense.staffTransactionId, companyId: req.companyId });
           }
           if (!targetTx && finalExpense._id && /^[0-9a-fA-F]{24}$/.test(String(finalExpense._id))) {
-            targetTx = await StaffTransaction.findOne({ expenseId: finalExpense._id, isDeleted: { $ne: true } });
+            targetTx = await StaffTransaction.findOne({ expenseId: finalExpense._id, companyId: req.companyId, isDeleted: { $ne: true } });
           }
+          const oldWasBonus = targetTx?.type === 'bonus';
           const textToAnalyze = `${finalExpense.title || ''} ${finalExpense.category || ''} ${finalExpense.description || ''} ${updateData.notes || ''}`.toLowerCase();
           const isBonus = /इनाम|inam|bonus|बोनस|gift|गिफ्ट|dewali|diwali|दिवाली|त्योहार|festival|reward/i.test(textToAnalyze);
           const isSettlement = /सैलरी|salary|वेतन|settlement/i.test(textToAnalyze);
@@ -380,6 +381,7 @@ export const updateExpense = async (req, res) => {
           const debitAmt = isBonus ? 0 : amountNum;
 
           if (targetTx) {
+            targetTx.staffId = staffDoc._id;
             targetTx.type = txType;
             targetTx.debit = debitAmt;
             targetTx.amount = amountNum;
@@ -428,23 +430,31 @@ export const updateExpense = async (req, res) => {
             syncStaffTxToSupabase(newStTx).catch(() => {});
           }
 
-          // Balance adjustment (Bonuses do not affect staff balance)
-          if (!isBonus) {
-            if (oldStaffId === String(staffDoc._id)) {
-              staffDoc.balance = (Number(staffDoc.balance) || 0) + oldAmount - amountNum;
+          // Balance adjustment (Bonuses never affect staff balance)
+          const oldDeductedAmt = oldWasBonus ? 0 : oldAmount;
+          const newDeductedAmt = isBonus ? 0 : amountNum;
+          if (oldStaffId === String(staffDoc._id)) {
+            const delta = oldDeductedAmt - newDeductedAmt;
+            if (delta !== 0) {
+              staffDoc.balance = (Number(staffDoc.balance) || 0) + delta;
               staffDoc.updatedAt = new Date();
               await staffDoc.save();
-            } else {
-              staffDoc.balance = (Number(staffDoc.balance) || 0) - amountNum;
+              syncStaffToSupabase(staffDoc).catch(() => {});
+            }
+          } else {
+            if (newDeductedAmt > 0) {
+              staffDoc.balance = (Number(staffDoc.balance) || 0) - newDeductedAmt;
               staffDoc.updatedAt = new Date();
               await staffDoc.save();
-              if (oldStaffId) {
-                const oldStaff = await Staff.findOne({ _id: oldStaffId, companyId: req.companyId }) || await Staff.findById(oldStaffId);
-                if (oldStaff) {
-                  oldStaff.balance = (Number(oldStaff.balance) || 0) + oldAmount;
-                  oldStaff.updatedAt = new Date();
-                  await oldStaff.save();
-                }
+              syncStaffToSupabase(staffDoc).catch(() => {});
+            }
+            if (oldStaffId && oldDeductedAmt > 0) {
+              const oldStaff = await Staff.findOne({ _id: oldStaffId, companyId: req.companyId });
+              if (oldStaff) {
+                oldStaff.balance = (Number(oldStaff.balance) || 0) + oldDeductedAmt;
+                oldStaff.updatedAt = new Date();
+                await oldStaff.save();
+                syncStaffToSupabase(oldStaff).catch(() => {});
               }
             }
           }
@@ -747,7 +757,7 @@ export const deleteExpense = async (req, res) => {
 
             // Revert staff balance ONLY if transaction was not a bonus (bonuses never deducted staff balance)
             if (stTx?.type !== 'bonus') {
-              const staffDoc = await Staff.findOne({ _id: oldExpense.staffId, companyId: req.companyId }) || await Staff.findById(oldExpense.staffId);
+              const staffDoc = await Staff.findOne({ _id: oldExpense.staffId, companyId: req.companyId });
               if (staffDoc) {
                 staffDoc.balance = (Number(staffDoc.balance) || 0) + Number(oldExpense.amount);
                 staffDoc.updatedAt = new Date();
@@ -787,9 +797,6 @@ export const deleteExpense = async (req, res) => {
        }
      }
      
-     if (expense) {
-       syncExpenseToSupabase(expense).catch(sbErr => console.warn("[Supabase Dual-Write] expense sync note:", sbErr.message));
-     }
      res.json({ success: true, message: "Expense deleted successfully!" });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });

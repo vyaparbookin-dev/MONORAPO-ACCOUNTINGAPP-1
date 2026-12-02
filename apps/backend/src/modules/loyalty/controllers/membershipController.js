@@ -13,6 +13,7 @@ const normalizeMembershipPayload = (body = {}) => ({
 
 export const addMembership = async (req, res) => {
   try {
+    if (!req.companyId) return res.status(400).json({ success: false, message: "Company ID missing" });
     const membership = new Membership({
       ...normalizeMembershipPayload(req.body),
       companyId: req.companyId,
@@ -26,7 +27,8 @@ export const addMembership = async (req, res) => {
 
 export const listMemberships = async (req, res) => {
   try {
-    const memberships = await Membership.find({ isDeleted: false }).sort({ createdAt: -1 });
+    if (!req.companyId) return res.status(400).json({ success: false, message: "Company ID missing" });
+    const memberships = await Membership.find({ companyId: req.companyId, isDeleted: { $ne: true } }).sort({ createdAt: -1 });
     res.json({ success: true, memberships });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
@@ -35,7 +37,8 @@ export const listMemberships = async (req, res) => {
 
 export const getMembershipById = async (req, res) => {
   try {
-    const membership = await Membership.findOne({ _id: req.params.id, isDeleted: false });
+    if (!req.companyId) return res.status(400).json({ success: false, message: "Company ID missing" });
+    const membership = await Membership.findOne({ _id: req.params.id, companyId: req.companyId, isDeleted: { $ne: true } });
     if (!membership) {
       return res.status(404).json({ success: false, message: "Membership not found" });
     }
@@ -47,8 +50,9 @@ export const getMembershipById = async (req, res) => {
 
 export const updateMembership = async (req, res) => {
   try {
+    if (!req.companyId) return res.status(400).json({ success: false, message: "Company ID missing" });
     const membership = await Membership.findOneAndUpdate(
-      { _id: req.params.id, isDeleted: false },
+      { _id: req.params.id, companyId: req.companyId, isDeleted: { $ne: true } },
       { $set: normalizeMembershipPayload(req.body) },
       { new: true }
     );
@@ -63,8 +67,9 @@ export const updateMembership = async (req, res) => {
 
 export const deleteMembership = async (req, res) => {
   try {
+    if (!req.companyId) return res.status(400).json({ success: false, message: "Company ID missing" });
     const membership = await Membership.findOneAndUpdate(
-      { _id: req.params.id, isDeleted: false },
+      { _id: req.params.id, companyId: req.companyId, isDeleted: { $ne: true } },
       { isDeleted: true },
       { new: true }
     );

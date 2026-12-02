@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import axios from "axios";
+import api from "../../services/api";
 import Loader from "../../components/Loader";
 
 const SalaryList = () => {
@@ -12,8 +12,15 @@ const SalaryList = () => {
 
   const fetchSalaries = async () => {
     try {
-      const response = await axios.get("/api/salary");
-      setSalaries(response.data);
+      const response = await api.get("/api/salary");
+      const list = Array.isArray(response?.salaries)
+        ? response.salaries
+        : Array.isArray(response?.data)
+          ? response.data
+          : Array.isArray(response)
+            ? response
+            : [];
+      setSalaries(list);
     } catch (error) {
       console.error("Error fetching salaries:", error);
     } finally {
@@ -39,7 +46,7 @@ const SalaryList = () => {
           <tbody>
             {salaries.map((s) => (
               <tr key={s._id}>
-                <td>{s.employee}</td>
+                <td>{s.employeeName || s.employee}</td>
                 <td>{s.amount}</td>
                 <td>{new Date(s.date).toLocaleDateString()}</td>
               </tr>

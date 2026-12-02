@@ -663,10 +663,21 @@ function MobileVyaparAppContent() {
               await api.post("/api/expenses", action.payload);
             } else if (action.type === 'CREATE_PARTY_TX' || action.type === 'PAYMENT_ENTRY') {
               await api.post("/api/payment/entry", action.payload);
+            } else if (action.url) {
+              await api({ method: action.method || 'POST', url: action.url, data: action.data });
+            } else {
+              // Preserve unrecognized queue payloads instead of silently deleting them
+              remaining.push(action);
             }
           } catch (syncErr) {
-            console.warn("Sync queue item defer:", syncErr);
-            remaining.push(action);
+            const st = Number(syncErr?.status || syncErr?.response?.status || 0);
+            const isPermanent4xx = st >= 400 && st < 500 && st !== 401 && st !== 408 && st !== 429;
+            if (!isPermanent4xx) {
+              console.warn("Sync queue item defer:", syncErr);
+              remaining.push(action);
+            } else {
+              console.warn(`Dropping permanent ${st} sync item:`, syncErr?.message || syncErr);
+            }
           }
         }
         writeLocalJson(["vb_offline_sync_queue", "sync_queue"], remaining);
@@ -3445,7 +3456,7 @@ function MobileVyaparAppContent() {
     setBillCustomer(quo.customerName || 'नकद ग्राहक');
     setBillCustomerPhone(quo.customerPhone || '');
     setBillCustomerAddress(quo.customerAddress || '');
-    setBillNotes(quo.notes ? `कोटेशन #${quo.quotationNumber}: ${quo.notes}` : `कोटेशन #${quo.quotationNumber}`);
+    setDirectBillNotes(quo.notes ? `कोटेशन #${quo.quotationNumber}: ${quo.notes}` : `कोटेशन #${quo.quotationNumber}`);
 
     // Mark quotation as converted
     try {
@@ -6752,10 +6763,10 @@ function MobileVyaparAppContent() {
           payload: {
             partyId,
             amount: amt,
-            type,
-            date: isoDate,
-            paymentMethod: partyTxPaymentMode || 'CASH',
-            bankAccountId: partyTxBankAccountId || undefined,
+            type: 'paid',
+            date: txDate.toISOString(),
+            paymentMethod: vendorPaymentMode || 'CASH',
+            bankAccountId: vendorBankAccountId || undefined,
             notes
           },
           localId: actualTxId

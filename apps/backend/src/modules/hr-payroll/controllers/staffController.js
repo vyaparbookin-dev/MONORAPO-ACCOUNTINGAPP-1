@@ -1,11 +1,58 @@
+import mongoose from "mongoose";
 import Expense from "../../../model/expenses.js";
+import BankAccount from "../../../model/bankAccount.js";
 import Staff from "../models/staff.js";
 import StaffTransaction from "../models/StaffTransaction.js";
 import Attendance from "../models/attendance.js";
 import User from "../../../model/user.js";
 import bcryptjs from "bcryptjs";
-import { syncStaffToSupabase, syncAttendanceToSupabase, syncStaffTxToSupabase, syncExpenseToSupabase } from "../../../services/supabaseSyncService.js";
+import { syncStaffToSupabase, syncStaffDeleteToSupabase, syncAttendanceToSupabase, syncStaffTxToSupabase, syncExpenseToSupabase, syncBankAccountToSupabase, mongoIdToUuid, awaitDualWrite } from "../../../services/supabaseSyncService.js";
 import { getStaffFromSupabase, getStaffByIdFromSupabase, getStaffTransactionsFromSupabase } from "../../../services/supabaseReadService.js";
+
+async function resolveStaffForCompany(companyId, staffId) {
+  if (!companyId || !staffId) return null;
+  if (mongoose.Types.ObjectId.isValid(String(staffId))) {
+    return Staff.findOne({ _id: staffId, companyId });
+  }
+  const all = await Staff.find({ companyId }).select("_id").lean();
+  const matched = all.find((s) => mongoIdToUuid(s._id) === String(staffId));
+  return matched ? Staff.findById(matched._id) : null;
+}
+
+async function deductBankForStaffExpense(companyId, paymentMode, amount, title, staffId, linkedExpense) {
+  const pm = String(paymentMode || "cash").toLowerCase();
+  if (!["online", "upi", "bank", "cheque", "card"].includes(pm) || !(Number(amount) > 0)) return;
+  let bank = null;
+  if (pm === "upi") {
+    bank = await BankAccount.findOne({ companyId, isDefaultUPI: true, isDeleted: { $ne: true } })
+      || await BankAccount.findOne({ companyId, upiId: { $exists: true, $ne: "" }, isDeleted: { $ne: true } });
+  }
+  if (!bank) {
+    bank = await BankAccount.findOne({ companyId, accountType: "CURRENT", isDeleted: { $ne: true } })
+      || await BankAccount.findOne({ companyId, isDeleted: { $ne: true } });
+  }
+  if (!bank) return;
+  const amt = Number(amount);
+  if (bank.accountType === "CC_OVERDRAFT") {
+    bank.currentOutstanding = (Number(bank.currentOutstanding) || 0) + amt;
+  } else {
+    bank.currentBalance = (Number(bank.currentBalance) || 0) - amt;
+    bank.balance = bank.currentBalance;
+  }
+  bank.transactions.push({
+    date: new Date(),
+    type: "withdrawal",
+    amount: amt,
+    note: title || `Staff payment (${staffId})`,
+    referenceNo: `STF-${linkedExpense?._id || staffId}`,
+  });
+  await bank.save();
+  if (linkedExpense) {
+    linkedExpense.bankAccountId = bank._id;
+    await linkedExpense.save();
+  }
+  syncBankAccountToSupabase(bank).catch(() => {});
+}
 
 export const createStaff = async (req, res) => {
   try {
@@ -359,7 +406,7 @@ export const getPagarBookSummary = async (req, res) => {
 
         const pmMonthAtt = staffAtt.filter(a => {
           const ad = new Date(a.date);
-          return ad.getMonth() === curM && ad.getFullYear() === curY;
+          return (ad.getMonth() === curM && ad.getFullYear() === curY) || (ad.getUTCMonth() === curM && ad.getUTCFullYear() === curY);
         });
 
         const pmTx = priorStaffTx.filter(t => getTxMonthStr(t) === pmMonthStr);
@@ -402,10 +449,9 @@ export const getPagarBookSummary = async (req, res) => {
             .filter(t => ['advance', 'salary_settlement', 'deduction', 'loan_emi', 'payment'].includes(t.type))
             .reduce((sum, t) => {
               const amt = Number(t.debit) || Number(t.amount) || 0;
-              const dStr = t.date ? new Date(t.date).toISOString().slice(0, 16) : '';
-              const key = `${amt}_${dStr}`;
-              if (seenPmDebits.has(key)) return sum;
-              seenPmDebits.add(key);
+              const dedupKey = t.expenseId ? `exp_${t.expenseId}` : String(t._id || Math.random());
+              if (seenPmDebits.has(dedupKey)) return sum;
+              seenPmDebits.add(dedupKey);
               return sum + amt;
             }, 0);
 
@@ -449,16 +495,14 @@ export const getPagarBookSummary = async (req, res) => {
       const bonusTransactions = staffTx.filter(t => t.type === 'bonus');
       const totalBonus = bonusTransactions.reduce((sum, t) => sum + (Number(t.amount) || Number(t.credit) || Number(t.debit) || 0), 0);
 
-      // Debits in current month (deduplicating identical timestamp entries)
+      // Debits in current month (deduplicate only exact duplicate linked documents, never two same-day entries)
       const seenCurDebits = new Set();
       const uniqueDebits = staffTx
         .filter(t => ['advance', 'salary_settlement', 'deduction', 'loan_emi', 'payment'].includes(t.type))
         .filter(t => {
-          const amt = Number(t.debit) || Number(t.amount) || 0;
-          const dStr = t.date ? new Date(t.date).toISOString().slice(0, 16) : '';
-          const key = `${amt}_${dStr}`;
-          if (seenCurDebits.has(key)) return false;
-          seenCurDebits.add(key);
+          const dedupKey = t.expenseId ? `exp_${t.expenseId}` : String(t._id || Math.random());
+          if (seenCurDebits.has(dedupKey)) return false;
+          seenCurDebits.add(dedupKey);
           return true;
         });
 
@@ -592,7 +636,7 @@ export const quickMarkAttendance = async (req, res) => {
       return res.status(400).json({ success: false, error: "Staff ID and status are required" });
     }
 
-    const staff = await Staff.findOne({ _id: staffId, companyId: req.companyId });
+    const staff = await resolveStaffForCompany(req.companyId, staffId);
     if (!staff) return res.status(404).json({ success: false, error: "Staff not found" });
 
     // Normalize status to clean format
@@ -661,7 +705,7 @@ export const addStaffAdvance = async (req, res) => {
       return res.status(400).json({ success: false, error: "Valid staff ID and amount are required" });
     }
 
-    const staff = await Staff.findOne({ _id: staffId, companyId: req.companyId });
+    const staff = await resolveStaffForCompany(req.companyId, staffId);
     if (!staff) return res.status(404).json({ success: false, error: "Staff not found" });
 
     const isSalarySettlement = (type === 'salary_settlement' || isSettlement === true);
@@ -677,7 +721,7 @@ export const addStaffAdvance = async (req, res) => {
       : (type === 'loan' ? 'स्टाफ लोन' : 'Advance Payment');
 
     const advanceTx = new StaffTransaction({
-      staffId,
+      staffId: staff._id,
       companyId: req.companyId,
       type: txType,
       date: txDate,
@@ -710,8 +754,10 @@ export const addStaffAdvance = async (req, res) => {
         staffId: staff._id,
         staffTransactionId: advanceTx._id
       });
+      await deductBankForStaffExpense(req.companyId, paymentMode, amount, expTitle, staff._id, linkedExpense);
       advanceTx.expenseId = linkedExpense._id;
       await advanceTx.save();
+      syncExpenseToSupabase(linkedExpense).catch(() => {});
     } catch (expErr) {
       console.warn("Auto shop expense creation warning for staff advance/settlement:", expErr.message);
     }
@@ -743,7 +789,7 @@ export const addStaffOvertime = async (req, res) => {
       return res.status(400).json({ success: false, error: "Staff ID and hours or amount are required" });
     }
 
-    const staff = await Staff.findOne({ _id: staffId, companyId: req.companyId });
+    const staff = await resolveStaffForCompany(req.companyId, staffId);
     if (!staff) return res.status(404).json({ success: false, error: "Staff not found" });
 
     const totalOtPay = Number(amount) || (Number(hours) * (Number(staff.overtimeRatePerHour) || (staff.salary / (30 * 8))));
@@ -783,7 +829,7 @@ export const addStaffCommission = async (req, res) => {
       return res.status(400).json({ success: false, error: "Staff ID and commission amount are required" });
     }
 
-    const staff = await Staff.findOne({ _id: staffId, companyId: req.companyId });
+    const staff = await resolveStaffForCompany(req.companyId, staffId);
     if (!staff) return res.status(404).json({ success: false, error: "Staff not found" });
 
     const commTx = new StaffTransaction({
@@ -821,7 +867,7 @@ export const addStaffBonus = async (req, res) => {
       return res.status(400).json({ success: false, error: "Valid staff ID and amount are required" });
     }
 
-    const staff = await Staff.findOne({ _id: staffId, companyId: req.companyId });
+    const staff = await resolveStaffForCompany(req.companyId, staffId);
     if (!staff) return res.status(404).json({ success: false, error: "Staff not found" });
 
     const txDate = date ? new Date(date) : new Date();
@@ -861,9 +907,11 @@ export const addStaffBonus = async (req, res) => {
         staffId: staff._id,
         staffTransactionId: bonusTx._id
       });
+      await deductBankForStaffExpense(req.companyId, paymentMode, amount, `स्टाफ बोनस - ${staff.name}`, staff._id, linkedExpense);
       bonusTx.expenseId = linkedExpense._id;
       bonusTx.referenceExpenseId = linkedExpense._id;
       await bonusTx.save();
+      syncExpenseToSupabase(linkedExpense).catch(() => {});
     } catch (expErr) {
       console.warn("Auto shop expense creation warning for staff bonus:", expErr.message);
     }
@@ -889,7 +937,10 @@ export const addStaffBonus = async (req, res) => {
 export const addPayment = async (req, res) => {
   try {
     const { staffId, amount, paymentType, notes, forMonth, paymentMode, date } = req.body;
-    const staff = await Staff.findOne({ _id: staffId, companyId: req.companyId });
+    if (!staffId || !amount || Number(amount) <= 0) {
+      return res.status(400).json({ success: false, message: "Valid staff ID and positive amount required" });
+    }
+    const staff = await resolveStaffForCompany(req.companyId, staffId);
     if (!staff) return res.status(404).json({ message: "Staff not found" });
 
     let debit = 0, credit = 0;
@@ -908,7 +959,7 @@ export const addPayment = async (req, res) => {
       : `${txDate.getFullYear()}-${String(txDate.getMonth() + 1).padStart(2, '0')}`;
 
     const transaction = new StaffTransaction({ 
-      staffId, 
+      staffId: staff._id, 
       companyId: req.companyId, 
       type: paymentType, 
       date: txDate, 
@@ -930,9 +981,10 @@ export const addPayment = async (req, res) => {
           payment: 'वेतन भुगतान',
           deduction: 'स्टाफ कटौती'
         };
+        const expTitle = `${typeLabels[paymentType] || 'स्टाफ भुगतान'} - ${staff.name}`;
         const linkedExpense = await Expense.create({
           companyId: req.companyId,
-          title: `${typeLabels[paymentType] || 'स्टाफ भुगतान'} - ${staff.name}`,
+          title: expTitle,
           amount: Number(amount),
           category: "Salary",
           expenseType: "operating",
@@ -943,14 +995,18 @@ export const addPayment = async (req, res) => {
           staffId: staff._id,
           staffTransactionId: transaction._id
         });
+        await deductBankForStaffExpense(req.companyId, paymentMode, amount, expTitle, staff._id, linkedExpense);
         transaction.expenseId = linkedExpense._id;
         await transaction.save();
+        syncExpenseToSupabase(linkedExpense).catch(() => {});
       } catch (expErr) {
         console.warn("Auto expense creation warning for staff payment:", expErr.message);
       }
     }
 
     await staff.save();
+    syncStaffTxToSupabase(transaction).catch(() => {});
+    syncStaffToSupabase(staff).catch(() => {});
     res.status(201).json({ success: true, transaction });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
@@ -960,7 +1016,7 @@ export const addPayment = async (req, res) => {
 export const markAttendance = async (req, res) => {
   try {
     const { staffId, status, startDate, endDate, notes } = req.body;
-    const staff = await Staff.findById(staffId);
+    const staff = await resolveStaffForCompany(req.companyId, staffId);
     if (!staff) return res.status(404).json({ success: false, error: "Staff not found" });
     
     let start = new Date(startDate || new Date());
@@ -968,8 +1024,8 @@ export const markAttendance = async (req, res) => {
     
     for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
       await Attendance.findOneAndUpdate(
-        { staffId, date: { $gte: new Date(d.setHours(0,0,0,0)), $lte: new Date(d.setHours(23,59,59,999)) } },
-        { staffId, date: new Date(d), status, notes, companyId: req.companyId },
+        { staffId: staff._id, date: { $gte: new Date(d.setHours(0,0,0,0)), $lte: new Date(d.setHours(23,59,59,999)) } },
+        { staffId: staff._id, date: new Date(d), status, notes, companyId: req.companyId },
         { upsert: true, new: true }
       );
     }
@@ -1014,12 +1070,8 @@ export const getStaffMultiMonthStatement = async (req, res) => {
     // Auto-sync unlinked historical expenses before calculating statements
     await autoBackfillStaffExpenses(req.companyId);
 
-    // Fetch staff
-    let staff = null;
-    const isMongoId = /^[0-9a-fA-F]{24}$/.test(staffId);
-    if (isMongoId) {
-      staff = await Staff.findOne({ _id: staffId, companyId: req.companyId });
-    }
+    // Fetch staff (supports Mongo ObjectId or Supabase UUID)
+    let staff = await resolveStaffForCompany(req.companyId, staffId);
     if (!staff) {
       try {
         staff = await getStaffByIdFromSupabase(staffId, req.companyId);
@@ -1165,11 +1217,9 @@ export const getStaffMultiMonthStatement = async (req, res) => {
       const uniqueDebits = mTx
         .filter(t => ['advance', 'salary_settlement', 'deduction', 'loan_emi', 'payment'].includes(t.type))
         .filter(t => {
-          const amt = Number(t.debit) || Number(t.amount) || 0;
-          const dStr = t.date ? new Date(t.date).toISOString().slice(0, 16) : '';
-          const key = `${amt}_${dStr}`;
-          if (seenDebits.has(key)) return false;
-          seenDebits.add(key);
+          const dedupKey = t.expenseId ? `exp_${t.expenseId}` : String(t._id || Math.random());
+          if (seenDebits.has(dedupKey)) return false;
+          seenDebits.add(dedupKey);
           return true;
         });
 
@@ -1242,17 +1292,17 @@ export const getStaffMultiMonthStatement = async (req, res) => {
         });
       }
 
-      // Carry forward
+      // Carry forward (never double-add previous cumulative balance)
       if (isSettled) {
         if (hasSalarySettlement) {
           cumulativePreviousDue = 0;
         } else if (netPayable < 0) {
-          cumulativePreviousDue = cumulativePreviousDue + netPayable;
+          cumulativePreviousDue = netPayable;
         } else {
           cumulativePreviousDue = 0;
         }
       } else {
-        cumulativePreviousDue = cumulativePreviousDue + netPayable;
+        cumulativePreviousDue = netPayable;
       }
 
       curM++;
@@ -1299,7 +1349,9 @@ export const getStaffMultiMonthStatement = async (req, res) => {
         totalBonusGiven,
         totalPaidOut,
         netCurrentDue,
-        auditVerdict: "✅ सभी पूर्व माह पूर्णतः चुकता हैं। पूर्व का कोई भी ₹2,560 बकाया नहीं है। केवल चालू माह का शुद्ध शेष देय है।"
+        auditVerdict: netCurrentDue > 0
+          ? `✅ सभी पूर्व माह पूर्णतः समायोजित हैं। केवल चालू माह का शुद्ध शेष देय: ₹${netCurrentDue.toLocaleString("en-IN")} है।`
+          : "✅ सभी पूर्व एवं चालू माह का हिसाब पूर्णतः चुकता है।"
       },
       months: monthsReport
     });
@@ -1467,18 +1519,17 @@ export const deleteStaff = async (req, res) => {
     }
 
     const { id } = req.params;
-    const isMongoId = /^[0-9a-fA-F]{24}$/.test(id);
-
-    if (isMongoId) {
+    const staff = await resolveStaffForCompany(req.companyId, id);
+    if (staff) {
       await Staff.findOneAndUpdate(
-        { _id: id, companyId: req.companyId },
+        { _id: staff._id, companyId: req.companyId },
         { $set: { isActive: false, updatedAt: new Date() } },
         { new: true }
       );
     }
 
     // Sync delete to Supabase
-    syncStaffDeleteToSupabase(id).catch(e => console.warn("[Supabase Dual-Write] Staff delete note:", e.message));
+    syncStaffDeleteToSupabase(staff?._id || id).catch(e => console.warn("[Supabase Dual-Write] Staff delete note:", e.message));
 
     res.json({ success: true, message: "Staff deleted successfully!" });
   } catch (error) {
@@ -1548,7 +1599,6 @@ export const deleteStaffTransaction = async (req, res) => {
 
           // Revert bank balance if expense was bank-linked
           if (linkedExpense.bankAccountId && Number(linkedExpense.amount) > 0) {
-            const BankAccount = (await import("../../model/BankAccount.js")).default;
             const bank = await BankAccount.findOne({ _id: linkedExpense.bankAccountId, companyId: req.companyId });
             if (bank) {
               const revAmt = Number(linkedExpense.amount);
@@ -1556,6 +1606,7 @@ export const deleteStaffTransaction = async (req, res) => {
                 bank.currentOutstanding = Math.max(0, (Number(bank.currentOutstanding) || 0) - revAmt);
               } else {
                 bank.currentBalance = (Number(bank.currentBalance) || 0) + revAmt;
+                bank.balance = bank.currentBalance;
               }
               bank.transactions.push({
                 date: new Date(),
@@ -1565,6 +1616,7 @@ export const deleteStaffTransaction = async (req, res) => {
                 referenceNo: `REV-STF-${tx._id}`
               });
               await bank.save();
+              syncBankAccountToSupabase(bank).catch(() => {});
             }
           }
         }

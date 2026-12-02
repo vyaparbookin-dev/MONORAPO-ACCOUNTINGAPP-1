@@ -15,7 +15,7 @@ export default function LeadDetailPage() {
       setLoading(true);
       try {
         const res = await crmApiService.getLeadById(id);
-        setLead(res.data.data);
+        setLead(res?.data?.data || res?.data || res || null);
       } catch (err) {
         console.error("Failed to fetch lead details", err);
       } finally {

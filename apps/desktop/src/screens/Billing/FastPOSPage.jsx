@@ -498,6 +498,8 @@ export default function FastPOSPage() {
         subTotal: getSubTotal(),
         tax: calculatedTax,
         discountAmount: getCouponDiscount(),
+        couponCode: appliedCoupon?.code || undefined,
+        stampCardId: appliedCoupon?.stampCardId || undefined,
         finalAmount: grandTotal,
         totalAmount: grandTotal,
         total: Math.max(0, grandTotal - getExclusiveTaxAddOn()),
@@ -1321,6 +1323,7 @@ export default function FastPOSPage() {
                             const r = card.unlockedReward;
                             setAppliedCoupon({
                               code: r.code,
+                              stampCardId: card._id || card.id,
                               type: r.rewardType === "percentage" ? "PERCENT" : "FLAT",
                               discount: r.discountAmount || 0,
                               discountPercent: r.discountPercentage || 0,

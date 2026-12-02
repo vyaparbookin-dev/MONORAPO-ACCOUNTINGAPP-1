@@ -21,8 +21,6 @@ import {
 } from "lucide-react";
 
 export default function KitchenProductionPlannerModal({ isOpen, onClose, inventory = [] }) {
-  if (!isOpen) return null;
-
   // Load custom restaurant recipes from localStorage or fallback to standard
   const defaultStandardRecipes = [
     {
@@ -126,6 +124,8 @@ export default function KitchenProductionPlannerModal({ isOpen, onClose, invento
   // User manually edited order quantities map { "Paneer (Fresh Malai)": 5.0 }
   const [editedQuantities, setEditedQuantities] = useState({});
 
+  if (!isOpen) return null;
+
   // Toggle or Update Dish in Menu
   const toggleDishInMenu = (recipe) => {
     const exists = selectedDishes.find((d) => d.recipeId === recipe.id);
@@ -163,8 +163,8 @@ export default function KitchenProductionPlannerModal({ isOpen, onClose, invento
         if (!rawMaterialRequirements[key]) {
           const matchedInv = inventory.find(
             (p) =>
-              (p.name || "").toUpperCase().includes(ing.matchedInvName || "") ||
-              (p.name || "").toUpperCase().includes(ing.name.toUpperCase())
+              (ing.matchedInvName && (p.name || "").toUpperCase().includes(ing.matchedInvName.toUpperCase())) ||
+              (ing.name && (p.name || "").toUpperCase().includes(ing.name.toUpperCase()))
           );
 
           // Simulated or Actual Expiry Logic (e.g. Dairy / Paneer / Milk has 48h-72h shelf life)

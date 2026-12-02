@@ -37,29 +37,36 @@ export default function ParseBillFromImage() {
       const openAiKey = localStorage.getItem("OPENAI_API_KEY") || "";
       const geminiKey = localStorage.getItem("GEMINI_API_KEY") || "";
 
+      let parseErrMsg = null;
       const res = await api.post("/api/billing/parse-image", {
         images: base64List,
         openaiApiKey: openAiKey.trim() || undefined,
         geminiApiKey: geminiKey.trim() || undefined
       }).catch(err => {
-        console.warn("OCR API error:", err);
+        parseErrMsg = err?.message || err?.error || err?.response?.data?.message || "OCR API error";
+        console.warn("OCR API error:", parseErrMsg);
         return null;
       });
 
       setProgress(85);
       setStatusText("🔍 सटीक सामान, मात्रा व रेट डिजिटल किए जा रहे हैं...");
 
+      const payload = res?.data?.data || res?.data || res;
       let results = [];
-      if (res?.data?.batch && Array.isArray(res.data.bills)) {
-        results = res.data.bills;
-      } else if (res?.data?.success && res.data.parsedItems) {
-        results = [res.data];
+      if (payload?.batch && Array.isArray(payload.bills)) {
+        results = payload.bills;
+      } else if (payload?.success && (payload.parsedItems || payload.transactions)) {
+        results = [payload];
       } else {
-        results = base64List.map((_, i) => ({
-          partyName: `ग्राहक ${i + 1}`,
-          billType: "sale",
-          parsedItems: [{ name: "सामान (Item)", quantity: 1, unit: "Pcs", price: 100, total: 100 }],
-          totalAmount: 100
+        if (parseErrMsg) alert(parseErrMsg);
+        // STRICT ZERO-GUESSING: Never fabricate fake ₹100 items on failure
+        results = base64List.map(() => ({
+          partyName: "",
+          billType: "purchase",
+          parsedItems: [],
+          totalAmount: 0,
+          needsReview: true,
+          reviewReasons: [parseErrMsg || "बिल से सामान नहीं पढ़ा जा सका। कृपया स्पष्ट फोटो दोबारा अपलोड करें।"]
         }));
       }
 

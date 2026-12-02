@@ -70,7 +70,7 @@ export default function FixedAssetsPage() {
         setAssets(Array.isArray(aData?.assets) ? aData.assets : []);
       }
       const cData = capitalRes?.data || capitalRes;
-      if (cData?.success || cData?.data) {
+      if (capitalRes?.success || cData?.success || cData?.data || cData?.entries || cData?.summary) {
         setCapitalEntries(Array.isArray(cData?.data?.entries) ? cData.data.entries : (Array.isArray(cData?.entries) ? cData.entries : []));
         setCapitalSummary(cData?.data?.summary || cData?.summary || {});
       }

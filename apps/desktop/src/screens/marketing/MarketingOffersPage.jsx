@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { Link } from 'react-router-dom';
 import api from '../../services/api';
 import { useCompany } from '../../contexts/CompanyContext';
 import { 
@@ -253,7 +254,7 @@ export default function MarketingOffersPage() {
       }
     };
     loadParties();
-  }, []);
+  }, [selectedCompany]);
 
   // Sync initial UPI and GPS from Company
   useEffect(() => {
@@ -1314,13 +1315,13 @@ export default function MarketingOffersPage() {
                   <span className="text-slate-500">⚪ WhatsApp QR लिंक नहीं है</span>
                 )}
               </span>
-              <a
-                href="/company"
+              <Link
+                to="/company"
                 className="text-indigo-600 hover:text-indigo-800 font-bold hover:underline"
                 title="सभी 3 WhatsApp नंबर बिज़नेस प्रोफाइल से प्रबंधित करें"
               >
                 ⚙️ बिज़नेस प्रोफाइल
-              </a>
+              </Link>
             </div>
 
             {/* Action Send Buttons */}

@@ -10,7 +10,7 @@ import Brand from "../models/brand.js";
 import Unit from "../models/unit.js";
 import { supabase } from "../../../config/supabase.js";
 import { getProductsFromSupabase, getProductByIdFromSupabase } from "../../../services/supabaseReadService.js";
-import { syncProductToSupabase, syncProductDeleteToSupabase, mongoIdToUuid } from "../../../services/supabaseSyncService.js";
+import { syncProductToSupabase, syncProductDeleteToSupabase, mongoIdToUuid, awaitDualWrite } from "../../../services/supabaseSyncService.js";
 
 // Zod schema for robust validation
 const productSchema = z.object({

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
-import axios from "axios";
+import api from "../../services/api";
 import Loader from "../../components/Loader";
 
 const LoyaltyDetailPage = ({ membershipId }) => {
@@ -18,8 +18,9 @@ const LoyaltyDetailPage = ({ membershipId }) => {
   const fetchLoyaltyDetails = async (id) => {
     try {
       setLoading(true);
-      const response = await axios.get(`/api/membership/${id}`);
-      setLoyaltyDetails(Array.isArray(response?.data) ? response.data : [response?.data].filter(Boolean));
+      const response = await api.get(`/api/membership/${id}`);
+      const item = response?.membership || (response?.data && !Array.isArray(response.data) ? response.data : null);
+      setLoyaltyDetails(Array.isArray(response?.data) ? response.data : [item].filter(Boolean));
     } catch (error) {
       console.error("Failed to fetch loyalty details", error);
       setLoyaltyDetails([]);
@@ -36,19 +37,19 @@ const LoyaltyDetailPage = ({ membershipId }) => {
         <table>
           <thead>
             <tr>
-              <th>Customer Name</th>
-              <th>Points Earned</th>
-              <th>Points Redeemed</th>
-              <th>Balance</th>
+              <th>Member Name</th>
+              <th>Phone</th>
+              <th>Points</th>
+              <th>Tier / Type</th>
             </tr>
           </thead>
           <tbody>
             {loyaltyDetails.map((detail) => (
               <tr key={detail._id}>
-                <td>{detail.customerName}</td>
-                <td>{detail.pointsEarned}</td>
-                <td>{detail.pointsRedeemed}</td>
-                <td>{detail.balance}</td>
+                <td>{detail.name || detail.memberName || detail.customerName}</td>
+                <td>{detail.phone || "-"}</td>
+                <td>{detail.points ?? detail.pointsEarned ?? 0}</td>
+                <td>{detail.tier || detail.type || "Silver"}</td>
               </tr>
             ))}
           </tbody>

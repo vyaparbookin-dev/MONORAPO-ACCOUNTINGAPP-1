@@ -74,7 +74,11 @@ export const listPrograms = async (req, res) => {
 export const updateProgram = async (req, res) => {
   try {
     const { id } = req.params;
-    const updated = await StampProgram.findByIdAndUpdate(id, req.body, { new: true });
+    const filter = req.companyId ? { _id: id, companyId: req.companyId } : { _id: id };
+    const safeBody = { ...req.body };
+    delete safeBody._id;
+    delete safeBody.companyId;
+    const updated = await StampProgram.findOneAndUpdate(filter, safeBody, { new: true });
     if (!updated) {
       return res.status(404).json({ success: false, message: "स्टैंप प्रोग्राम नहीं मिला!" });
     }
@@ -88,7 +92,8 @@ export const updateProgram = async (req, res) => {
 export const deleteProgram = async (req, res) => {
   try {
     const { id } = req.params;
-    const deleted = await StampProgram.findByIdAndDelete(id);
+    const filter = req.companyId ? { _id: id, companyId: req.companyId } : { _id: id };
+    const deleted = await StampProgram.findOneAndDelete(filter);
     if (!deleted) {
       return res.status(404).json({ success: false, message: "स्टैंप प्रोग्राम नहीं मिला!" });
     }
@@ -223,33 +228,40 @@ export const redeemReward = async (req, res) => {
       return res.status(400).json({ success: false, message: "Card ID या Coupon Code आवश्यक है!" });
     }
 
-    let card = null;
+    const baseFilter = req.companyId ? { companyId: req.companyId } : {};
     if (cardId) {
-      card = await CustomerStampCard.findById(cardId);
+      baseFilter._id = cardId;
     } else if (couponCode) {
-      card = await CustomerStampCard.findOne({ "unlockedReward.code": String(couponCode).toUpperCase().trim() });
+      baseFilter["unlockedReward.code"] = String(couponCode).toUpperCase().trim();
     }
+
+    // Atomic claim check: prevents concurrent double-redemption and blocks ACTIVE/unready cards
+    const card = await CustomerStampCard.findOneAndUpdate(
+      {
+        ...baseFilter,
+        status: "REWARD_READY",
+        "unlockedReward.isRedeemed": { $ne: true },
+      },
+      {
+        $set: {
+          status: "REDEEMED",
+          "unlockedReward.isRedeemed": true,
+          "unlockedReward.redeemedAt": new Date(),
+          "unlockedReward.redeemedInBillNumber": billNumber,
+          updatedAt: new Date(),
+        },
+      },
+      { new: true }
+    );
 
     if (!card) {
-      return res.status(404).json({ success: false, message: "रिवॉर्ड कार्ड नहीं मिला!" });
+      return res.status(400).json({ success: false, message: "रिवॉर्ड कार्ड उपलब्ध नहीं है या पहले ही रिडीम/अपूर्ण है!" });
     }
 
-    if (card.unlockedReward?.isRedeemed) {
-      return res.status(400).json({ success: false, message: "यह रिवॉर्ड पहले ही उपयोग (Redeem) हो चुका है!" });
-    }
-
-    // Mark reward as redeemed
-    card.status = "REDEEMED";
-    card.unlockedReward.isRedeemed = true;
-    card.unlockedReward.redeemedAt = new Date();
-    card.unlockedReward.redeemedInBillNumber = billNumber;
-    card.updatedAt = new Date();
-    await card.save();
-
-    // Also mark Coupon collection entry as used
-    if (card.unlockedReward.code) {
+    // Also mark Coupon collection entry as used (scoped by companyId)
+    if (card.unlockedReward?.code) {
       await Coupon.findOneAndUpdate(
-        { code: card.unlockedReward.code },
+        { code: card.unlockedReward.code, companyId: card.companyId },
         { used: true, timesUsed: 1, usedAt: new Date(), usedInBillNumber: billNumber }
       ).catch(() => {});
     }

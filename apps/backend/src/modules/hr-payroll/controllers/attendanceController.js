@@ -1,5 +1,17 @@
+import mongoose from "mongoose";
 import Attendance from "../models/attendance.js";
 import Staff from "../models/staff.js";
+import { mongoIdToUuid } from "../../../services/supabaseSyncService.js";
+
+const resolveStaffForCompany = async (companyId, staffId) => {
+  if (!staffId || !companyId) return null;
+  if (mongoose.Types.ObjectId.isValid(String(staffId))) {
+    return Staff.findOne({ _id: staffId, companyId });
+  }
+  const allStaff = await Staff.find({ companyId }).select("_id").lean();
+  const matched = allStaff.find((s) => mongoIdToUuid(s._id) === String(staffId));
+  return matched ? Staff.findById(matched._id) : null;
+};
 
 export const markAttendance = async (req, res) => {
   try {
@@ -9,12 +21,19 @@ export const markAttendance = async (req, res) => {
       return res.status(400).json({ success: false, error: "Staff ID, Date, and Status are required" });
     }
 
-    // Check if staff belongs to the requested company
-    const staff = await Staff.findOne({ _id: staffId, companyId: req.companyId });
+    // Check if staff belongs to the requested company (supports Mongo ObjectId or Supabase UUID)
+    const staff = await resolveStaffForCompany(req.companyId, staffId);
     if (!staff) return res.status(404).json({ success: false, error: "Staff not found" });
 
-    // Check if attendance already exists for this date
-    let attendance = await Attendance.findOne({ staffId, date: new Date(date).toDateString() });
+    // Parse date range cleanly so records saved with UTC/IST timestamps never duplicate
+    const dateStr = String(date).slice(0, 10);
+    const dayStart = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? new Date(`${dateStr}T00:00:00.000+05:30`) : new Date(date);
+    const dayEnd = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? new Date(`${dateStr}T23:59:59.999+05:30`) : new Date(dayStart.getTime() + 86399999);
+
+    let attendance = await Attendance.findOne({
+      staffId: staff._id,
+      date: { $gte: dayStart, $lte: dayEnd },
+    });
 
     if (attendance) {
       // Update existing
@@ -23,12 +42,14 @@ export const markAttendance = async (req, res) => {
       attendance.checkOutTime = checkOutTime;
       attendance.hoursWorked = hoursWorked;
       attendance.notes = notes;
+      if (!attendance.companyId) attendance.companyId = req.companyId;
       await attendance.save();
     } else {
       // Create new
       attendance = new Attendance({
-        staffId,
-        date: new Date(date),
+        staffId: staff._id,
+        companyId: req.companyId,
+        date: /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? new Date(`${dateStr}T06:30:00.000Z`) : new Date(date),
         status,
         checkInTime,
         checkOutTime,

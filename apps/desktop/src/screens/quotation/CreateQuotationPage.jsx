@@ -740,7 +740,7 @@ export default function CreateQuotationPage() {
         }
       }
 
-      const payload = {
+      let payload = {
         ...formData,
         partyId: finalPartyId || undefined,
         rateTier: activeRateTier,
@@ -789,7 +789,8 @@ export default function CreateQuotationPage() {
       const localQuotations = storageManager.getQuotations(coId);
       const offlineId = id || `offline_quot_${Date.now()}`;
       const offlineQuotation = {
-        ...payload,
+        ...formData,
+        rateTier: activeRateTier,
         _id: offlineId,
         id: offlineId,
         isOfflineCreated: true,

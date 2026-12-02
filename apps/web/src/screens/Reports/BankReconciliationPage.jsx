@@ -124,8 +124,9 @@ export default function BankReconciliationPage() {
         statementClosingBalance: feeds[feeds.length - 1]?.balance
       });
 
-      if (recRes.data?.success) {
-        setResults(recRes.data.data);
+      if (recRes?.success || recRes?.data?.brsSummary || recRes?.brsSummary) {
+        const resPayload = recRes?.brsSummary ? recRes : (recRes?.data || recRes);
+        setResults(resPayload);
       }
     } catch (err) {
       console.error("Live feed sync error:", err);
@@ -182,9 +183,10 @@ export default function BankReconciliationPage() {
           statementClosingBalance: statementBalanceInput ? parseFloat(statementBalanceInput) : undefined
         });
 
-        if (recRes.data?.success) {
-          setResults(recRes.data.data);
-          alert(`✅ समाधान पूर्ण! ${recRes.data.data.brsSummary.matchedCount} प्रविष्टियां स्वतः मिलान हुईं।`);
+        if (recRes?.success || recRes?.data?.brsSummary || recRes?.brsSummary) {
+          const resPayload = recRes?.brsSummary ? recRes : (recRes?.data || recRes);
+          setResults(resPayload);
+          alert(`✅ समाधान पूर्ण! ${resPayload?.brsSummary?.matchedCount ?? 0} प्रविष्टियां स्वतः मिलान हुईं।`);
         }
       } catch (err) {
         console.error("Statement processing error:", err);

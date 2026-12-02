@@ -95,18 +95,25 @@ export default function EWayBillPage() {
     try {
       const [ewayRes, billsRes, transferRes] = await Promise.all([
         api.get("/api/ewaybill"),
-        api.get("/api/billing?limit=100").catch(() => ({ data: { bills: [] } })),
-        api.get("/api/inventory/stock-transfers?limit=50").catch(() => ({ data: { data: [] } }))
+        api.get("/api/billing?limit=100").catch(() => ({ bills: [] })),
+        api.get("/api/stock-transfer?limit=50").catch(() => ({ data: [] }))
       ]);
 
-      const ewayData = ewayRes.data?.data || [];
+      const ewayData = Array.isArray(ewayRes?.data)
+        ? ewayRes.data
+        : (Array.isArray(ewayRes?.data?.data) ? ewayRes.data.data : (Array.isArray(ewayRes) ? ewayRes : []));
       setDocs(ewayData);
-      if (ewayRes.data?.stats) {
-        setStats(ewayRes.data.stats);
+      const statsObj = ewayRes?.stats || ewayRes?.data?.stats;
+      if (statsObj) {
+        setStats(statsObj);
       }
 
-      setBills(billsRes.data?.bills || billsRes.data?.data || []);
-      setTransfers(transferRes.data?.data || []);
+      setBills(billsRes?.bills || billsRes?.data?.bills || (Array.isArray(billsRes?.data) ? billsRes.data : []));
+      setTransfers(
+        Array.isArray(transferRes?.data)
+          ? transferRes.data
+          : (transferRes?.transfers || transferRes?.data?.data || [])
+      );
     } catch (error) {
       console.error("Error fetching E-Way Bills:", error);
     } finally {

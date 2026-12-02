@@ -2,7 +2,7 @@ import React, { useState, useEffect } from "react";
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer, PieChart, Pie, Cell } from "recharts";
 import { 
   TrendingUp, Users, Award, DollarSign, Star, HeartHandshake, 
-  Coffee, ShieldAlert, FileText, CheckCircle, Store, Clock, ArrowRight, Printer
+  Coffee, ShieldAlert, FileText, CheckCircle, Store, Clock, ArrowRight, Printer, X
 } from "lucide-react";
 import api from "../../services/api";
 import Loader from "../../components/Loader";

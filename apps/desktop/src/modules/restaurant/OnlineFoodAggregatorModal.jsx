@@ -17,8 +17,6 @@ import {
 } from "lucide-react";
 
 export default function OnlineFoodAggregatorModal({ isOpen, onClose, onApplyPayoutToBill }) {
-  if (!isOpen) return null;
-
   const [platform, setPlatform] = useState("zomato"); // 'zomato' | 'swiggy' | 'magicpin' | 'eatsure'
   const [dateRange, setDateRange] = useState("Weekly Cycle (24th Aug - 30th Aug)");
 
@@ -29,6 +27,7 @@ export default function OnlineFoodAggregatorModal({ isOpen, onClose, onApplyPayo
   const [discountBorneByMerchant, setDiscountBorneByMerchant] = useState(3200); // 50% discount sharing
   const [penaltiesDeducted, setPenaltiesDeducted] = useState(350); // Late prep / cancellation fine
   const [tcsTdsRate, setTcsTdsRate] = useState(2); // 1% TCS + 1% TDS
+  if (!isOpen) return null;
 
   // Calculations
   const baseCommission = Math.round((grossFoodSales * commissionRate) / 100);
@@ -68,15 +67,16 @@ export default function OnlineFoodAggregatorModal({ isOpen, onClose, onApplyPayo
   };
 
   const handleApplySettlement = () => {
+    const safePayout = Math.max(0, netBankPayout);
     if (onApplyPayoutToBill) {
       onApplyPayoutToBill({
         name: `${platform.toUpperCase()} Weekly Payout Settlement (${dateRange})`,
         category: "Online Aggregator Settlement",
         quantity: 1,
-        rate: netBankPayout,
+        rate: safePayout,
         unit: "CYCLE",
-        total: netBankPayout,
-        notes: `Gross Sales: ₹${grossFoodSales} | Commission (${commissionRate}% + GST): ₹${totalCommissionWithGst} | Discount: ₹${discountBorneByMerchant} | Penalties: ₹${penaltiesDeducted} | TCS/TDS: ₹${tcsTdsDeducted} | Packaging: ₹${packagingCollected}`
+        total: safePayout,
+        notes: `Gross Sales: ₹${grossFoodSales} | Commission (${commissionRate}% + GST): ₹${totalCommissionWithGst} | Discount: ₹${discountBorneByMerchant} | Penalties: ₹${penaltiesDeducted} | TCS/TDS: ₹${tcsTdsDeducted} | Packaging: ₹${packagingCollected}${netBankPayout < 0 ? ` | Net Deficit: -₹${Math.abs(netBankPayout)}` : ""}`
       });
     }
     onClose();

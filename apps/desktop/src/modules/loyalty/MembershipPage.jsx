@@ -74,7 +74,12 @@ const MembershipPage = () => {
     try {
       setLoading(true);
       const response = await api.get("/api/membership");
-      setMemberships(response.data || []);
+      const list = Array.isArray(response?.memberships)
+        ? response.memberships
+        : Array.isArray(response?.data)
+          ? response.data
+          : [];
+      setMemberships(list);
     } catch (err) {
       console.error("Failed to fetch memberships:", err);
       // क्रैश होने से बचाएं

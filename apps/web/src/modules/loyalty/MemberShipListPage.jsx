@@ -11,7 +11,12 @@ const MembershipListPage = () => {
     const fetchMembers = async () => {
       try {
         const res = await api.get("/api/membership");
-        setMembers(res.data || []);
+        const list = Array.isArray(res?.memberships)
+          ? res.memberships
+          : Array.isArray(res?.data)
+            ? res.data
+            : [];
+        setMembers(list);
       } catch (err) {
         console.error("Failed to load members", err);
         setMembers([]);

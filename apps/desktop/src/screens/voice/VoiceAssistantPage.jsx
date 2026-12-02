@@ -466,13 +466,14 @@ export default function VoiceAssistantPage() {
       return alert("कृपया सभी सामानों के नाम भरें!");
     }
 
+    let billPayload = null;
     try {
       setSubmitting(true);
       const genBillNo = `VOICE-${Date.now().toString().slice(-6)}`;
       const finalCustName = customerName.trim() || "नकद ग्राहक (Walk-in)";
       const finalPhone = customerPhone.trim();
 
-      const payload = {
+      billPayload = {
         billNumber: genBillNo,
         customerName: finalCustName,
         partyName: finalCustName,
@@ -504,8 +505,16 @@ export default function VoiceAssistantPage() {
         notes: `Voice Order via AI (${parsedItems.length} items)`
       };
 
-      const res = await api.post("/api/billing", payload);
-      const createdBill = res?.data?.bill || payload;
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        await syncQueue.enqueue({ method: "POST", url: "/api/billing", data: billPayload, entity: "bill", entityId: genBillNo });
+        setSuccessMessage(`📶 ऑफ़लाइन मोड: बिल #${genBillNo} कतार में सुरक्षित सेव हो गया!`);
+        setParsedItems([]);
+        setTranscript("");
+        return;
+      }
+
+      const res = await api.post("/api/billing", billPayload);
+      const createdBill = res?.data?.bill || billPayload;
 
       setSuccessMessage(`🎉 बिल #${createdBill.billNumber || genBillNo} सफलतापूर्वक तैयार हो गया! कुल राशि: ₹${grandTotal}`);
 
@@ -522,7 +531,11 @@ export default function VoiceAssistantPage() {
       setTranscript("");
     } catch (err) {
       console.error("Create voice bill error:", err);
-      alert("बिल बनाने में त्रुटि: " + (err.response?.data?.message || err.message));
+      const status = Number(err?.status || err?.response?.status || 0);
+      if ((!status || status >= 500) && billPayload) {
+        await syncQueue.enqueue({ method: "POST", url: "/api/billing", data: billPayload, entity: "bill", entityId: billPayload.billNumber }).catch(() => {});
+      }
+      alert("बिल बनाने में त्रुटि: " + (err?.message || err?.error || err?.response?.data?.message || "Unknown error"));
     } finally {
       setSubmitting(false);
     }
@@ -572,6 +585,15 @@ export default function VoiceAssistantPage() {
         finalAmount: grandTotal
       };
 
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        await syncQueue.enqueue({ method: "POST", url: "/api/quotations", data: payload, entity: "quotation", entityId: `voice_quo_${Date.now()}` });
+        setSuccessMessage(`📶 ऑफ़लाइन मोड: कोटेशन कतार में सेव हो गया!`);
+        setParsedItems([]);
+        setTranscript("");
+        setQuotationNotes("");
+        return;
+      }
+
       const res = await api.post("/api/quotations", payload);
       const savedQuo = res?.data?.data || res?.data || payload;
 
@@ -615,6 +637,14 @@ export default function VoiceAssistantPage() {
           costPrice: Number(item.costPrice) || Math.round((Number(item.rate) || 0) * 0.75)
         }))
       };
+
+      if (typeof navigator !== "undefined" && !navigator.onLine) {
+        await syncQueue.enqueue({ method: "POST", url: "/api/inventory/voice-batch-add", data: payload, entity: "inventory", entityId: `voice_inv_${Date.now()}` });
+        setSuccessMessage(`📶 ऑफ़लाइन मोड: इन्वेंटरी आइटम्स सिंक कतार में सुरक्षित हैं!`);
+        setParsedItems([]);
+        setTranscript("");
+        return;
+      }
 
       const res = await api.post("/api/inventory/voice-batch-add", payload);
       setSuccessMessage(`📦 ${res.data.message || "इन्वेंटरी सफलतापूर्वक अपडेट हो गई!"}`);

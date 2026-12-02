@@ -151,13 +151,15 @@ export default function HardwareDimensionModal({ isOpen, onClose, onApplyItem, i
 
   const handleApplyPaint = () => {
     const matched = findMatchedHwProd(`${paintForm.brand} ${paintForm.productLine}`);
+    const safePackQty = Math.max(1, parseFloat(paintForm.packQuantity) || 1);
+    const safePackSize = Math.max(1, parseFloat(paintForm.packSize) || 1);
     onApplyItem({
       productId: matched?._id || "",
       gstRate: Number(matched?.gstRate || 0),
       name: `${paintForm.brand} ${paintForm.productLine} [Shade: ${paintForm.shadeCode} - ${paintForm.shadeName}] (${paintForm.paintBase})`,
       category: matched?.category || "Paints & Wall Finishes",
-      quantity: parseFloat(paintForm.packQuantity),
-      unit: `${paintForm.packSize}L Pack`,
+      quantity: safePackQty,
+      unit: `${safePackSize}L Pack`,
       rate: parseFloat(paintForm.ratePerPack) || 0,
       shadeCode: paintForm.shadeCode,
       paintBase: paintForm.paintBase,

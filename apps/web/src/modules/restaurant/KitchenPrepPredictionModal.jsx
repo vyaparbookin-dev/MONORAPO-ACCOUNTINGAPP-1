@@ -14,15 +14,23 @@ import {
 } from "lucide-react";
 
 export default function KitchenPrepPredictionModal({ isOpen, onClose, bills = [], inventory = [] }) {
-  if (!isOpen) return null;
-
   const [predictionWindow, setPredictionWindow] = useState("7days"); // '7days' | '30days'
+  if (!isOpen) return null;
   const today = new Date();
   const dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
   const currentDayName = dayNames[today.getDay()];
 
+  // Compute historical sold dish counts from bills
+  const billDishCounts = {};
+  (Array.isArray(bills) ? bills : []).forEach((b) => {
+    (b.items || []).forEach((it) => {
+      const n = String(it.name || "").trim().toLowerCase();
+      if (n) billDishCounts[n] = (billDishCounts[n] || 0) + (Number(it.quantity) || 1);
+    });
+  });
+
   // Dish definitions with raw material BOM
-  const dishes = [
+  const baseDishes = [
     {
       id: "DISH-1",
       name: "Paneer Butter Masala",
@@ -66,6 +74,14 @@ export default function KitchenPrepPredictionModal({ isOpen, onClose, bills = []
       ingredients: [{ name: "BUN", qty: 1, unit: "pc" }, { name: "POTATO", qty: 0.08, unit: "kg" }]
     }
   ];
+
+  const dishes = baseDishes.map((d) => {
+    const sold = billDishCounts[d.name.toLowerCase()] || 0;
+    return {
+      ...d,
+      targetPrep: sold > 0 ? Math.max(1, Math.round(sold / (predictionWindow === "7days" ? 7 : 30))) : d.targetPrep,
+    };
+  });
 
   // Calculate Day-of-Week historical trends from bills
   const dayTrendMultiplier = predictionWindow === "7days" ? 1.1 : 1.25;
@@ -161,7 +177,7 @@ export default function KitchenPrepPredictionModal({ isOpen, onClose, bills = []
               </div>
               <div>
                 <p className="text-xs text-gray-500 font-bold uppercase">Kitchen Stock Serving Capacity</p>
-                <p className="text-xl font-black text-emerald-700">~{totalPossibleGuests > 0 ? totalPossibleGuests : 20} Full Meals</p>
+                <p className="text-xl font-black text-emerald-700">~{Math.max(0, totalPossibleGuests)} Full Meals</p>
                 <p className="text-[11px] text-gray-500">Max people kitchen can feed right now</p>
               </div>
             </div>

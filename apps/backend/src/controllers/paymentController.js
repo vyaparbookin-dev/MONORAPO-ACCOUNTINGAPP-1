@@ -371,12 +371,16 @@ export const addPaymentEntry = async (req, res) => {
       try {
         let bQuery = { companyId: req.companyId, isDeleted: { $ne: true } };
         if (bankAccountId) {
-          bQuery = mongoose.Types.ObjectId.isValid(bankAccountId)
-            ? { _id: bankAccountId }
-            : { $or: [{ _id: bankAccountId }, { clientTempId: bankAccountId }] };
+          bQuery = {
+            companyId: req.companyId,
+            isDeleted: { $ne: true },
+            ...(mongoose.Types.ObjectId.isValid(bankAccountId)
+              ? { _id: bankAccountId }
+              : { $or: [{ _id: bankAccountId }, { clientTempId: bankAccountId }] })
+          };
         } else {
           const defaultAcc = await BankAccount.findOne({ ...bQuery, isDefaultUPI: true }) || await BankAccount.findOne(bQuery);
-          if (defaultAcc) bQuery = { _id: defaultAcc._id };
+          if (defaultAcc) bQuery = { _id: defaultAcc._id, companyId: req.companyId };
         }
 
         const bankAcc = await BankAccount.findOne(bQuery);

@@ -30,8 +30,11 @@ import {
 } from "lucide-react";
 import api from "../../services/api";
 import * as XLSX from "xlsx";
+import { useCompany } from "../../contexts/CompanyContext";
 
 export default function StockTransferPage() {
+  const { selectedCompany } = useCompany();
+  const companyDisplayName = selectedCompany?.name || "मेरी दुकान (My Business)";
   const [activeTab, setActiveTab] = useState("challans"); // "challans", "create", "warehouses"
   const [warehouses, setWarehouses] = useState([]);
   const [transfers, setTransfers] = useState([]);
@@ -210,8 +213,8 @@ export default function StockTransferPage() {
     setLoading(true);
     try {
       const res = await api.post("/api/stock-transfer", formData);
-      const created = res.data?.data;
-      alert(`✅ ${res.data?.message || "स्टॉक ट्रांसफर चालान सफलतापूर्वक जनरेट हुआ!"}`);
+      const created = res?.data || (res?.transferNumber ? res : null);
+      alert(`✅ ${res?.message || "स्टॉक ट्रांसफर चालान सफलतापूर्वक जनरेट हुआ!"}`);
       
       // Reset form
       setFormData(prev => ({
@@ -287,7 +290,7 @@ export default function StockTransferPage() {
     const wb = XLSX.utils.book_new();
 
     const rows = [
-      ["गणेश हार्डवेयर - स्टॉक ट्रांसफर चालान रजिस्टर (Stock Transfer Register)"],
+      [`${companyDisplayName} - स्टॉक ट्रांसफर चालान रजिस्टर (Stock Transfer Register)`],
       [`दिनांक: ${new Date().toLocaleDateString('hi-IN')}`],
       [""],
       ["चालान नं.", "दिनांक", "प्रेषक गोदाम (From)", "प्राप्तकर्ता गोदाम (To)", "वाहन नं.", "ड्राइवर", "कुल आइटम", "कुल मात्रा", "चालान मूल्य (₹)", "स्थिति"]
@@ -1061,8 +1064,8 @@ export default function StockTransferPage() {
                 
                 {/* Company Header */}
                 <div className="text-center border-b-2 border-slate-900 pb-3">
-                  <h1 className="text-2xl font-black text-slate-900 uppercase tracking-wide">गणेश हार्डवेयर (Ganesh Hardware)</h1>
-                  <p className="text-xs text-slate-600">हार्डवेयर, प्लाईवुड, सेनेटरी, पेंट्स व टिम्बर व्यापारी</p>
+                  <h1 className="text-2xl font-black text-slate-900 uppercase tracking-wide">{companyDisplayName}</h1>
+                  <p className="text-xs text-slate-600">{selectedCompany?.address || "स्टॉक व गोदाम प्रबंधन"}</p>
                   <p className="text-xs font-bold text-slate-700 mt-1">
                     स्टॉक ट्रांसफर डिलीवरी चालान (Stock Transfer Delivery Challan)
                   </p>
@@ -1153,7 +1156,7 @@ export default function StockTransferPage() {
                   <div>
                     <div className="border-b border-slate-400 w-48 mx-auto mb-1"></div>
                     <p className="font-bold">हस्ताक्षर - प्रेषक (Dispatched By)</p>
-                    <p className="text-[10px] text-slate-400">गणेश हार्डवेयर - मुख्य दुकान</p>
+                    <p className="text-[10px] text-slate-400">{companyDisplayName} - मुख्य दुकान</p>
                   </div>
                   <div>
                     <div className="border-b border-slate-400 w-48 mx-auto mb-1"></div>

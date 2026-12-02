@@ -9,17 +9,12 @@ import {
   sendDirectWhatsAppMessage
 } from "../services/whatsappQrService.js";
 import { formatCompanyContactsWhatsApp, getCompanyBrandInfo } from "../utils/companyContacts.js";
+import { protect, requireCompany } from "../middleware/authmiddleware.js";
 
 const router = express.Router();
 
-// 🏢 Resolve companyId from header x-company-id, query, or body
-router.use((req, res, next) => {
-  let cid = req.headers['x-company-id'] || req.query.companyId || req.body?.companyId;
-  if (cid && typeof cid === 'string' && cid.trim() && cid !== 'undefined' && cid !== 'null') {
-    req.companyId = cid.trim();
-  }
-  next();
-});
+// Enforce authenticated multi-tenant company scope on all WhatsApp routes
+router.use(protect, requireCompany);
 
 /**
  * GET /api/whatsapp/status
@@ -119,7 +114,7 @@ router.post("/send-invoice", async (req, res) => {
   try {
     const { billId, mobileNumber, customText } = req.body;
     
-    const bill = await Bill.findById(billId);
+    const bill = await Bill.findOne({ _id: billId, companyId: req.companyId });
     const company = await Company.findById(req.companyId);
     
     if (!bill) return res.status(404).json({ success: false, message: "Bill not found" });

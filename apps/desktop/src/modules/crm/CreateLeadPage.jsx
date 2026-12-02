@@ -24,11 +24,13 @@ export default function CreateLeadPage() {
         setLoading(true);
         try {
           const res = await api.get(`/api/leads/${id}`);
-          const lead = res.data.data;
-          setFormData({
-            ...lead,
-            followUpDate: lead.followUpDate ? new Date(lead.followUpDate).toISOString().split('T')[0] : '',
-          });
+          const lead = res?.data?.data || res?.data || res;
+          if (lead) {
+            setFormData({
+              ...lead,
+              followUpDate: lead.followUpDate ? new Date(lead.followUpDate).toISOString().split('T')[0] : '',
+            });
+          }
         } catch (err) {
           console.error("Failed to fetch lead", err);
         } finally {

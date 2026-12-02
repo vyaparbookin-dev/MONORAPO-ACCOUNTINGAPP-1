@@ -183,18 +183,32 @@ export const generateEWayBill = async (req, res) => {
 
       totalAmount = Number(bill.finalAmount || bill.total || bill.totalAmount || 0);
 
+      const billFromState = /^\d{2}/.test(String(fromGstin || "")) ? String(fromGstin).slice(0, 2) : "22";
+      const billToState = /^\d{2}/.test(String(toGstin || "")) ? String(toGstin).slice(0, 2) : billFromState;
+      const isInterStateBill = billFromState !== billToState;
+      const isTaxInclusive = Boolean(bill.isTaxInclusive);
+
       if (Array.isArray(bill.items) && bill.items.length > 0) {
         items = bill.items.map(it => {
           const qty = Number(it.quantity || it.qty || 1);
-          const rate = Number(it.price || it.rate || 0);
-          const taxRate = Number(it.gstRate || it.taxRate || 18);
-          const itemTaxable = (qty * rate) / (1 + (taxRate / 100));
-          const taxAmt = (qty * rate) - itemTaxable;
+          const rate = Number(it.price ?? it.rate ?? 0);
+          const taxRate = Number(it.gstRate ?? it.taxRate ?? 18);
+          const grossLine = qty * rate;
+          const itemTaxable = isTaxInclusive
+            ? grossLine / (1 + taxRate / 100)
+            : grossLine;
+          const taxAmt = isTaxInclusive
+            ? grossLine - itemTaxable
+            : itemTaxable * (taxRate / 100);
           const halfTax = taxAmt / 2;
 
           taxableAmount += itemTaxable;
-          cgstAmount += halfTax;
-          sgstAmount += halfTax;
+          if (isInterStateBill) {
+            igstAmount += taxAmt;
+          } else {
+            cgstAmount += halfTax;
+            sgstAmount += halfTax;
+          }
 
           return {
             productName: it.productName || it.name || "Hardware Material",
@@ -204,27 +218,31 @@ export const generateEWayBill = async (req, res) => {
             rate: rate,
             taxableAmount: Math.round(itemTaxable * 100) / 100,
             taxRate: taxRate,
-            cgstAmount: Math.round(halfTax * 100) / 100,
-            sgstAmount: Math.round(halfTax * 100) / 100,
-            igstAmount: 0
+            cgstAmount: isInterStateBill ? 0 : Math.round(halfTax * 100) / 100,
+            sgstAmount: isInterStateBill ? 0 : Math.round(halfTax * 100) / 100,
+            igstAmount: isInterStateBill ? Math.round(taxAmt * 100) / 100 : 0
           };
         });
       } else {
-        taxableAmount = Math.round((totalAmount / 1.18) * 100) / 100;
-        const totalTax = totalAmount - taxableAmount;
-        cgstAmount = Math.round((totalTax / 2) * 100) / 100;
-        sgstAmount = Math.round((totalTax / 2) * 100) / 100;
+        const storedTax = Number(bill.tax || 0);
+        taxableAmount = Number(bill.total) > 0
+          ? Math.max(0, Number(bill.total) - Number(bill.discountAmount || 0))
+          : Math.round((totalAmount / 1.18) * 100) / 100;
+        const totalTax = storedTax > 0 ? storedTax : Math.max(0, totalAmount - taxableAmount);
+        cgstAmount = isInterStateBill ? 0 : Math.round((totalTax / 2) * 100) / 100;
+        sgstAmount = isInterStateBill ? 0 : Math.round((totalTax / 2) * 100) / 100;
+        igstAmount = isInterStateBill ? Math.round(totalTax * 100) / 100 : 0;
         items = [{
           productName: "हार्डवेयर एवं बिल्डिंग सामग्री",
           hsnCode: "8481",
           quantity: 1,
           unit: "LOT",
-          rate: totalAmount,
+          rate: taxableAmount,
           taxableAmount: taxableAmount,
           taxRate: 18,
-          cgstAmount: cgstAmount,
-          sgstAmount: sgstAmount,
-          igstAmount: 0
+          cgstAmount,
+          sgstAmount,
+          igstAmount
         }];
       }
     } 
@@ -236,28 +254,38 @@ export const generateEWayBill = async (req, res) => {
       }
 
       finalInvoiceNo = transfer.transferNumber || finalInvoiceNo;
-      if (transfer.transferDate) finalDocDate = new Date(transfer.transferDate);
-      toTradeName = `${fromTradeName} - ${transfer.destinationWarehouseName || 'शाखा गोदाम'}`;
+      if (transfer.date || transfer.transferDate) finalDocDate = new Date(transfer.date || transfer.transferDate);
+      toTradeName = `${fromTradeName} - ${transfer.toLocationName || transfer.destinationWarehouseName || 'शाखा गोदाम'}`;
       toGstin = fromGstin; // Intra-company transfer has same GSTIN
-      totalAmount = Number(transfer.totalValue || 0);
-      taxableAmount = Math.round((totalAmount / 1.18) * 100) / 100;
-      const totalTax = totalAmount - taxableAmount;
-      cgstAmount = Math.round((totalTax / 2) * 100) / 100;
-      sgstAmount = Math.round((totalTax / 2) * 100) / 100;
+      const baseTransferVal = Number(transfer.totalAmount ?? transfer.totalValue ?? 0);
 
       if (Array.isArray(transfer.items) && transfer.items.length > 0) {
-        items = transfer.items.map(it => ({
-          productName: it.productName || "Stock Transfer Material",
-          hsnCode: it.hsnCode || "8481",
-          quantity: Number(it.quantity || 1),
-          unit: it.unit || "PCS",
-          rate: Number(it.unitCost || 0),
-          taxableAmount: Number(it.totalCost || 0),
-          taxRate: 18,
-          cgstAmount: Math.round((it.totalCost * 0.09) * 100) / 100,
-          sgstAmount: Math.round((it.totalCost * 0.09) * 100) / 100,
-          igstAmount: 0
-        }));
+        items = transfer.items.map(it => {
+          const lineTaxable = Number(it.total ?? it.totalCost ?? ((Number(it.quantity || 1)) * Number(it.rate || it.unitCost || 0)));
+          const lineTax = Math.round(lineTaxable * 0.18 * 100) / 100;
+          taxableAmount += lineTaxable;
+          cgstAmount += Math.round((lineTax / 2) * 100) / 100;
+          sgstAmount += Math.round((lineTax / 2) * 100) / 100;
+          return {
+            productName: it.name || it.productName || "Stock Transfer Material",
+            hsnCode: it.hsnCode || "8481",
+            quantity: Number(it.quantity || 1),
+            unit: it.unit || "PCS",
+            rate: Number(it.rate ?? it.unitCost ?? 0),
+            taxableAmount: lineTaxable,
+            taxRate: 18,
+            cgstAmount: Math.round((lineTax / 2) * 100) / 100,
+            sgstAmount: Math.round((lineTax / 2) * 100) / 100,
+            igstAmount: 0
+          };
+        });
+        totalAmount = Math.round((taxableAmount + cgstAmount + sgstAmount) * 100) / 100;
+      } else {
+        taxableAmount = baseTransferVal;
+        const totalTax = Math.round(taxableAmount * 0.18 * 100) / 100;
+        cgstAmount = Math.round((totalTax / 2) * 100) / 100;
+        sgstAmount = Math.round((totalTax / 2) * 100) / 100;
+        totalAmount = Math.round((taxableAmount + totalTax) * 100) / 100;
       }
     } 
     // 3. Direct / Custom Consignment
@@ -292,8 +320,10 @@ export const generateEWayBill = async (req, res) => {
       }
     }
 
-    // Generate Standard Identifiers
-    const ewayBillNumber = generate12DigitEwbNumber("22");
+    // Generate Standard Identifiers from real state codes
+    const actFromState = /^\d{2}/.test(String(fromGstin || "")) ? Number(String(fromGstin).slice(0, 2)) : 22;
+    const actToState = /^\d{2}/.test(String(toGstin || "")) ? Number(String(toGstin).slice(0, 2)) : actFromState;
+    const ewayBillNumber = generate12DigitEwbNumber(String(actFromState).padStart(2, "0"));
     const validUpto = calculateValidity(distance, vehicleType);
 
     // E-Invoice IRN & Signed QR Code
@@ -339,15 +369,15 @@ export const generateEWayBill = async (req, res) => {
         fromGstin: fromGstin,
         fromTrdName: fromTradeName,
         fromAddr1: fromAddress,
-        fromPlace: "Sarangarh",
+        fromPlace: company?.city || fromAddress || "Main Branch",
         fromPincode: Number(fromPincode) || 496450,
-        actFromStateCode: 22,
+        actFromStateCode: actFromState,
         toGstin: toGstin,
         toTrdName: toTradeName,
         toAddr1: toAddress,
         toPlace: toAddress,
         toPincode: Number(toPincode) || 496450,
-        actToStateCode: 22,
+        actToStateCode: actToState,
         totalValue: taxableAmount,
         cgstValue: cgstAmount,
         sgstValue: sgstAmount,

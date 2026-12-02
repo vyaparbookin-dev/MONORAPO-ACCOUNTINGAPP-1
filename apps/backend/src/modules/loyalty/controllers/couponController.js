@@ -14,6 +14,9 @@ export const addCoupon = async (req, res) => {
       couponData.validTo = new Date(couponData.validTill);
       couponData.expiryDate = new Date(couponData.validTill);
     }
+    if (!couponData.couponType) {
+      couponData.couponType = couponData.discountAmount ? "flat_discount" : "percentage";
+    }
     if (couponData.discount && !couponData.discountPercentage && couponData.couponType === "percentage") {
       couponData.discountPercentage = Number(couponData.discount);
     }
@@ -47,7 +50,11 @@ export const listCoupons = async (req, res) => {
 export const updateCoupon = async (req, res) => {
   try {
     const { id } = req.params;
-    const updated = await Coupon.findByIdAndUpdate(id, req.body, { new: true });
+    const filter = req.companyId ? { _id: id, companyId: req.companyId } : { _id: id };
+    const safeBody = { ...req.body };
+    delete safeBody._id;
+    delete safeBody.companyId;
+    const updated = await Coupon.findOneAndUpdate(filter, safeBody, { new: true });
     if (!updated) return res.status(404).json({ success: false, message: "Coupon not found" });
     res.json({ success: true, coupon: updated });
   } catch (err) {
@@ -61,7 +68,8 @@ export const updateCoupon = async (req, res) => {
 export const deleteCoupon = async (req, res) => {
   try {
     const { id } = req.params;
-    const deleted = await Coupon.findByIdAndDelete(id);
+    const filter = req.companyId ? { _id: id, companyId: req.companyId } : { _id: id };
+    const deleted = await Coupon.findOneAndDelete(filter);
     if (!deleted) return res.status(404).json({ success: false, message: "Coupon not found" });
     res.json({ success: true, message: "Coupon deleted successfully" });
   } catch (err) {
@@ -90,7 +98,10 @@ export const validateAndApplyCoupon = async (req, res) => {
       return res.status(404).json({ valid: false, message: `अमान्य कूपन कोड: '${cleanCode}' नहीं मिला।` });
     }
 
-    // Check expiration
+    // Check start date & expiration
+    if (coupon.validFrom && new Date(coupon.validFrom) > new Date()) {
+      return res.status(400).json({ valid: false, message: `कूपन '${cleanCode}' अभी शुरू नहीं हुआ है!` });
+    }
     const expiry = coupon.validTo || coupon.expiryDate;
     if (expiry && new Date(expiry) < new Date()) {
       return res.status(400).json({ valid: false, message: `कूपन '${cleanCode}' की वैधता समाप्त हो चुकी है!` });
@@ -114,11 +125,11 @@ export const validateAndApplyCoupon = async (req, res) => {
       });
     }
 
-    // Check customer binding if set
-    if (coupon.customerPhone && customerPhone) {
+    // Check customer binding strictly if coupon is reserved for a specific phone
+    if (coupon.customerPhone) {
       const cleanPhone1 = String(coupon.customerPhone).replace(/\D/g, '').slice(-10);
-      const cleanPhone2 = String(customerPhone).replace(/\D/g, '').slice(-10);
-      if (cleanPhone1 && cleanPhone2 && cleanPhone1 !== cleanPhone2) {
+      const cleanPhone2 = String(customerPhone || '').replace(/\D/g, '').slice(-10);
+      if (cleanPhone1 && (!cleanPhone2 || cleanPhone1 !== cleanPhone2)) {
         return res.status(400).json({ 
           valid: false, 
           message: `यह कूपन विशेष रूप से ग्राहक नंबर ${coupon.customerPhone} के लिए आरक्षित है!` 
@@ -126,9 +137,10 @@ export const validateAndApplyCoupon = async (req, res) => {
       }
     }
 
-    // Check usage limits
-    if (coupon.isSingleUse && (coupon.used || coupon.timesUsed >= (coupon.maxUses || 1))) {
-      return res.status(400).json({ valid: false, message: `यह कूपन पहले ही उपयोग किया जा चुका है!` });
+    // Check usage limits (both single-use & multi-use maxUses)
+    const maxAllowed = coupon.isSingleUse ? 1 : Number(coupon.maxUses || 0);
+    if ((coupon.isSingleUse && coupon.used) || (maxAllowed > 0 && Number(coupon.timesUsed || 0) >= maxAllowed)) {
+      return res.status(400).json({ valid: false, message: `यह कूपन अधिकतम उपयोग सीमा पूरी कर चुका है!` });
     }
 
     // Calculate Dynamic Discount

@@ -15,8 +15,7 @@ export const getBankAccounts = async (req, res) => {
       if (mongoose.Types.ObjectId.isValid(req.companyId)) {
         coConditions.push({ companyId: new mongoose.Types.ObjectId(req.companyId) });
       }
-    }
-    if (req.user?._id) {
+    } else if (req.user?._id) {
       coConditions.push({ userId: req.user._id });
       if (mongoose.Types.ObjectId.isValid(req.user._id)) {
         coConditions.push({ userId: new mongoose.Types.ObjectId(req.user._id) });
@@ -137,16 +136,27 @@ export const createBankAccount = async (req, res) => {
 };
 
 // Update bank / CC account
+const buildCompanyScopedBankQuery = (req, id) => {
+  const idMatch = mongoose.Types.ObjectId.isValid(id)
+    ? { _id: id }
+    : { $or: [{ _id: id }, { clientTempId: id }] };
+  if (!req.companyId) return idMatch;
+  const coVals = [req.companyId];
+  if (mongoose.Types.ObjectId.isValid(req.companyId)) {
+    coVals.push(new mongoose.Types.ObjectId(req.companyId));
+  }
+  return { ...idMatch, companyId: { $in: coVals } };
+};
+
 export const updateBankAccount = async (req, res) => {
   try {
     const { id } = req.params;
-    const query = mongoose.Types.ObjectId.isValid(id)
-      ? { _id: id }
-      : { $or: [{ _id: id }, { clientTempId: id }] };
+    const query = buildCompanyScopedBankQuery(req, id);
 
     const updateBody = { ...req.body };
     delete updateBody._id;
     delete updateBody.id;
+    delete updateBody.companyId;
 
     // DUPLICATE CHECK on update
     if (updateBody.accountNumber && String(updateBody.accountNumber).trim()) {
@@ -192,9 +202,7 @@ export const updateBankAccount = async (req, res) => {
 export const deleteBankAccount = async (req, res) => {
   try {
     const { id } = req.params;
-    const query = mongoose.Types.ObjectId.isValid(id)
-      ? { _id: id }
-      : { $or: [{ _id: id }, { clientTempId: id }] };
+    const query = buildCompanyScopedBankQuery(req, id);
 
     await BankAccount.findOneAndUpdate(query, { isDeleted: true });
     syncBankAccountDeleteToSupabase(id).catch(() => {});
@@ -211,9 +219,7 @@ export const addAccountTransaction = async (req, res) => {
     const { id } = req.params;
     const { type, amount, note, referenceNo, date } = req.body;
 
-    const query = mongoose.Types.ObjectId.isValid(id)
-      ? { _id: id }
-      : { $or: [{ _id: id }, { clientTempId: id }] };
+    const query = buildCompanyScopedBankQuery(req, id);
 
     const account = await BankAccount.findOne(query);
     if (!account) {
@@ -270,9 +276,7 @@ export const addMonthlyInterest = async (req, res) => {
     const { id } = req.params;
     const { month, monthName, calculatedInterest, actualInterest, date, note, postToExpenses } = req.body;
 
-    const query = mongoose.Types.ObjectId.isValid(id)
-      ? { _id: id }
-      : { $or: [{ _id: id }, { clientTempId: id }] };
+    const query = buildCompanyScopedBankQuery(req, id);
 
     const account = await BankAccount.findOne(query);
     if (!account) {
@@ -317,6 +321,7 @@ export const addMonthlyInterest = async (req, res) => {
       account.currentOutstanding = (Number(account.currentOutstanding) || 0) + interestAmt;
     } else {
       account.currentBalance = (Number(account.currentBalance) || 0) - interestAmt;
+      account.balance = account.currentBalance;
     }
 
     await account.save();
@@ -349,12 +354,8 @@ export const transferFunds = async (req, res) => {
       return res.status(400).json({ success: false, message: "दोनों बैंक खाते एक ही नहीं हो सकते!" });
     }
 
-    const fromQuery = mongoose.Types.ObjectId.isValid(fromAccountId)
-      ? { _id: fromAccountId }
-      : { $or: [{ _id: fromAccountId }, { clientTempId: fromAccountId }] };
-    const toQuery = mongoose.Types.ObjectId.isValid(toAccountId)
-      ? { _id: toAccountId }
-      : { $or: [{ _id: toAccountId }, { clientTempId: toAccountId }] };
+    const fromQuery = buildCompanyScopedBankQuery(req, fromAccountId);
+    const toQuery = buildCompanyScopedBankQuery(req, toAccountId);
 
     const fromAccount = await BankAccount.findOne(fromQuery);
     const toAccount = await BankAccount.findOne(toQuery);
@@ -426,10 +427,8 @@ export const transferToParty = async (req, res) => {
       return res.status(400).json({ success: false, message: "बैंक खाता और व्यापारी दोनों चुनें!" });
     }
 
-    // Find Bank Account
-    const fromQuery = mongoose.Types.ObjectId.isValid(fromAccountId)
-      ? { _id: fromAccountId }
-      : { $or: [{ _id: fromAccountId }, { clientTempId: fromAccountId }] };
+    // Find Bank Account (strictly scoped to company)
+    const fromQuery = buildCompanyScopedBankQuery(req, fromAccountId);
     const account = await BankAccount.findOne(fromQuery);
     if (!account) {
       return res.status(404).json({ success: false, message: "बैंक खाता नहीं मिला!" });

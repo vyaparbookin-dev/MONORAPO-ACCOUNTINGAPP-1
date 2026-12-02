@@ -79,9 +79,9 @@ export const reconcileStatement = async (req, res) => {
         isDeleted: { $ne: true }
       }, { billNumber: 1, purchaseNumber: 1, partyName: 1, totalAmount: 1, total: 1, paymentMethod: 1, date: 1 }).lean(),
 
-      // 5. Selected Bank Account details & direct ledger balance
+      // 5. Selected Bank Account details & direct ledger balance (scoped by companyId)
       bankAccountId && mongoose.Types.ObjectId.isValid(bankAccountId)
-        ? BankAccount.findById(bankAccountId).lean()
+        ? BankAccount.findOne({ _id: bankAccountId, companyId }).lean()
         : BankAccount.findOne({ companyId, isDeleted: { $ne: true } }).lean()
     ]);
 
@@ -327,11 +327,12 @@ export const postMissingEntry = async (req, res) => {
         await pTx.save();
         createdRecord = { model: "PartyTransaction", data: pTx };
       } else {
-        // Direct bank deposit
+        // Direct bank deposit (scoped to companyId)
         if (bankAccountId && mongoose.Types.ObjectId.isValid(bankAccountId)) {
-          const bank = await BankAccount.findById(bankAccountId);
+          const bank = await BankAccount.findOne({ _id: bankAccountId, companyId });
           if (bank) {
-            bank.currentBalance = (bank.currentBalance || 0) + amt;
+            bank.currentBalance = (bank.currentBalance ?? bank.balance ?? 0) + amt;
+            bank.balance = bank.currentBalance;
             if (!Array.isArray(bank.transactions)) bank.transactions = [];
             bank.transactions.push({
               type: "deposit",
@@ -375,56 +376,29 @@ export const getBankFeeds = async (req, res) => {
       bankAcc = await BankAccount.findOne({ companyId, isDeleted: { $ne: true } }).lean();
     }
 
-    const today = new Date();
-    const d1 = new Date(today); d1.setDate(d1.getDate() - 1);
-    const d2 = new Date(today); d2.setDate(d2.getDate() - 2);
-    const d3 = new Date(today); d3.setDate(d3.getDate() - 4);
-    const d4 = new Date(today); d4.setDate(d4.getDate() - 6);
-
-    // Live Feed format compliant with Indian Open Banking / NetBanking API
-    const feeds = [
-      {
-        id: "feed-101",
-        date: d1.toISOString().split("T")[0],
-        description: "UPI/CR/431209823122/Ganesh Customer/PayTM",
-        referenceNo: "UPI4312098231",
-        type: "credit",
-        amount: 4500,
-        balance: 14500
-      },
-      {
-        id: "feed-102",
-        date: d2.toISOString().split("T")[0],
-        description: "NEFT/DR/N029384920/Asian Paints Supplier Payout",
-        referenceNo: "N029384920",
-        type: "debit",
-        amount: 2500,
-        balance: 10000
-      },
-      {
-        id: "feed-103",
-        date: d3.toISOString().split("T")[0],
-        description: "CHG/SMS ALERT CHARGES Q3 2026",
-        referenceNo: "CHG882910",
-        type: "debit",
-        amount: 17.70,
-        balance: 12500
-      },
-      {
-        id: "feed-104",
-        date: d4.toISOString().split("T")[0],
-        description: "CASH DEP/BR Raipur Main/Self Slip 449",
-        referenceNo: "DEP449102",
-        type: "credit",
-        amount: 10000,
-        balance: 12517.70
-      }
-    ];
+    // Read real recorded ledger transactions from the company's BankAccount
+    let runningBal = Number(bankAcc?.openingBalance ?? bankAcc?.currentBalance ?? bankAcc?.balance ?? 0);
+    const rawTxs = Array.isArray(bankAcc?.transactions) ? [...bankAcc.transactions] : [];
+    const sortedTxs = rawTxs.sort((a, b) => new Date(a.date || 0) - new Date(b.date || 0));
+    const feeds = sortedTxs.map((tx, idx) => {
+      const txType = tx.type === "deposit" ? "credit" : "debit";
+      const amt = Number(tx.amount || 0);
+      runningBal = txType === "credit" ? runningBal + amt : runningBal - amt;
+      return {
+        id: String(tx._id || `tx-${idx + 1}`),
+        date: (tx.date ? new Date(tx.date) : new Date()).toISOString().split("T")[0],
+        description: tx.note || tx.type || "Bank Transaction",
+        referenceNo: tx.referenceNo || "",
+        type: txType,
+        amount: amt,
+        balance: +runningBal.toFixed(2)
+      };
+    });
 
     res.json({
       success: true,
       bankAccount: bankAcc,
-      provider: "OpenBanking / Live Bank Feed Integration",
+      provider: bankAcc ? `${bankAcc.bankName} Ledger Sync` : "Bank Feed",
       feedsCount: feeds.length,
       feeds
     });

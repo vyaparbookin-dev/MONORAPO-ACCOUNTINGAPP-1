@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback } from "react";
-import axios from "axios";
+import api from "../services/api";
 
 /**
  * Custom hook for offline data synchronization
@@ -35,7 +35,7 @@ export const useSync = (collectionName, apiEndpoint) => {
 
     try {
       setSyncStatus("syncing");
-      const response = await axios.post("/api/sync/data", {
+      const response = await api.post(apiEndpoint || "/api/sync/data", {
         collectionName: collectionName || "general",
         data: Array.isArray(data) ? data : [data],
       });

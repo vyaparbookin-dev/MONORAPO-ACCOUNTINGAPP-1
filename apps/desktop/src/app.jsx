@@ -460,6 +460,7 @@ const App = () => {
                     {/* Leads */}
                     <Route path="/leads" element={<LeadListPage />} />
                     <Route path="/leads/create" element={<CreateLeadPage />} />
+                    <Route path="/leads/edit/:id" element={<CreateLeadPage />} />
                     <Route path="/leads/:id" element={<LeadDetailPage />} />
 
                     {/* Quotations */}

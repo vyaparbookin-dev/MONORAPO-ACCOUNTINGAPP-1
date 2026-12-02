@@ -1,4 +1,5 @@
 import Lead from '../models/lead.js';
+import Party from '../../../model/party.js';
 
 export const createLead = async (req, res) => {
   try {
@@ -38,13 +39,53 @@ export const getLeadById = async (req, res) => {
 
 export const updateLead = async (req, res) => {
   try {
+    const safeUpdate = { ...req.body };
+    delete safeUpdate._id;
+    delete safeUpdate.companyId;
     const lead = await Lead.findOneAndUpdate(
       { _id: req.params.id, companyId: req.companyId },
-      req.body,
+      safeUpdate,
       { new: true }
     );
     if (!lead) return res.status(404).json({ success: false, message: "Lead not found" });
     res.status(200).json({ success: true, message: "Lead updated successfully", data: lead });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+};
+
+export const deleteLead = async (req, res) => {
+  try {
+    const lead = await Lead.findOneAndDelete({ _id: req.params.id, companyId: req.companyId });
+    if (!lead) return res.status(404).json({ success: false, message: "Lead not found" });
+    res.status(200).json({ success: true, message: "Lead deleted successfully" });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+};
+
+export const convertLeadToCustomer = async (req, res) => {
+  try {
+    const lead = await Lead.findOne({ _id: req.params.id, companyId: req.companyId });
+    if (!lead) return res.status(404).json({ success: false, message: "Lead not found" });
+
+    let party = null;
+    if (lead.phone) {
+      party = await Party.findOne({ companyId: req.companyId, phone: lead.phone, isDeleted: { $ne: true } });
+    }
+    if (!party) {
+      party = await Party.create({
+        companyId: req.companyId,
+        name: lead.name || lead.customerName || "Converted Customer",
+        phone: lead.phone || "",
+        email: lead.email || "",
+        partyType: "customer",
+      });
+    }
+    lead.status = "Converted";
+    await lead.save();
+
+    res.status(200).json({ success: true, message: "Lead converted to customer", data: { lead, party } });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }

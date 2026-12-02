@@ -31,6 +31,18 @@ export function convertQtyToProductUnit(qty, fromUnitRaw, product) {
     if (fromU === normUnit(product.unit) && toU === secU) return numQty / convRate;
   }
 
+  // Handle composite volume/weight packs like "20L Pack" / "10L" / "5KG Bag" -> base LTR or KG
+  const packVolMatch = String(fromUnitRaw || "").trim().match(/^(\d+(?:\.\d+)?)\s*(?:L|LTR|LITRE|LITER)\s*(?:PACK|CAN|BUCKET|TIN|DRUM)?$/i);
+  if (packVolMatch && UNIT_GROUPS.volume[toU] !== undefined) {
+    const litres = numQty * parseFloat(packVolMatch[1]);
+    return litres / UNIT_GROUPS.volume[toU];
+  }
+  const packWtMatch = String(fromUnitRaw || "").trim().match(/^(\d+(?:\.\d+)?)\s*(?:KG|KGS)\s*(?:BAG|PACK|SACK)?$/i);
+  if (packWtMatch && UNIT_GROUPS.weight[toU] !== undefined) {
+    const kgs = numQty * parseFloat(packWtMatch[1]);
+    return kgs / UNIT_GROUPS.weight[toU];
+  }
+
   for (const group of Object.values(UNIT_GROUPS)) {
     if (group[fromU] !== undefined && group[toU] !== undefined) {
       return (numQty * group[fromU]) / group[toU];

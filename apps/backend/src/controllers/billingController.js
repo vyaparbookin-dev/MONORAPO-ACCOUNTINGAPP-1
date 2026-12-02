@@ -26,8 +26,10 @@ import { logActivity } from "../utils/logger.js";
 import { getPrimaryDocumentPhone, getEffectiveCompanyContacts } from "../utils/companyContacts.js";
 import { sendAutoWhatsappMessage } from "../services/whatsappService.js";
 import { processStampAwardOnBill } from "./stampController.js";
+import Coupon from "../modules/loyalty/models/coupon.js";
+import CustomerStampCard from "../modules/loyalty/models/customerStampCard.js";
 import { adjustStockForLineItems } from "../utils/stockUnitHelper.js";
-import { syncBillToSupabase, syncBillDeleteToSupabase, syncPartyToSupabase, syncPartyTxToSupabase, awaitDualWrite, mongoIdToUuid } from "../services/supabaseSyncService.js";
+import { syncBillToSupabase, syncBillDeleteToSupabase, syncPartyToSupabase, syncPartyTxToSupabase, syncBankAccountToSupabase, awaitDualWrite, mongoIdToUuid } from "../services/supabaseSyncService.js";
 import { supabase } from "../config/supabase.js";
 import { getBillsFromSupabase, getBillByIdFromSupabase } from "../services/supabaseReadService.js";
 import { scanBillToEntry } from "../bill-scanner/index.js";
@@ -412,8 +414,14 @@ _(नोट: कृपया अपने मोबाइल पर उपरो
             note: `UPI सेल बिल #${bill.billNumber} (${bill.customerName || 'नकद ग्राहक'})`,
             referenceNo: `BILL-${bill.billNumber}`
           });
-          upiBank.currentBalance = (Number(upiBank.currentBalance) || 0) + upiCreditAmt;
+          if (upiBank.accountType === "CC_OVERDRAFT") {
+            upiBank.currentOutstanding = Math.max(0, (Number(upiBank.currentOutstanding) || 0) - upiCreditAmt);
+          } else {
+            upiBank.currentBalance = (Number(upiBank.currentBalance ?? upiBank.balance) || 0) + upiCreditAmt;
+            upiBank.balance = upiBank.currentBalance;
+          }
           await upiBank.save();
+          syncBankAccountToSupabase(upiBank).catch(() => {});
         }
       } catch (upiBankErr) {
         console.warn("UPI Bank Auto-Credit Warning:", upiBankErr.message);
@@ -473,6 +481,30 @@ _(नोट: कृपया अपने मोबाइल पर उपरो
     if (company.plan === 'free') {
       company.freeBillCount += 1;
       await company.save();
+    }
+
+    // --- ATOMIC COUPON & STAMP REWARD REDEMPTION ON CHECKOUT ---
+    const { couponCode, stampCardId } = req.body;
+    if (stampCardId) {
+      await CustomerStampCard.findOneAndUpdate(
+        { _id: stampCardId, companyId: req.companyId, status: "REWARD_READY", "unlockedReward.isRedeemed": { $ne: true } },
+        {
+          $set: {
+            status: "REDEEMED",
+            "unlockedReward.isRedeemed": true,
+            "unlockedReward.redeemedAt": new Date(),
+            "unlockedReward.redeemedInBillNumber": bill.billNumber,
+            updatedAt: new Date(),
+          },
+        }
+      ).catch(() => {});
+    }
+    if (couponCode) {
+      const cleanCouponCode = String(couponCode).toUpperCase().trim();
+      await Coupon.findOneAndUpdate(
+        { code: cleanCouponCode, companyId: req.companyId },
+        { $inc: { timesUsed: 1 }, $set: { used: true, usedAt: new Date(), usedInBillNumber: bill.billNumber } }
+      ).catch(() => {});
     }
 
     // --- AUTOMATIC DIGITAL LOYALTY STAMPS EVALUATION ---
@@ -1136,26 +1168,22 @@ export const parseBillImage = async (req, res) => {
     }
 
     // --- LICENSING CHECK (Free Plan: 25 Scans Limit, Yearly Premium: Unlimited) ---
+    let freeCompanyForQuota = null;
     if (req.companyId) {
       const company = await Company.findById(req.companyId);
-      if (company) {
-        if (company.plan === 'free') {
-          const currentScans = company.freeAiScanCount || 0;
-          const maxScans = company.maxFreeAiScans || 25;
-          if (currentScans + images.length > maxScans) {
-            return res.status(403).json({
-              success: false,
-              limitReached: true,
-              freeScansUsed: currentScans,
-              maxFreeScans: maxScans,
-              message: `निःशुल्क ${maxScans} AI बिल स्कैन की सीमा समाप्त हो गई है। असीमित AI बिल स्कैनिंग के लिए कृपया 1-वर्षीय प्रीमियम प्लान (Yearly Plan) में अपग्रेड करें।`
-            });
-          }
-          await Company.updateOne(
-            { _id: company._id },
-            { $inc: { freeAiScanCount: images.length } }
-          );
+      if (company && company.plan === 'free') {
+        const currentScans = company.freeAiScanCount || 0;
+        const maxScans = company.maxFreeAiScans || 25;
+        if (currentScans + images.length > maxScans) {
+          return res.status(403).json({
+            success: false,
+            limitReached: true,
+            freeScansUsed: currentScans,
+            maxFreeScans: maxScans,
+            message: `निःशुल्क ${maxScans} AI बिल स्कैन की सीमा समाप्त हो गई है। असीमित AI बिल स्कैनिंग के लिए कृपया 1-वर्षीय प्रीमियम प्लान (Yearly Plan) में अपग्रेड करें।`
+          });
         }
+        freeCompanyForQuota = company;
       }
     }
     // --- END LICENSING CHECK ---
@@ -2074,6 +2102,18 @@ Extract all visible fields according to the schema.`;
     };
 
     const results = await Promise.all(images.map(img => parseSingleImage(img)));
+
+    if (freeCompanyForQuota) {
+      const successfulScans = results.filter(
+        (r) => r && !r.aiKeyRequired && ((Array.isArray(r.parsedItems) && r.parsedItems.length > 0) || (Array.isArray(r.transactions) && r.transactions.length > 0))
+      ).length;
+      if (successfulScans > 0) {
+        await Company.updateOne(
+          { _id: freeCompanyForQuota._id },
+          { $inc: { freeAiScanCount: successfulScans } }
+        ).catch(() => {});
+      }
+    }
 
     if (results.length === 1) {
       return res.json(results[0]);

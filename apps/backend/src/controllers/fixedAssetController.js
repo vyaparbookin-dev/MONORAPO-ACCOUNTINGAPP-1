@@ -29,19 +29,21 @@ export const getAssets = async (req, res) => {
 // Saal me ek baar ise call karke sabhi assets par ghisawat (depreciation) lagayi jayegi
 export const calculateDepreciation = async (req, res) => {
   try {
+    const currentYear = Number(req.body?.year) || new Date().getFullYear();
     const assets = await FixedAsset.find({ companyId: req.companyId, status: 'active', isDeleted: false });
     let updatedAssets = [];
 
     for (let asset of assets) {
-      let depAmount = 0;
-      // WDV: Current value par ghisawat, SLM: Original cost par ghisawat
-      depAmount = (asset.depreciationMethod === 'WDV' ? asset.currentValue : asset.purchaseCost) * (asset.depreciationRate / 100);
-      
-      asset.currentValue = Math.max(asset.currentValue - depAmount, 0); // Value 0 se kam na ho
+      if (asset.lastDepreciationYear && Number(asset.lastDepreciationYear) === currentYear) {
+        continue; // Already depreciated for this year
+      }
+      const depAmount = (asset.depreciationMethod === 'WDV' ? asset.currentValue : asset.purchaseCost) * (asset.depreciationRate / 100);
+      asset.currentValue = Math.max(asset.currentValue - depAmount, 0);
+      asset.lastDepreciationYear = currentYear;
       await asset.save();
       updatedAssets.push(asset);
     }
-    res.json({ success: true, message: "Depreciation applied to all active assets", assets: updatedAssets });
+    res.json({ success: true, message: updatedAssets.length > 0 ? "Depreciation applied to active assets" : `Depreciation already applied for ${currentYear}`, assets: updatedAssets });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }

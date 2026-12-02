@@ -126,9 +126,9 @@ export function normalizeHardwareName(input = "") {
     .replace(/(\d+)\s*[-–]?\s*1\s*\/\s*2/g, (_, whole) => ` ${parseFloat(whole) + 0.5} `)
     .replace(/(\d+)\s*[-–]?\s*1\s*\/\s*4/g, (_, whole) => ` ${parseFloat(whole) + 0.25} `)
     .replace(/(\d+)\s*[-–]?\s*3\s*\/\s*4/g, (_, whole) => ` ${parseFloat(whole) + 0.75} `)
-    .replace(/\b1\s*\/\s*2\b/g, " 0.5 ")
-    .replace(/\b1\s*\/\s*4\b/g, " 0.25 ")
-    .replace(/\b3\s*\/\s*4\b/g, " 0.75 ");
+    .replace(/(?<![\d.])1\s*\/\s*2\b/g, " 0.5 ")
+    .replace(/(?<![\d.])1\s*\/\s*4\b/g, " 0.25 ")
+    .replace(/(?<![\d.])3\s*\/\s*4\b/g, " 0.75 ");
 
   // Convert plumbing inch notation cleanly while separating reducers like `1 x 0.5`
   s = s

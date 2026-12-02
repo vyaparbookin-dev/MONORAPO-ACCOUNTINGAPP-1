@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import axios from "axios";
+import api from "../../services/api";
 import Loader from "../../components/Loader";
 
 const AddScreen = () => {
@@ -11,7 +11,7 @@ const AddScreen = () => {
     e.preventDefault();
     setLoading(true);
     try {
-      await axios.post("/api/salary", { employee, amount });
+      await api.post("/api/salary", { employeeName: employee, employee, amount: Number(amount) });
       alert("Salary added successfully");
       setEmployee("");
       setAmount("");

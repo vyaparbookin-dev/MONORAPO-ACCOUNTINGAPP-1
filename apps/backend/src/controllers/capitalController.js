@@ -40,7 +40,7 @@ export const getCapitalSummary = async (req, res) => {
       else if (e.entryType === 'startup_renovation' || e.entryType === 'legal_license_setup') totalStartupExpenses += e.amount;
     });
 
-    const totalGrossCapital = totalOwnerCapital + totalPartnerCapital + totalUnsecuredLoans;
+    const totalGrossCapital = totalOpeningCash + totalOpeningBank + totalOwnerCapital + totalPartnerCapital + totalUnsecuredLoans;
     const netCapitalIntroduced = totalGrossCapital - totalStartupExpenses;
 
     res.json({
