@@ -291,6 +291,12 @@ const startServer = () => {
     console.log(`☁️ Cloudinary Storage: Ready (Cloud: ${process.env.CLOUDINARY_CLOUD_NAME || "qpaernum"})`);
     try {
       await connectDB(); // MongoDB connection ko wapas chalu kar diya hai
+      // Auto-restore saved WhatsApp sessions ONLY after MongoDB is connected
+      try {
+        autoRestoreWhatsAppSessions();
+      } catch (waErr) {
+        console.warn("WhatsApp auto-restore note:", waErr.message);
+      }
       // Defer background cleanup and syncs so Render health checks pass immediately (< 2 seconds)
       setTimeout(async () => {
       // Auto-cleanup stale operating expenses with invalid familyMember
@@ -429,10 +435,3 @@ app.use((err, req, res, next) => {
 });
 
 startServer();
-
-// Auto-restore background WhatsApp engine sessions
-try {
-  autoRestoreWhatsAppSessions();
-} catch (waErr) {
-  console.warn("WhatsApp auto-restore note:", waErr.message);
-}

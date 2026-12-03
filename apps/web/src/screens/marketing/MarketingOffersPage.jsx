@@ -227,17 +227,20 @@ export default function MarketingOffersPage() {
       if (res?.data?.success) {
         const marketingConn = Boolean(res.data.channels?.marketing?.isConnected);
         const billingConn = Boolean(res.data.channels?.billing?.isConnected);
-        const effectiveConn = marketingConn || billingConn;
+        const recoveryConn = Boolean(res.data.channels?.recovery?.isConnected);
+        const effectiveConn = marketingConn || billingConn || recoveryConn || Boolean(res.data.isConnected);
         const effectivePhone = marketingConn
           ? res.data.channels?.marketing?.userPhone
-          : (res.data.channels?.billing?.userPhone || res.data.userPhone);
+          : (billingConn
+              ? res.data.channels?.billing?.userPhone
+              : (res.data.channels?.recovery?.userPhone || res.data.effectivePhone || res.data.userPhone));
 
         setWaStatus({
           isConnected: effectiveConn,
           userPhone: effectivePhone || null,
           userName: res.data.userName || null,
           isDedicated: marketingConn,
-          isInherited: !marketingConn && billingConn
+          isInherited: !marketingConn && effectiveConn
         });
       }
     } catch (e) {}

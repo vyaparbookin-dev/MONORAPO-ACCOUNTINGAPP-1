@@ -1206,6 +1206,7 @@ function MobileVyaparAppContent() {
           status: nextStatus,
           qrDataUrl: incomingQr || (clearStaleQr ? null : prev.qrDataUrl) || null,
           userPhone: effPhone || prev.userPhone || null,
+          activeConnectedChannel: res.data.activeConnectedChannel || (res.data.channels?.recovery?.isConnected ? 'recovery' : (res.data.channels?.billing?.isConnected ? 'billing' : (res.data.channels?.marketing?.isConnected ? 'marketing' : null))),
           error: isConn ? null : (res.data.error || null)
         }));
       }
@@ -1429,7 +1430,7 @@ function MobileVyaparAppContent() {
     if (!window.confirm("क्या आप वाकई WhatsApp को डिस्कनेक्ट करना चाहते हैं?")) return;
     setLoadingWaAction(true);
     try {
-      await api.post('/api/whatsapp/disconnect');
+      await api.post('/api/whatsapp/disconnect', { channel: waStatus.activeConnectedChannel || 'billing' });
       setWaStatus({
         isConnected: false,
         status: 'DISCONNECTED',

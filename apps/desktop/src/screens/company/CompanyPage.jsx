@@ -113,7 +113,8 @@ const CompanyPage = () => {
   const handleOpenWhatsAppModal = (channel = 'billing') => {
     setActiveWaModalChannel(channel);
     setShowWhatsAppQrModal(true);
-    if (!waChannels[channel]?.isConnected) {
+    const chState = waChannels[channel];
+    if (!chState?.isConnected && !chState?.isInherited) {
       handleStartWhatsAppSession(channel, false);
     }
   };
@@ -1932,14 +1933,14 @@ const CompanyPage = () => {
                 { id: 'recovery', label: '⚖️ 2. वसूली', color: 'amber' },
                 { id: 'marketing', label: '📢 3. मार्केटिंग', color: 'indigo' }
               ].map(tab => {
-                const isConn = Boolean(waChannels[tab.id]?.isConnected);
+                const isConn = Boolean(waChannels[tab.id]?.isConnected || waChannels[tab.id]?.isInherited);
                 return (
                   <button
                     key={tab.id}
                     type="button"
                     onClick={() => {
                       setActiveWaModalChannel(tab.id);
-                      if (!waChannels[tab.id]?.isConnected) {
+                      if (!waChannels[tab.id]?.isConnected && !waChannels[tab.id]?.isInherited) {
                         handleStartWhatsAppSession(tab.id, false);
                       }
                     }}
@@ -1959,7 +1960,7 @@ const CompanyPage = () => {
             </div>
 
             {/* Active Channel Details */}
-            {waChannels[activeWaModalChannel]?.isConnected ? (
+            {waChannels[activeWaModalChannel]?.isConnected || waChannels[activeWaModalChannel]?.isInherited ? (
               <div className="text-center py-3 space-y-3">
                 <div className="w-16 h-16 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center mx-auto shadow-inner">
                   <Check size={36} />
@@ -1973,7 +1974,10 @@ const CompanyPage = () => {
                       : '🧾 बिलिंग WhatsApp कनेक्टेड है!'}
                   </h4>
                   <p className="text-xs text-slate-600 mt-0.5">
-                    लिंक मोबाइल: <span className="font-bold text-slate-900">+91 {waChannels[activeWaModalChannel]?.userPhone}</span>
+                    लिंक मोबाइल: <span className="font-bold text-slate-900">+91 {waChannels[activeWaModalChannel]?.userPhone || waChannels[activeWaModalChannel]?.effectivePhone}</span>
+                    {waChannels[activeWaModalChannel]?.isInherited && !waChannels[activeWaModalChannel]?.isConnected && (
+                      <span className="ml-1.5 text-[10px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded">(बैकअप सक्रिय)</span>
+                    )}
                   </p>
                 </div>
 
@@ -1984,14 +1988,25 @@ const CompanyPage = () => {
                   {activeWaModalChannel === 'billing' && 'अब ग्राहकों को दुकान के बिल, रसीद व पेमेंट लिंक सीधे इसी नंबर से जाएंगे।'}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={() => handleDisconnectWhatsApp(activeWaModalChannel)}
-                  disabled={loadingWaAction}
-                  className="w-full py-2.5 rounded-2xl border border-rose-300 text-rose-600 hover:bg-rose-50 text-xs font-bold transition cursor-pointer"
-                >
-                  {loadingWaAction ? "डिस्कनेक्ट हो रहा है..." : "इस चैनल को डिस्कनेक्ट करें (Disconnect)"}
-                </button>
+                {waChannels[activeWaModalChannel]?.isConnected ? (
+                  <button
+                    type="button"
+                    onClick={() => handleDisconnectWhatsApp(activeWaModalChannel)}
+                    disabled={loadingWaAction}
+                    className="w-full py-2.5 rounded-2xl border border-rose-300 text-rose-600 hover:bg-rose-50 text-xs font-bold transition cursor-pointer"
+                  >
+                    {loadingWaAction ? "डिस्कनेक्ट हो रहा है..." : "इस चैनल को डिस्कनेक्ट करें (Disconnect)"}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => handleStartWhatsAppSession(activeWaModalChannel, true)}
+                    disabled={loadingWaAction}
+                    className="w-full py-2.5 rounded-2xl border border-indigo-300 text-indigo-700 hover:bg-indigo-50 text-xs font-bold transition cursor-pointer"
+                  >
+                    🔄 इस चैनल के लिए अलग WhatsApp नंबर जोड़ें
+                  </button>
+                )}
               </div>
             ) : (
               <div className="text-center space-y-3">

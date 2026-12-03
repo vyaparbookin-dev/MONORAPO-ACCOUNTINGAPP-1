@@ -400,6 +400,7 @@ export default function PartiesPage() {
           userPhone: effectivePhone || prev.userPhone || null,
           isDedicated: recoveryConn,
           isInherited: !recoveryConn && billingConn,
+          activeConnectedChannel: res.data.activeConnectedChannel || (recoveryConn ? 'recovery' : (billingConn ? 'billing' : null)),
           error: res.data.error || null
         }));
       }
@@ -458,7 +459,7 @@ export default function PartiesPage() {
     if (!window.confirm("क्या आप वाकई इस कंपनी का WhatsApp डिस्कनेक्ट करना चाहते हैं?")) return;
     setLoadingWaAction(true);
     try {
-      const res = await api.post('/api/whatsapp/disconnect');
+      const res = await api.post('/api/whatsapp/disconnect', { channel: waStatus.isDedicated ? 'recovery' : (waStatus.activeConnectedChannel || 'recovery') });
       if (res?.data?.success) {
         setWaStatus({
           isConnected: false,
@@ -5309,6 +5310,12 @@ export default function PartiesPage() {
                         <span className="w-2 h-2 bg-emerald-500 rounded-full animate-ping" />
                         {waStatus.status === 'INITIALIZING' ? '⏳ लॉगिन हो रहा है... फ़ोन चालू रखें' : 'स्कैन होने की प्रतीक्षा कर रहा है...'}
                       </div>
+                    </div>
+                  ) : waStatus.status === 'PAIRING' ? (
+                    <div className="py-8 px-4 space-y-2.5 bg-emerald-50 border border-emerald-200 rounded-2xl">
+                      <div className="w-10 h-10 border-3 border-emerald-600 border-t-transparent rounded-full animate-spin mx-auto" />
+                      <p className="text-xs font-extrabold text-emerald-900">✅ QR स्कैन हो गया! लॉगिन लिंक हो रहा है...</p>
+                      <p className="text-[11px] text-emerald-700">कृपया 5-10 सेकंड प्रतीक्षा करें और फोन का WhatsApp खुला रखें।</p>
                     </div>
                   ) : waStatus.status === 'FAILED' || waStatus.error ? (
                     <div className="py-5 px-3 space-y-2.5 bg-amber-50 border border-amber-200 rounded-2xl">
