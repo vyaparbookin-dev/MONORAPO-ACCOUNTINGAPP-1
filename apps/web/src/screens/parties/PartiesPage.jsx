@@ -391,10 +391,12 @@ export default function PartiesPage() {
           ? res.data.channels?.recovery?.userPhone
           : (res.data.channels?.billing?.userPhone || res.data.userPhone);
 
+        const nextStatus = effectiveConn ? 'CONNECTED' : (res.data.status || 'DISCONNECTED');
+        const clearStale = nextStatus === 'PAIRING' || nextStatus === 'FAILED' || effectiveConn;
         setWaStatus(prev => ({
           isConnected: effectiveConn,
-          status: effectiveConn ? 'CONNECTED' : (res.data.status || 'DISCONNECTED'),
-          qrDataUrl: res.data.qrDataUrl || res.data.channels?.recovery?.qrDataUrl || res.data.channels?.billing?.qrDataUrl || prev.qrDataUrl || null,
+          status: nextStatus,
+          qrDataUrl: res.data.qrDataUrl || res.data.channels?.recovery?.qrDataUrl || res.data.channels?.billing?.qrDataUrl || (clearStale ? null : prev.qrDataUrl) || null,
           userPhone: effectivePhone || prev.userPhone || null,
           isDedicated: recoveryConn,
           isInherited: !recoveryConn && billingConn,
@@ -411,7 +413,7 @@ export default function PartiesPage() {
   useEffect(() => {
     let timer = null;
     if (showWhatsAppQrModal && !waStatus.isConnected) {
-      timer = setInterval(fetchWhatsAppStatus, 2500);
+      timer = setInterval(fetchWhatsAppStatus, 1500);
     }
     return () => {
       if (timer) clearInterval(timer);
@@ -747,10 +749,13 @@ export default function PartiesPage() {
   const [addBillImagePreview, setAddBillImagePreview] = useState('');
   const [savingNewBill, setSavingNewBill] = useState(false);
 
+  const [villageFilter, setVillageFilter] = useState('all');
+
   const [formData, setFormData] = useState({
     name: '',
     mobileNumber: '',
     alternatePhone: '',
+    village: '',
     address: '',
     partyType: 'customer',
     contactCategory: 'customer',
@@ -770,6 +775,7 @@ export default function PartiesPage() {
     name: '',
     mobileNumber: '',
     alternatePhone: '',
+    village: '',
     address: '',
     partyType: 'customer',
     contactCategory: 'customer',
@@ -1127,15 +1133,18 @@ export default function PartiesPage() {
     e.preventDefault();
     try {
       const trimmedName = formData.name.trim();
-      const trimmedAddr = formData.address.trim() || "Local";
+      const trimmedVillage = (formData.village || '').trim();
+      const trimmedAddr = formData.address.trim() || trimmedVillage || "Local";
 
-      // Duplicate Check: Same name and same address
+      // Duplicate Check: Same name, address & village
       const normName = trimmedName.toLowerCase();
       const normAddr = trimmedAddr.toLowerCase();
+      const normVil = trimmedVillage.toLowerCase();
       const isDuplicate = parties.some(p => {
         const existingName = (p.name || "").trim().toLowerCase();
         const existingAddr = (p.address || "Local").trim().toLowerCase();
-        return existingName === normName && existingAddr === normAddr;
+        const existingVil = (p.village || p.city || "").trim().toLowerCase();
+        return existingName === normName && existingAddr === normAddr && (!normVil || !existingVil || existingVil === normVil);
       });
 
       if (isDuplicate) {
@@ -1152,6 +1161,8 @@ export default function PartiesPage() {
         name: trimmedName,
         mobileNumber: formData.mobileNumber.trim(),
         alternatePhone: formData.alternatePhone ? formData.alternatePhone.trim() : '',
+        village: trimmedVillage,
+        city: trimmedVillage,
         address: trimmedAddr,
         partyType: formData.partyType,
         contactCategory: formData.contactCategory || 'customer',
@@ -1228,6 +1239,7 @@ export default function PartiesPage() {
       name: party.name || '',
       mobileNumber: party.mobileNumber || party.phone || '',
       alternatePhone: party.alternatePhone || party.alternate_phone || '',
+      village: party.village || party.city || '',
       address: party.address || '',
       partyType: party.partyType || party.type || 'customer',
       contactCategory: party.contactCategory || 'customer',
@@ -1256,17 +1268,20 @@ export default function PartiesPage() {
     try {
       const pId = editingParty._id || editingParty.id;
       const trimmedName = editFormData.name.trim();
-      const trimmedAddr = editFormData.address.trim() || "Local";
+      const trimmedVillage = (editFormData.village || '').trim();
+      const trimmedAddr = editFormData.address.trim() || trimmedVillage || "Local";
 
       // Duplicate Check
       const normName = trimmedName.toLowerCase();
       const normAddr = trimmedAddr.toLowerCase();
+      const normVil = trimmedVillage.toLowerCase();
       const isDuplicate = parties.some(p => {
         const id = p._id || p.id;
         if (String(id) === String(pId)) return false;
         const existingName = (p.name || "").trim().toLowerCase();
         const existingAddr = (p.address || "Local").trim().toLowerCase();
-        return existingName === normName && existingAddr === normAddr;
+        const existingVil = (p.village || p.city || "").trim().toLowerCase();
+        return existingName === normName && existingAddr === normAddr && (!normVil || !existingVil || existingVil === normVil);
       });
 
       if (isDuplicate) {
@@ -1291,6 +1306,8 @@ export default function PartiesPage() {
         name: trimmedName,
         mobileNumber: editFormData.mobileNumber.trim(),
         alternatePhone: editFormData.alternatePhone ? editFormData.alternatePhone.trim() : '',
+        village: trimmedVillage,
+        city: trimmedVillage,
         address: trimmedAddr,
         partyType: editFormData.partyType,
         contactCategory: editFormData.contactCategory || 'customer',
@@ -2434,13 +2451,19 @@ export default function PartiesPage() {
   });
   const directoryCount = directoryParties.length;
 
+  const getPartyVillageValue = (p) => String(p?.village || p?.city || (p?.address && p.address !== 'Local' ? p.address : '') || '').trim();
+  const uniquePartyVillages = Array.from(new Set(deduplicatedParties.map(getPartyVillageValue).filter(Boolean))).sort((a, b) => a.localeCompare(b));
+
   // Filtered Parties calculation
   const filteredParties = deduplicatedParties.filter(p => {
+    const matchesVillage = villageFilter === 'all' || getPartyVillageValue(p).toLowerCase() === villageFilter.toLowerCase();
+    if (!matchesVillage) return false;
     const q = searchTerm.toLowerCase().trim();
     const matchesSearch = !q || 
       String(p?.name || '').toLowerCase().includes(q) || 
       String(p?.mobileNumber || p?.phone || '').includes(q) ||
       String(p?.alternatePhone || p?.alternate_phone || '').includes(q) ||
+      String(p?.village || p?.city || '').toLowerCase().includes(q) ||
       String(p?.address || '').toLowerCase().includes(q) ||
       String(p?.profession || '').toLowerCase().includes(q) ||
       String(p?.contactCategory || '').toLowerCase().includes(q);
@@ -3681,15 +3704,29 @@ export default function PartiesPage() {
 
         {/* Search and Filters */}
         <div className="bg-white p-4 rounded-2xl shadow-sm border border-gray-200 flex flex-col md:flex-row md:items-center justify-between gap-3">
-          <div className="relative max-w-md w-full">
-            <Search className="absolute left-3 top-3 text-gray-400" size={18} />
-            <input 
-              type="text" 
-              placeholder="पार्टी का नाम या मोबाइल नंबर खोजें..." 
-              className="w-full pl-10 pr-4 py-2 border border-slate-200 rounded-xl focus:outline-none focus:border-indigo-500 text-sm" 
-              value={searchTerm} 
-              onChange={e => setSearchTerm(e.target.value)} 
-            />
+          <div className="flex flex-col sm:flex-row gap-2 max-w-2xl w-full">
+            <div className="relative flex-1">
+              <Search className="absolute left-3 top-3 text-gray-400" size={18} />
+              <input 
+                type="text" 
+                placeholder="नाम, मोबाइल, गाँव या पता से खोजें..." 
+                className="w-full pl-10 pr-4 py-2 border border-slate-200 rounded-xl focus:outline-none focus:border-indigo-500 text-sm" 
+                value={searchTerm} 
+                onChange={e => setSearchTerm(e.target.value)} 
+              />
+            </div>
+            {uniquePartyVillages.length > 0 && (
+              <select
+                value={villageFilter}
+                onChange={e => setVillageFilter(e.target.value)}
+                className="px-3 py-2 border border-slate-200 rounded-xl bg-slate-50 text-xs font-bold text-slate-700 focus:outline-none focus:border-indigo-500 shrink-0"
+              >
+                <option value="all">🏘️ सभी गाँव / पता ({uniquePartyVillages.length})</option>
+                {uniquePartyVillages.map(v => (
+                  <option key={v} value={v}>🏘️ {v}</option>
+                ))}
+              </select>
+            )}
           </div>
 
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1 md:pb-0">
@@ -3873,7 +3910,12 @@ export default function PartiesPage() {
                             <Phone size={12} className="text-gray-400 shrink-0" />
                             <span className="font-mono">{cleanPhone || '-'}</span>
                           </div>
-                          {p.address && <div className="text-[11px] text-gray-500 mt-0.5 truncate max-w-[180px]" title={p.address}>📍 {p.address}</div>}
+                          {(p.village || p.city) && (
+                            <div className="text-[11px] font-bold text-indigo-700 mt-0.5 truncate max-w-[180px]" title={p.village || p.city}>🏘️ {p.village || p.city}</div>
+                          )}
+                          {p.address && p.address !== (p.village || p.city) && (
+                            <div className="text-[11px] text-gray-500 mt-0.5 truncate max-w-[180px]" title={p.address}>📍 {p.address}</div>
+                          )}
                         </td>
 
                         {/* 3. Balance & Promise / Due Age */}
@@ -4072,9 +4114,15 @@ export default function PartiesPage() {
                   </div>
                 )}
 
-                <div>
-                  <label className="block text-xs font-bold text-gray-700 mb-1">पता / शहर (Address - वैकल्पिक)</label>
-                  <input type="text" placeholder="पता या शहर (वैकल्पिक, डिफ़ॉल्ट: Local)" className="w-full border rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-500" value={formData.address} onChange={e => setFormData({...formData, address: e.target.value})} />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-gray-700 mb-1">🏘️ गाँव / शहर (Village / Town)</label>
+                    <input type="text" placeholder="उदा. रामपुर, बिलासपुर" className="w-full border rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-500" value={formData.village || ''} onChange={e => setFormData({...formData, village: e.target.value})} />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-gray-700 mb-1">📍 पूरा पता / गली / वार्ड (Address)</label>
+                    <input type="text" placeholder="मकान नं., मोहल्ला या मार्केट" className="w-full border rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-500" value={formData.address} onChange={e => setFormData({...formData, address: e.target.value})} />
+                  </div>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
@@ -4192,9 +4240,15 @@ export default function PartiesPage() {
                     </div>
                   </div>
                 )}
-                <div>
-                  <label className="block text-xs font-bold text-gray-700 mb-1">पता / शहर (Address)</label>
-                  <input type="text" className="w-full border rounded-xl px-3 py-2 text-sm" value={editFormData.address} onChange={e => setEditFormData({...editFormData, address: e.target.value})} />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-gray-700 mb-1">🏘️ गाँव / शहर (Village / Town)</label>
+                    <input type="text" placeholder="उदा. रामपुर, बिलासपुर" className="w-full border rounded-xl px-3 py-2 text-sm" value={editFormData.village || ''} onChange={e => setEditFormData({...editFormData, village: e.target.value})} />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-gray-700 mb-1">📍 पूरा पता / गली / वार्ड (Address)</label>
+                    <input type="text" className="w-full border rounded-xl px-3 py-2 text-sm" value={editFormData.address} onChange={e => setEditFormData({...editFormData, address: e.target.value})} />
+                  </div>
                 </div>
 
                 {/* Opening Balance with direction */}

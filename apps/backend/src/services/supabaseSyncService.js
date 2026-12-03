@@ -154,10 +154,14 @@ export const syncPartyToSupabase = async (party) => {
     const pUuid = mongoIdToUuid(party._id || party.id);
     const rawOpDate = party.openingBalanceDate ? new Date(party.openingBalanceDate) : null;
     const validOpYmd = rawOpDate && !isNaN(rawOpDate.getTime()) ? rawOpDate.toISOString().split("T")[0] : "";
-    const cleanPartyNotes = String(party.notes || "").replace(/\[OPDATE:\d{4}-\d{2}-\d{2}\]\s*/g, "").trim();
-    const encodedNotes = validOpYmd
-      ? `[OPDATE:${validOpYmd}] ${cleanPartyNotes || `बकाया दिनांक: ${validOpYmd}`}`.trim()
-      : (cleanPartyNotes || null);
+    const cleanVillage = String(party.village || party.city || "").replace(/[\[\]]/g, "").trim();
+    const cleanPartyNotes = String(party.notes || "")
+      .replace(/\[OPDATE:\d{4}-\d{2}-\d{2}\]\s*/g, "")
+      .replace(/\[VILLAGE:[^\]]*\]\s*/g, "")
+      .trim();
+    const opTag = validOpYmd ? `[OPDATE:${validOpYmd}]` : "";
+    const vilTag = cleanVillage ? `[VILLAGE:${cleanVillage}]` : "";
+    const encodedNotes = [opTag, vilTag, cleanPartyNotes || (validOpYmd ? `बकाया दिनांक: ${validOpYmd}` : "")].filter(Boolean).join(" ") || null;
 
     const partyPayload = {
       id: pUuid,

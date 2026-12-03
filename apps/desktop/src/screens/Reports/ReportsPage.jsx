@@ -23,7 +23,8 @@ import {
   BookOpen,
   ArrowLeft,
   Scale,
-  Truck
+  Truck,
+  Landmark
 } from "lucide-react";
 import api from "../../services/api";
 

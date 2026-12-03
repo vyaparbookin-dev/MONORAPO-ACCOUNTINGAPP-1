@@ -545,10 +545,31 @@ const getGuestMockData = (url, method = 'GET') => {
 
 import axios from "axios";
 
-// --- Platform-Aware Storage ---
+// --- Platform-Aware Storage (Tab-Scoped sessionStorage first, localStorage fallback) ---
 let getStorage, setStorage;
 
-getStorage = async (key) => (typeof localStorage !== "undefined" ? localStorage.getItem(key) : null);
+const getTabAwareItem = (key) => {
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      if (key === "authToken" || key === "token") {
+        const t = sessionStorage.getItem("vb_tab_token");
+        if (t) return t;
+      } else if (key === "companyId" || key === "selectedCompany") {
+        const c = sessionStorage.getItem("vb_tab_companyId");
+        if (c) return c;
+      } else if (key === "user") {
+        const u = sessionStorage.getItem("vb_tab_user");
+        if (u) return u;
+      } else if (key === "isGuestMode") {
+        const g = sessionStorage.getItem("vb_tab_isGuest");
+        if (g !== null) return g;
+      }
+    }
+  } catch (e) {}
+  return typeof localStorage !== "undefined" ? localStorage.getItem(key) : null;
+};
+
+getStorage = async (key) => getTabAwareItem(key);
 setStorage = async (key, value) => {
   if (typeof localStorage === "undefined") return;
   if (value === "" || value === null || value === undefined) {
@@ -598,7 +619,7 @@ api.interceptors.request.use(async (config) => {
   let token = (await getStorage("authToken")) || (await getStorage("token"));
   let rawCompanyId = (await getStorage("selectedCompany")) || (await getStorage("companyId"));
 
-  const isGuestMode = typeof localStorage !== 'undefined' && localStorage.getItem("isGuestMode") === "true";
+  const isGuestMode = getTabAwareItem("isGuestMode") === "true";
 
   // Use transient guest fallback header ONLY when in explicit Guest/Demo mode
   if (!token || token === "null" || token === "undefined") {
@@ -677,11 +698,11 @@ api.interceptors.response.use(
     console.warn("API Request Encountered Status:", url, status || err.message);
     
     // Check if current user is in Guest / Demo mode or Demo Company
-    const token = typeof localStorage !== 'undefined' ? (localStorage.getItem("authToken") || localStorage.getItem("token")) : null;
-    const companyId = typeof localStorage !== 'undefined' ? (localStorage.getItem("companyId") || localStorage.getItem("selectedCompany")) : null;
+    const token = getTabAwareItem("authToken") || getTabAwareItem("token");
+    const companyId = getTabAwareItem("companyId") || getTabAwareItem("selectedCompany");
     const isGuestOrDemo = (token && (token.includes("demo_guest") || token.includes("guest"))) ||
                           (companyId && (String(companyId).includes("demo_") || String(companyId).includes("custom_co_"))) ||
-                          (typeof localStorage !== 'undefined' && localStorage.getItem("isGuestMode") === "true");
+                          (getTabAwareItem("isGuestMode") === "true");
 
     // Auth endpoints should NEVER return mock payload, they must report true backend responses
     const isAuthRoute = url.includes('/auth') || url.includes('/login') || url.includes('/magic-login') || url.includes('/quick-reset-password') || url.includes('/register') || url.includes('/verify-otp') || url.includes('/forgot-password') || url.includes('/reset-password');

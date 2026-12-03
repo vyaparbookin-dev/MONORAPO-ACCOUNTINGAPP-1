@@ -318,54 +318,91 @@ export default function AddCompanyPage({ onAdded }) {
               </div>
             </div>
 
-            {/* Business Types Selection */}
-            <div>
-              <label className="block text-xs font-black text-slate-900 uppercase tracking-wide mb-2">
-                बिज़नेस का प्रकार (Select all that apply)
-              </label>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                {industriesList.map((ind) => {
-                  const isSelected = form.businessType.includes(ind.id);
-                  return (
-                    <button
-                      key={ind.id}
-                      type="button"
-                      onClick={() => handleBusinessTypeChange(ind.id)}
-                      className={`p-2.5 rounded-xl text-xs font-bold text-left border transition flex items-center justify-between ${
-                        isSelected
-                          ? "bg-blue-50 border-blue-600 text-blue-700 shadow-sm"
-                          : "bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-400"
-                      }`}
-                    >
-                      <span>{ind.label}</span>
-                      {isSelected && <CheckCircle2 size={14} className="text-blue-600" />}
-                    </button>
-                  );
-                })}
+            {/* Business Type Dropdown */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-black text-slate-900 uppercase tracking-wide mb-1.5">
+                  मुख्य बिज़नेस का प्रकार (Business Category)
+                </label>
+                <select
+                  value={(Array.isArray(form.businessType) && form.businessType[0]) || "retail"}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setForm((prev) => ({
+                      ...prev,
+                      businessType: [val],
+                      modulesEnabled: prev.modulesEnabled?.length > 0 ? prev.modulesEnabled : [val],
+                      industryType: (prev.modulesEnabled?.length > 0 ? prev.modulesEnabled : [val]).join(", "),
+                    }));
+                  }}
+                  className="border border-slate-300 p-2.5 rounded-xl w-full text-xs font-bold outline-none focus:ring-2 focus:ring-blue-500 bg-white text-slate-800"
+                >
+                  {industriesList.map((ind) => (
+                    <option key={ind.id} value={ind.id}>
+                      {ind.label}
+                    </option>
+                  ))}
+                </select>
               </div>
-            </div>
 
-            <div>
-              <label className="block text-xs font-black text-slate-900 uppercase tracking-wide mb-2">
-                Linked Business Modules (Multi-Business Selection)
-              </label>
-              <div className="grid grid-cols-2 md:grid-cols-3 gap-2">
-                {BUSINESS_MODULE_OPTIONS.map((module) => {
-                  const selected = form.modulesEnabled.includes(module.id);
-                  return (
-                    <button
-                      key={module.id}
-                      type="button"
-                      onClick={() => handleModuleToggle(module.id)}
-                      className={`p-2.5 rounded-xl text-xs font-bold border transition flex items-center justify-between ${selected ? 'bg-indigo-600 border-indigo-600 text-white shadow-sm' : 'bg-slate-50 border-slate-200 text-slate-700 hover:border-slate-400'}`}
-                    >
-                      <span className="truncate">{module.label}</span>
-                      {selected && <CheckCircle2 size={14} className="text-white flex-shrink-0" />}
-                    </button>
-                  );
-                })}
+              <div>
+                <label className="block text-xs font-black text-slate-900 uppercase tracking-wide mb-1.5">
+                  बिज़नेस मॉड्यूल चुनें (Dropdown)
+                </label>
+                <select
+                  value={(form.modulesEnabled && form.modulesEnabled[0]) || ""}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (!val) {
+                      setForm((prev) => ({ ...prev, modulesEnabled: [], industryType: "multi-industry" }));
+                      return;
+                    }
+                    setForm((prev) => {
+                      const extras = (prev.modulesEnabled || []).slice(1).filter((m) => m !== val);
+                      const next = [val, ...extras];
+                      return { ...prev, modulesEnabled: next, industryType: next.join(", ") };
+                    });
+                  }}
+                  className="border border-slate-300 p-2.5 rounded-xl w-full text-xs font-bold outline-none focus:ring-2 focus:ring-indigo-500 bg-white text-slate-800"
+                >
+                  <option value="">-- मॉड्यूल चुनें --</option>
+                  {BUSINESS_MODULE_OPTIONS.map((module) => (
+                    <option key={module.id} value={module.id}>
+                      {module.label}
+                    </option>
+                  ))}
+                </select>
+                <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                  <select
+                    value=""
+                    onChange={(e) => {
+                      if (e.target.value) handleModuleToggle(e.target.value);
+                    }}
+                    className="border border-slate-200 px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-slate-700 bg-slate-50"
+                  >
+                    <option value="">+ अतिरिक्त मॉड्यूल जोड़ें (Combo Business)</option>
+                    {BUSINESS_MODULE_OPTIONS.filter((m) => !(form.modulesEnabled || []).includes(m.id)).map((module) => (
+                      <option key={module.id} value={module.id}>
+                        {module.label}
+                      </option>
+                    ))}
+                  </select>
+                  {(form.modulesEnabled || []).slice(1).map((modId) => {
+                    const mInfo = BUSINESS_MODULE_OPTIONS.find((m) => m.id === modId);
+                    return (
+                      <span
+                        key={modId}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 text-[11px] font-bold"
+                      >
+                        <span>{mInfo?.label || modId}</span>
+                        <button type="button" onClick={() => handleModuleToggle(modId)} className="text-indigo-500 hover:text-rose-600 font-black">
+                          ×
+                        </button>
+                      </span>
+                    );
+                  })}
+                </div>
               </div>
-              <p className="text-[10px] text-slate-500 mt-2">एक से ज्यादा मॉड्यूल चुन सकते हैं (जैसे Gamezone + Restaurant/Cafe)। चुने गए मॉड्यूल्स ही साइडबार में दिखेंगे।</p>
             </div>
 
             <div>

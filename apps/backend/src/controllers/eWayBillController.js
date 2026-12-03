@@ -574,3 +574,25 @@ export const downloadNicJson = async (req, res) => {
     res.status(500).json({ success: false, error: error.message });
   }
 };
+
+// DELETE /api/ewaybill/:id - Permanently delete a saved/test E-Way Bill record
+export const deleteEWayBill = async (req, res) => {
+  try {
+    const companyId = await getCompanyObjectId(req.companyId || req.user?.companyId);
+    const { id } = req.params;
+
+    const deleted = await EWayBill.findOneAndDelete({ _id: id, companyId });
+    if (!deleted) {
+      return res.status(404).json({ success: false, message: "E-Way Bill not found" });
+    }
+
+    await logActivity(req, `Deleted E-Way Bill #${deleted.ewayBillNumber || deleted.invoiceNumber}`);
+    res.json({
+      success: true,
+      message: `E-Way Bill #${deleted.ewayBillNumber || deleted.invoiceNumber} सफलतापूर्वक हटाया गया!`
+    });
+  } catch (error) {
+    console.error("Error deleting E-Way Bill:", error);
+    res.status(500).json({ success: false, error: error.message });
+  }
+};

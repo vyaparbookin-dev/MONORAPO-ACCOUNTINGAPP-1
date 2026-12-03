@@ -8,6 +8,7 @@ import StaffTransaction from "../model/StaffTransaction.js";
 import User from "../model/user.js";
 import Staff from "../model/staff.js";
 import Party from "../model/party.js";
+import PartyTransaction from "../model/PartyTransaction.js";
 import BankAccount from "../model/bankAccount.js";
 import FixedAsset from "../model/fixedAsset.js";
 import Capital from "../model/capital.js";
@@ -18,7 +19,7 @@ import mongoose from "mongoose";
 
 export const generateReport = async (req, res) => {
   try {
-    const { type, filter, siteName, startDate, endDate } = req.body; // Added siteName, startDate, endDate
+    const { type, filter, siteName, startDate, endDate, dateRange, partyId, partyName } = req.body;
 
     const queryFilter = { ...(filter || {}) };
     if (!queryFilter.companyId && req.companyId) {
@@ -38,6 +39,23 @@ export const generateReport = async (req, res) => {
       queryFilter.date = {
         $gte: parseStartIST(startDate),
         $lte: parseEndIST(endDate)
+      };
+    } else if (dateRange && dateRange !== "all" && !queryFilter.date) {
+      const now = new Date();
+      const istEnd = new Date(now.getTime() + 5.5 * 60 * 60 * 1000);
+      const endYmd = istEnd.toISOString().slice(0, 10);
+      const startD = new Date(istEnd);
+      if (dateRange === "week") startD.setUTCDate(startD.getUTCDate() - 7);
+      else if (dateRange === "month") startD.setUTCDate(1);
+      else if (dateRange === "quarter") startD.setUTCMonth(startD.getUTCMonth() - 3);
+      else if (dateRange === "year") {
+        const yr = startD.getUTCMonth() >= 3 ? startD.getUTCFullYear() : startD.getUTCFullYear() - 1;
+        startD.setUTCFullYear(yr, 3, 1);
+      }
+      const startYmd = startD.toISOString().slice(0, 10);
+      queryFilter.date = {
+        $gte: new Date(`${startYmd}T00:00:00.000+05:30`),
+        $lte: new Date(`${endYmd}T23:59:59.999+05:30`)
       };
     } else if (queryFilter.date) {
       if (typeof queryFilter.date === 'string') {
@@ -186,48 +204,265 @@ export const generateReport = async (req, res) => {
         return res.json({ success: true, type: "itemwise", reports });
       }
     
-    // Sitewise Report (new type)
+    // Sitewise Report: Party -> Party's Sites hierarchy
     if (type === "sitewise") {
-      const bills = await Bill.find(queryFilter).lean(); // Filter bills by siteName already applied
-      
+      const baseCoId = queryFilter.companyId || req.companyId;
+      const coUuid = mongoIdToUuid(baseCoId);
+      let resolvedCoFilter = baseCoId;
+      if (baseCoId && mongoose.Types.ObjectId.isValid(String(baseCoId))) {
+        resolvedCoFilter = new mongoose.Types.ObjectId(String(baseCoId));
+      } else if (coUuid) {
+        const matchedCo = await Company.findOne({ $or: [{ _id: baseCoId }, { uuid: coUuid }] }).select("_id").lean().catch(() => null);
+        if (matchedCo?._id) resolvedCoFilter = matchedCo._id;
+      }
+
+      // 1. Fetch all parties so the Party dropdown ALWAYS includes every party (even without bills)
+      let allCompanyParties = [];
+      try {
+        allCompanyParties = await Party.find({
+          companyId: resolvedCoFilter,
+          isDeleted: { $ne: true }
+        }).select("_id name phone mobileNumber village address").lean();
+      } catch (e) {}
+
+      // 2. Fetch matching bills (without siteName restriction first so dropdown options stay complete)
+      const baseFilter = { ...queryFilter, companyId: resolvedCoFilter };
+      delete baseFilter.siteName;
+      let allBills = [];
+      try {
+        allBills = await Bill.find(baseFilter)
+          .populate("partyId", "name phone mobileNumber")
+          .sort({ date: -1 })
+          .lean();
+      } catch (e) {}
+
+      // 3. Also fetch PartyTransaction entries with explicit siteName
+      let sitePartyTx = [];
+      try {
+        const txFilter = {
+          companyId: resolvedCoFilter,
+          isDeleted: { $ne: true },
+          siteName: { $exists: true, $nin: ["", null] }
+        };
+        if (baseFilter.date) txFilter.date = baseFilter.date;
+        sitePartyTx = await PartyTransaction.find(txFilter)
+          .populate("partyId", "name phone mobileNumber")
+          .sort({ date: -1 })
+          .lean();
+      } catch (e) {}
+
+      const partySet = new Set();
+      allCompanyParties.forEach((p) => {
+        const pN = String(p?.name || "").trim();
+        if (pN) partySet.add(pN);
+      });
+
+      const siteSet = new Set();
+      const partyMap = {};
       const siteSummary = {};
-      for (const bill of bills) {
-        const currentSite = bill.siteName || "Unknown Site";
-        if (!siteSummary[currentSite]) {
-          siteSummary[currentSite] = {
-            siteName: currentSite,
+
+      const cleanPartyFilter = String(partyName || "").trim().toLowerCase();
+      const cleanPartyIdFilter = String(partyId || "").trim();
+      const cleanSiteFilter = String(siteName || "").trim().toLowerCase();
+
+      for (const bill of allBills) {
+        const resolvedPartyId = bill.partyId?._id ? String(bill.partyId._id) : (bill.partyId ? String(bill.partyId) : "");
+        const resolvedPartyName = String(bill.partyId?.name || bill.customerName || bill.partyName || "काउंटर / अनाम पार्टी").trim();
+        const resolvedPartyPhone = String(bill.partyId?.mobileNumber || bill.partyId?.phone || bill.customerMobile || bill.customerPhone || "").trim();
+        const resolvedSite = String(bill.siteName || "मुख्य / बिना साइट (General)").trim();
+
+        partySet.add(resolvedPartyName);
+
+        const matchesSelectedParty =
+          (!cleanPartyIdFilter || resolvedPartyId === cleanPartyIdFilter) &&
+          (!cleanPartyFilter || resolvedPartyName.toLowerCase() === cleanPartyFilter);
+
+        // Only populate siteSet with sites belonging to the selected party (or all if no party selected)
+        if (matchesSelectedParty && resolvedSite) {
+          siteSet.add(resolvedSite);
+        }
+
+        if (!matchesSelectedParty) continue;
+        if (cleanSiteFilter && resolvedSite.toLowerCase() !== cleanSiteFilter) continue;
+
+        const amt = Number(bill.finalAmount ?? bill.total ?? 0);
+        const tax = Number(bill.tax ?? 0);
+        const pKey = resolvedPartyId || resolvedPartyName.toLowerCase();
+
+        if (!partyMap[pKey]) {
+          partyMap[pKey] = {
+            partyKey: pKey,
+            partyId: resolvedPartyId,
+            partyName: resolvedPartyName,
+            partyPhone: resolvedPartyPhone,
             totalBills: 0,
             totalAmount: 0,
             totalTax: 0,
-            itemsSold: {} // Aggregating items per site
+            sitesMap: {}
           };
         }
-        siteSummary[currentSite].totalBills += 1;
-        siteSummary[currentSite].totalAmount += bill.finalAmount || bill.total || 0;
-        siteSummary[currentSite].totalTax += bill.tax || 0;
+        const pGroup = partyMap[pKey];
+        pGroup.totalBills += 1;
+        pGroup.totalAmount += amt;
+        pGroup.totalTax += tax;
+
+        const sKey = resolvedSite.toLowerCase();
+        if (!pGroup.sitesMap[sKey]) {
+          pGroup.sitesMap[sKey] = {
+            siteName: resolvedSite,
+            totalBills: 0,
+            totalAmount: 0,
+            totalTax: 0,
+            bills: [],
+            itemsSold: {}
+          };
+        }
+        const sGroup = pGroup.sitesMap[sKey];
+        sGroup.totalBills += 1;
+        sGroup.totalAmount += amt;
+        sGroup.totalTax += tax;
+        sGroup.bills.push({
+          _id: bill._id,
+          billNumber: bill.billNumber || bill.billNo || String(bill._id).slice(-6),
+          date: bill.date || bill.createdAt,
+          amount: amt,
+          tax
+        });
+
+        // Also keep flat siteSummary for legacy consumers
+        if (!siteSummary[resolvedSite]) {
+          siteSummary[resolvedSite] = {
+            siteName: resolvedSite,
+            totalBills: 0,
+            totalAmount: 0,
+            totalTax: 0,
+            itemsSold: {}
+          };
+        }
+        siteSummary[resolvedSite].totalBills += 1;
+        siteSummary[resolvedSite].totalAmount += amt;
+        siteSummary[resolvedSite].totalTax += tax;
 
         if (Array.isArray(bill.items)) {
-            for (const item of bill.items) {
-                const itemName = item.name || "Unknown Item";
-                if (!siteSummary[currentSite].itemsSold[itemName]) {
-                    siteSummary[currentSite].itemsSold[itemName] = {
-                        name: itemName,
-                        totalQuantity: 0,
-                        totalValue: 0,
-                    };
-                }
-                siteSummary[currentSite].itemsSold[itemName].totalQuantity += item.quantity || 0;
-                siteSummary[currentSite].itemsSold[itemName].totalValue += item.total || 0;
+          for (const item of bill.items) {
+            const itemName = item.name || "Unknown Item";
+            const qty = Number(item.quantity || 0);
+            const val = Number(item.total || (Number(item.rate || 0) * qty) || 0);
+
+            if (!sGroup.itemsSold[itemName]) {
+              sGroup.itemsSold[itemName] = { name: itemName, totalQuantity: 0, totalValue: 0 };
             }
+            sGroup.itemsSold[itemName].totalQuantity += qty;
+            sGroup.itemsSold[itemName].totalValue += val;
+
+            if (!siteSummary[resolvedSite].itemsSold[itemName]) {
+              siteSummary[resolvedSite].itemsSold[itemName] = { name: itemName, totalQuantity: 0, totalValue: 0 };
+            }
+            siteSummary[resolvedSite].itemsSold[itemName].totalQuantity += qty;
+            siteSummary[resolvedSite].itemsSold[itemName].totalValue += val;
+          }
         }
       }
 
-      const reports = Object.values(siteSummary).map(site => ({
-          ...site,
-          itemsSold: Object.values(site.itemsSold)
+      // Merge PartyTransaction site entries that aren't already tied to a bill
+      const seenBillIds = new Set(allBills.map((b) => String(b._id)));
+      for (const tx of sitePartyTx) {
+        if (tx.billId && seenBillIds.has(String(tx.billId))) continue;
+        const resolvedPartyId = tx.partyId?._id ? String(tx.partyId._id) : (tx.partyId ? String(tx.partyId) : "");
+        const resolvedPartyName = String(tx.partyId?.name || "पार्टी").trim();
+        const resolvedPartyPhone = String(tx.partyId?.mobileNumber || tx.partyId?.phone || "").trim();
+        const resolvedSite = String(tx.siteName || "").trim();
+        if (!resolvedSite) continue;
+
+        partySet.add(resolvedPartyName);
+        const matchesSelectedParty =
+          (!cleanPartyIdFilter || resolvedPartyId === cleanPartyIdFilter) &&
+          (!cleanPartyFilter || resolvedPartyName.toLowerCase() === cleanPartyFilter);
+
+        if (matchesSelectedParty) siteSet.add(resolvedSite);
+        if (!matchesSelectedParty) continue;
+        if (cleanSiteFilter && resolvedSite.toLowerCase() !== cleanSiteFilter) continue;
+
+        const amt = Number(tx.debit || tx.credit || tx.amount || 0);
+        const pKey = resolvedPartyId || resolvedPartyName.toLowerCase();
+        if (!partyMap[pKey]) {
+          partyMap[pKey] = {
+            partyKey: pKey,
+            partyId: resolvedPartyId,
+            partyName: resolvedPartyName,
+            partyPhone: resolvedPartyPhone,
+            totalBills: 0,
+            totalAmount: 0,
+            totalTax: 0,
+            sitesMap: {}
+          };
+        }
+        const pGroup = partyMap[pKey];
+        pGroup.totalBills += 1;
+        pGroup.totalAmount += amt;
+
+        const sKey = resolvedSite.toLowerCase();
+        if (!pGroup.sitesMap[sKey]) {
+          pGroup.sitesMap[sKey] = {
+            siteName: resolvedSite,
+            totalBills: 0,
+            totalAmount: 0,
+            totalTax: 0,
+            bills: [],
+            itemsSold: {}
+          };
+        }
+        const sGroup = pGroup.sitesMap[sKey];
+        sGroup.totalBills += 1;
+        sGroup.totalAmount += amt;
+        sGroup.bills.push({
+          _id: tx._id,
+          billNumber: tx.notes || (tx.credit > 0 ? "भुगतान" : "उधार एंट्री"),
+          date: tx.date || tx.createdAt,
+          amount: amt,
+          tax: 0
+        });
+      }
+
+      const partyReports = Object.values(partyMap)
+        .map((p) => {
+          const sites = Object.values(p.sitesMap)
+            .map((s) => ({
+              siteName: s.siteName,
+              totalBills: s.totalBills,
+              totalAmount: s.totalAmount,
+              totalTax: s.totalTax,
+              bills: s.bills,
+              itemsSold: Object.values(s.itemsSold)
+            }))
+            .sort((a, b) => b.totalAmount - a.totalAmount);
+          return {
+            partyKey: p.partyKey,
+            partyId: p.partyId,
+            partyName: p.partyName,
+            partyPhone: p.partyPhone,
+            totalSites: sites.length,
+            totalBills: p.totalBills,
+            totalAmount: p.totalAmount,
+            totalTax: p.totalTax,
+            sites
+          };
+        })
+        .sort((a, b) => b.totalAmount - a.totalAmount);
+
+      const reports = Object.values(siteSummary).map((site) => ({
+        ...site,
+        itemsSold: Object.values(site.itemsSold)
       }));
 
-      return res.json({ success: true, type: "sitewise", reports });
+      return res.json({
+        success: true,
+        type: "sitewise",
+        partyReports,
+        reports,
+        availableParties: Array.from(partySet).sort((a, b) => a.localeCompare(b)),
+        availableSites: Array.from(siteSet).sort((a, b) => a.localeCompare(b))
+      });
     }
 
 

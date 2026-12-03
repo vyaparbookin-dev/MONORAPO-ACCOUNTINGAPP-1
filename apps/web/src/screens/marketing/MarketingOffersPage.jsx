@@ -193,9 +193,21 @@ export default function MarketingOffersPage() {
   });
   const [broadcastLogs, setBroadcastLogs] = useState([]);
 
-  // Editable Message State
+  // Editable Message State & Saved Offers CRUD
   const [customizedMessage, setCustomizedMessage] = useState('');
+  const [isCustomEdited, setIsCustomEdited] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [editingOfferId, setEditingOfferId] = useState(null);
+  const [savedOffers, setSavedOffers] = useState(() => {
+    try {
+      const raw = localStorage.getItem('vb_saved_wa_offers');
+      return raw ? JSON.parse(raw) : [];
+    } catch (e) {
+      return [];
+    }
+  });
+  const offerEditorRef = useRef(null);
+  const messageTextareaRef = useRef(null);
 
   // WhatsApp Engine Session Status
   const [waStatus, setWaStatus] = useState({ isConnected: false, userPhone: null });
@@ -328,14 +340,68 @@ export default function MarketingOffersPage() {
   // Switch template
   const handleSelectTemplate = (t) => {
     setSelectedTemplateId(t.id);
+    setEditingOfferId(t.isCustomSaved ? t.id : null);
     setOfferTitle(t.title);
     setDiscountValue(t.discount);
     setValidDays(t.validityDays);
     setOfferNotes(t.notes);
-    if (t.id === 'discount_sale') setCouponCode('OFFER15');
+    setIsCustomEdited(Boolean(t.customMessage));
+    if (t.customMessage) {
+      setCustomizedMessage(t.customMessage);
+    }
+    if (t.couponCode !== undefined) setCouponCode(t.couponCode);
+    else if (t.id === 'discount_sale') setCouponCode('OFFER15');
     else if (t.id === 'festival_special') setCouponCode('FESTIVAL250');
     else if (t.id === 'loyalty_reward') setCouponCode('VIPREWARD');
     else setCouponCode('');
+  };
+
+  const handleSaveOrUpdateOffer = () => {
+    if (!offerTitle.trim()) {
+      alert('कृपया ऑफर का शीर्षक दर्ज करें!');
+      return;
+    }
+    const offerPayload = {
+      id: editingOfferId || `custom_${Date.now()}`,
+      isCustomSaved: true,
+      name: offerTitle.trim().slice(0, 32),
+      badge: 'सेव्ड ऑफर',
+      badgeColor: 'bg-emerald-100 text-emerald-800',
+      title: offerTitle.trim(),
+      discount: discountValue,
+      couponCode,
+      minOrder,
+      validityDays: Number(validDays) || 0,
+      notes: offerNotes,
+      customMessage: isCustomEdited ? customizedMessage : ''
+    };
+    setSavedOffers((prev) => {
+      const exists = prev.some((o) => o.id === offerPayload.id);
+      const next = exists ? prev.map((o) => (o.id === offerPayload.id ? offerPayload : o)) : [offerPayload, ...prev];
+      try { localStorage.setItem('vb_saved_wa_offers', JSON.stringify(next)); } catch (e) {}
+      return next;
+    });
+    setEditingOfferId(offerPayload.id);
+    setSelectedTemplateId(offerPayload.id);
+    alert(editingOfferId ? '✅ WhatsApp ऑफर अपडेट हो गया!' : '✅ नया WhatsApp ऑफर सेव हो गया!');
+  };
+
+  const handleEditOfferCard = (offer) => {
+    handleSelectTemplate(offer);
+    if (offer.minOrder !== undefined) setMinOrder(offer.minOrder);
+    setTimeout(() => {
+      offerEditorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 80);
+  };
+
+  const handleDeleteSavedOffer = (id) => {
+    if (!window.confirm('क्या आप इस सेव्ड ऑफर को हटाना चाहते हैं?')) return;
+    setSavedOffers((prev) => {
+      const next = prev.filter((o) => o.id !== id);
+      try { localStorage.setItem('vb_saved_wa_offers', JSON.stringify(next)); } catch (e) {}
+      return next;
+    });
+    if (editingOfferId === id) setEditingOfferId(null);
   };
 
   // Calculate validity date string
@@ -411,10 +477,12 @@ export default function MarketingOffersPage() {
     customRecipientName
   ]);
 
-  // Keep customizedMessage in sync with generatedText unless user typed custom text
+  // Keep customizedMessage in sync with generatedText unless user manually edited text
   useEffect(() => {
-    setCustomizedMessage(generatedText);
-  }, [generatedText]);
+    if (!isCustomEdited) {
+      setCustomizedMessage(generatedText);
+    }
+  }, [generatedText, isCustomEdited]);
 
   // Quick Save Shop Profile Setting (UPI / GPS)
   const handleSaveQuickCompanySetting = async (field, val) => {
@@ -776,19 +844,82 @@ export default function MarketingOffersPage() {
         )}
       </div>
 
-      {/* Preset Templates Selector Cards */}
-      <div className="space-y-2">
-        <span className="text-xs font-black text-slate-700 uppercase tracking-wider block">
-          1. रेडीमेड मार्केटिंग व त्योहार टेम्पलेट चुनें:
-        </span>
+      {/* Preset & Saved Templates Selector Cards */}
+      <div className="space-y-3">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <span className="text-xs font-black text-slate-700 uppercase tracking-wider block">
+            1. रेडीमेड व सेव्ड ऑफर्स चुनें / एडिट करें:
+          </span>
+          <button
+            type="button"
+            onClick={() => handleEditOfferCard({
+              id: 'new_offer',
+              title: offerTitle,
+              discount: discountValue,
+              validityDays: validDays,
+              notes: offerNotes,
+              couponCode
+            })}
+            className="px-3 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 rounded-xl text-xs font-black border border-indigo-200 cursor-pointer"
+          >
+            ✏️ वर्तमान ऑफर एडिट करें
+          </button>
+        </div>
+
+        {savedOffers.length > 0 && (
+          <div className="space-y-1.5">
+            <span className="text-[11px] font-black text-emerald-700 block">💾 आपके सेव्ड WhatsApp ऑफर्स:</span>
+            <div className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
+              {savedOffers.map((so) => {
+                const isSelected = selectedTemplateId === so.id;
+                return (
+                  <div
+                    key={so.id}
+                    className={`p-3 rounded-2xl border transition flex flex-col justify-between gap-2 shadow-xs ${
+                      isSelected ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white text-slate-800 border-emerald-200'
+                    }`}
+                  >
+                    <div onClick={() => handleSelectTemplate(so)} className="cursor-pointer">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-black text-xs truncate">{so.title}</span>
+                        <span className={`text-[9px] font-black px-1.5 py-0.5 rounded shrink-0 ${isSelected ? 'bg-white/20 text-white' : so.badgeColor}`}>
+                          {so.badge}
+                        </span>
+                      </div>
+                      <p className={`text-[10px] mt-0.5 truncate ${isSelected ? 'text-emerald-100' : 'text-slate-500'}`}>
+                        {so.discount} {so.couponCode ? `• कोड: ${so.couponCode}` : ''}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1.5 pt-1 border-t border-black/10">
+                      <button
+                        type="button"
+                        onClick={() => handleEditOfferCard(so)}
+                        className={`flex-1 py-1 rounded-lg text-[10px] font-black cursor-pointer ${isSelected ? 'bg-white text-emerald-700' : 'bg-indigo-50 text-indigo-700 hover:bg-indigo-100'}`}
+                      >
+                        ✏️ एडिट करें
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteSavedOffer(so.id)}
+                        className={`px-2 py-1 rounded-lg text-[10px] font-black cursor-pointer ${isSelected ? 'bg-rose-500 text-white' : 'bg-rose-50 text-rose-600 hover:bg-rose-100'}`}
+                      >
+                        🗑️
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
           {PRESET_TEMPLATES.map((t) => {
             const Icon = t.icon;
             const isSelected = selectedTemplateId === t.id;
             return (
-              <button
+              <div
                 key={t.id}
-                type="button"
                 onClick={() => handleSelectTemplate(t)}
                 className={`p-3.5 rounded-2xl text-left border transition cursor-pointer flex flex-col justify-between gap-2 shadow-xs ${
                   isSelected 
@@ -814,7 +945,19 @@ export default function MarketingOffersPage() {
                     {t.discount}
                   </p>
                 </div>
-              </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleEditOfferCard(t);
+                  }}
+                  className={`mt-1 w-full py-1 rounded-lg text-[10px] font-black transition cursor-pointer ${
+                    isSelected ? 'bg-white text-indigo-700' : 'bg-slate-100 text-slate-700 hover:bg-indigo-50 hover:text-indigo-700'
+                  }`}
+                >
+                  ✏️ एडिट करें
+                </button>
+              </div>
             );
           })}
         </div>
@@ -824,10 +967,30 @@ export default function MarketingOffersPage() {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* LEFT COLUMN: Customizer & Recipient Picker */}
         <div className="lg:col-span-7 space-y-4">
-          <div className="bg-white rounded-3xl p-5 sm:p-6 shadow-sm border border-slate-200 space-y-4">
-            <h3 className="text-sm font-black text-slate-800 flex items-center gap-2 border-b pb-3">
-              <span>✍️ 2. ऑफर विवरण कस्टमाइज़ करें</span>
-            </h3>
+          <div ref={offerEditorRef} className="bg-white rounded-3xl p-5 sm:p-6 shadow-sm border border-slate-200 space-y-4">
+            <div className="flex items-center justify-between flex-wrap gap-2 border-b pb-3">
+              <h3 className="text-sm font-black text-slate-800 flex items-center gap-2">
+                <span>✍️ 2. ऑफर विवरण एडिट / कस्टमाइज़ करें</span>
+              </h3>
+              <div className="flex items-center gap-1.5">
+                {editingOfferId && (
+                  <button
+                    type="button"
+                    onClick={() => setEditingOfferId(null)}
+                    className="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-[11px] font-bold cursor-pointer"
+                  >
+                    + नया बनाएं
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={handleSaveOrUpdateOffer}
+                  className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-black cursor-pointer shadow-xs"
+                >
+                  {editingOfferId ? '💾 ऑफर अपडेट करें' : '💾 नया ऑफर सेव करें'}
+                </button>
+              </div>
+            </div>
 
             <div className="space-y-3 text-xs">
               <div>
@@ -1280,16 +1443,23 @@ export default function MarketingOffersPage() {
                 <span>📝 भेजने से पहले सीधे टेक्स्ट एडिट करें:</span>
                 <button
                   type="button"
-                  onClick={() => setCustomizedMessage(generatedText)}
+                  onClick={() => {
+                    setIsCustomEdited(false);
+                    setCustomizedMessage(generatedText);
+                  }}
                   className="text-indigo-600 hover:underline cursor-pointer font-bold text-[10px]"
                 >
                   🔄 मूल रीसेट
                 </button>
               </div>
               <textarea
+                ref={messageTextareaRef}
                 rows={5}
                 value={customizedMessage}
-                onChange={(e) => setCustomizedMessage(e.target.value)}
+                onChange={(e) => {
+                  setIsCustomEdited(true);
+                  setCustomizedMessage(e.target.value);
+                }}
                 className="w-full p-2.5 bg-slate-900 text-slate-100 rounded-2xl text-[11px] font-mono leading-relaxed border border-slate-800 outline-none focus:ring-2 focus:ring-emerald-500 resize-none select-all"
               />
             </div>

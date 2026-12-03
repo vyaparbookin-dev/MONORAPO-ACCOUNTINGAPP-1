@@ -24,7 +24,8 @@ import {
   Hash,
   Copy,
   ChevronDown,
-  X
+  X,
+  Trash2
 } from "lucide-react";
 
 export default function EWayBillPage() {
@@ -272,6 +273,21 @@ export default function EWayBillPage() {
       downloadAnchor.remove();
     } catch (err) {
       alert("JSON डाउनलोड विफल: " + err.message);
+    }
+  };
+
+  // Delete E-Way Bill permanently
+  const handleDeleteEWayBill = async (doc) => {
+    if (!window.confirm(`क्या आप वाकई "${doc.toTradeName || doc.invoiceNumber}" का E-Way Bill हमेशा के लिए हटाना चाहते हैं?`)) return;
+    setActionLoading(true);
+    try {
+      const res = await api.delete(`/api/ewaybill/${doc._id}`);
+      alert(res?.data?.message || "E-Way Bill सफलतापूर्वक हटाया गया!");
+      fetchData();
+    } catch (err) {
+      alert("हटाने में त्रुटि: " + (err.response?.data?.message || err.message));
+    } finally {
+      setActionLoading(false);
     }
   };
 
@@ -686,6 +702,16 @@ export default function EWayBillPage() {
                               <XCircle className="w-4 h-4" />
                             </button>
                           )}
+
+                          {/* Delete permanently */}
+                          <button
+                            onClick={() => handleDeleteEWayBill(doc)}
+                            disabled={actionLoading}
+                            className="p-1.5 text-slate-500 hover:text-rose-700 hover:bg-rose-50 rounded"
+                            title="ई-वे बिल रिकॉर्ड हटाएं (Delete)"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
                         </div>
                       </td>
                     </tr>

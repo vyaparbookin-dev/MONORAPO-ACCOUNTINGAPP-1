@@ -436,7 +436,7 @@ export default function PagarBookHub({ onClose, initialStaffId = null }) {
   // Open Edit Staff Modal
   const handleOpenEditStaff = (staff) => {
     setIsEditingStaff(true);
-    setModalStaffId(staff._id);
+    setModalStaffId(staff._id || staff.id);
     setStaffName(staff.name || "");
     setStaffMobile(staff.mobileNumber || "");
     setStaffPosition(staff.position || "Staff");
@@ -519,11 +519,39 @@ export default function PagarBookHub({ onClose, initialStaffId = null }) {
   };
 
   const handleDeleteStaff = async (staffId, sName) => {
+    if (!staffId) {
+      alert("स्टाफ ID उपलब्ध नहीं है, कृपया पेज रिफ्रेश करके पुनः प्रयास करें।");
+      return;
+    }
     const ok = window.confirm(`⚠️ क्या आप वाकई '${sName}' को हटाना (Delete) चाहते हैं?`);
     if (!ok) return;
 
     try {
-      await api.delete(`/api/staff/${staffId}`).catch(() => api.delete(`/staff/${staffId}`));
+      const idStr = String(staffId);
+      const isLocalOnlyId = idStr.startsWith("local_") || idStr.startsWith("staff_");
+      if (!isLocalOnlyId) {
+        await api.delete(`/api/staff/${idStr}`);
+      }
+
+      const coId = localStorage.getItem("companyId") || "default";
+      const remainingStaff = (summaryData.staff || []).filter(s => String(s._id || s.id) !== idStr);
+      const updatedSummary = {
+        ...summaryData,
+        staff: remainingStaff,
+        totalCompanySalaryEarned: remainingStaff.reduce((sum, s) => sum + (s.earnedSalary || 0), 0),
+        totalCompanyBonusGiven: remainingStaff.reduce((sum, s) => sum + (s.totalBonus || 0), 0),
+        totalCompanyNetPayable: remainingStaff.reduce((sum, s) => sum + (s.netPayable || 0), 0)
+      };
+      setSummaryData(updatedSummary);
+      writeLocalJson(["vb_local_pagarbook_summary", "pagarbook_summary"], updatedSummary);
+      storageManager.savePagarBookSummary(coId, currentMonth, currentYear, updatedSummary);
+      storageManager.saveStaff(coId, remainingStaff);
+
+      if (String(selectedStaffId || "") === idStr) {
+        setSelectedStaffId(null);
+        sessionStorage.removeItem("pagarbook_staff_id");
+      }
+
       alert(`✅ स्टाफ '${sName}' हटा दिया गया!`);
       setShowStaffModal(false);
       setActiveScreen("home");
@@ -531,7 +559,7 @@ export default function PagarBookHub({ onClose, initialStaffId = null }) {
       fetchData(currentMonth, currentYear);
     } catch (err) {
       console.error("Delete staff error:", err);
-      alert(err.response?.data?.error || "स्टाफ हटाने में त्रुटि आई।");
+      alert(err?.error || err?.message || err?.response?.data?.error || err?.response?.data?.message || "स्टाफ हटाने में त्रुटि आई।");
     }
   };
 
@@ -562,13 +590,41 @@ export default function PagarBookHub({ onClose, initialStaffId = null }) {
         ? `स्टाफ लोन (${loanEmiMonths} माह ईएमआई) - ${advanceNotes || "व्यक्तिगत जरूरत"}`
         : (advanceNotes.trim() || "बीच में लिया गया एडवांस");
 
+      const validAllocations = [];
+      let isPayingOldDue = false;
+      if (isSettlement && targetMonthStr === "OLD_DUE_FIFO" && Array.isArray(staffObj?.priorUnpaidMonths) && staffObj.priorUnpaidMonths.length > 0) {
+        isPayingOldDue = true;
+        let remAmt = Number(advanceAmount);
+        for (const pm of staffObj.priorUnpaidMonths) {
+          if (remAmt <= 0) break;
+          const allocAmt = Math.min(remAmt, Number(pm.dueAmount || 0));
+          if (allocAmt > 0) {
+            validAllocations.push({
+              forMonth: pm.monthStr,
+              amount: allocAmt,
+              notes: advanceNotes.trim() || `${pm.monthLabel} पिछला बकाया चुकता`
+            });
+            remAmt -= allocAmt;
+          }
+        }
+        if (remAmt > 0) {
+          validAllocations.push({
+            forMonth: `${currentYear}-${String(currentMonth).padStart(2, "0")}`,
+            amount: remAmt,
+            notes: advanceNotes.trim() || "चालू माह वेतन समायोजन"
+          });
+        }
+      }
+
+      const effectiveTargetMonth = validAllocations[0]?.forMonth || (targetMonthStr === "OLD_DUE_FIFO" ? `${currentYear}-${String(currentMonth).padStart(2, "0")}` : targetMonthStr);
       const payload = {
         staffId: selectedStaffId,
         amount: Number(advanceAmount),
         paymentMode: advancePaymentMode,
         type: isSettlement ? "salary_settlement" : (isBonus ? "bonus" : (isLoan ? "loan" : "advance")),
         isSettlement,
-        forMonth: targetMonthStr,
+        forMonth: effectiveTargetMonth,
+        ...(validAllocations.length > 0 ? { allocations: validAllocations, settleOldDue: true } : {}),
         notes: finalNotes,
         date: paymentDate ? new Date(paymentDate) : new Date()
       };
@@ -616,6 +672,7 @@ export default function PagarBookHub({ onClose, initialStaffId = null }) {
       }
 
       // Optimistically update local staff advance balance
+      const currentMonthStr = `${currentYear}-${String(currentMonth).padStart(2, "0")}`;
       setSummaryData(prev => {
         const amt = Number(advanceAmount) || 0;
         const updatedStaff = (prev.staff || []).map(s => {
@@ -624,24 +681,44 @@ export default function PagarBookHub({ onClose, initialStaffId = null }) {
             const curBonus = Number(s.totalBonus || 0);
             const curPaid = Number(s.totalSalaryPaid || 0);
             const prevBal = Number(s.previousBalance || 0);
-            const newAdv = (!isBonus && !isSettlement) ? curAdv + amt : curAdv;
-            const newPaid = isSettlement ? curPaid + amt : curPaid;
+            const isPriorTarget = isSettlement && (isPayingOldDue || (effectiveTargetMonth < currentMonthStr));
+
+            let newPrevBal = prevBal;
+            let newAdv = (!isBonus && !isSettlement) ? curAdv + amt : curAdv;
+            let newPaid = curPaid;
+            if (isSettlement) {
+              if (isPriorTarget) {
+                const appliedToOld = Math.min(Math.max(0, prevBal), amt);
+                newPrevBal = Math.max(0, prevBal - appliedToOld);
+                const overflowToCurrent = Math.max(0, amt - appliedToOld);
+                newPaid = curPaid + overflowToCurrent;
+              } else {
+                newPaid = curPaid + amt;
+              }
+            }
             const newBonus = isBonus ? curBonus + amt : curBonus;
-            const net = (Number(s.earnedSalary || 0) + prevBal) - (newAdv + newPaid);
+            const gross = Number(s.grossSalary ?? ((Number(s.earnedSalary || 0) + Number(s.overtimeEarnings || 0) + Number(s.commissionEarnings || 0))));
+            const net = Math.max(0, (gross + newPrevBal) - (newAdv + newPaid));
+            const currentMonthDue = Math.max(0, gross - (newAdv + newPaid));
             const newTx = {
               _id: "tx_" + Date.now(),
               type: payload.type,
               amount: amt,
               date: payload.date,
               notes: finalNotes,
+              forMonth: effectiveTargetMonth,
               isOfflineCreated: true
             };
             return {
               ...s,
+              previousBalance: newPrevBal,
+              currentMonthDue,
               totalAdvance: newAdv,
+              totalSalaryPaid: newPaid,
               totalBonus: newBonus,
               netPayable: net,
-              advancesList: [newTx, ...(s.advancesList || [])],
+              paymentsList: isSettlement && !isPriorTarget ? [newTx, ...(s.paymentsList || [])] : (s.paymentsList || []),
+              advancesList: !isSettlement && !isBonus ? [newTx, ...(s.advancesList || [])] : (s.advancesList || []),
               transactions: [newTx, ...(s.transactions || [])]
             };
           }
@@ -901,15 +978,20 @@ export default function PagarBookHub({ onClose, initialStaffId = null }) {
 
                               <div className="text-right">
                                 <div className="text-xs font-bold text-slate-700">
-                                  बनता: <span className="font-extrabold text-emerald-700">₹{(staff.earnedSalary || 0).toLocaleString('en-IN')}</span>
+                                  इस माह: <span className="font-extrabold text-emerald-700">₹{(staff.earnedSalary || 0).toLocaleString('en-IN')}</span>
                                 </div>
+                                {Number(staff.previousBalance || 0) > 0 && (
+                                  <div className="text-[10px] font-black text-amber-800 bg-amber-100 border border-amber-300 px-1.5 py-0.5 rounded-md mt-0.5 inline-block">
+                                    ⏳ पिछला बकाया: ₹{Number(staff.previousBalance).toLocaleString('en-IN')}
+                                  </div>
+                                )}
                                 {staff.netPayable === 0 && ((staff.totalPaid || 0) > 0 || (staff.totalSalaryPaid || 0) > 0) ? (
                                   <div className="text-xs font-black text-emerald-700 mt-0.5 bg-emerald-50 px-2 py-0.5 rounded-full inline-block">
                                     ✅ चुकता (NIL)
                                   </div>
                                 ) : (
                                   <div className="text-sm font-black text-[#DC2626] mt-0.5">
-                                    बकाया: ₹{(staff.netPayable || 0).toLocaleString('en-IN')}
+                                    कुल देय: ₹{(staff.netPayable || 0).toLocaleString('en-IN')}
                                   </div>
                                 )}
                                 <span className="text-[10px] font-semibold text-slate-400 block">
@@ -1008,15 +1090,20 @@ export default function PagarBookHub({ onClose, initialStaffId = null }) {
 
                               <div className="text-right">
                                 <div className="text-xs font-bold text-slate-700">
-                                  बनता: <span className="font-extrabold text-emerald-700">₹{(staff.earnedSalary || 0).toLocaleString('en-IN')}</span>
+                                  इस माह: <span className="font-extrabold text-emerald-700">₹{(staff.earnedSalary || 0).toLocaleString('en-IN')}</span>
                                 </div>
+                                {Number(staff.previousBalance || 0) > 0 && (
+                                  <div className="text-[10px] font-black text-amber-800 bg-amber-100 border border-amber-300 px-1.5 py-0.5 rounded-md mt-0.5 inline-block">
+                                    ⏳ पिछला बकाया: ₹{Number(staff.previousBalance).toLocaleString('en-IN')}
+                                  </div>
+                                )}
                                 {staff.netPayable === 0 && ((staff.totalPaid || 0) > 0 || (staff.totalSalaryPaid || 0) > 0) ? (
                                   <div className="text-xs font-black text-emerald-700 mt-0.5 bg-emerald-50 px-2 py-0.5 rounded-full inline-block">
                                     ✅ चुकता (NIL)
                                   </div>
                                 ) : (
                                   <div className="text-sm font-black text-[#DC2626] mt-0.5">
-                                    बकाया: ₹{(staff.netPayable || 0).toLocaleString('en-IN')}
+                                    कुल देय: ₹{(staff.netPayable || 0).toLocaleString('en-IN')}
                                   </div>
                                 )}
                                 <span className="text-[10px] font-semibold text-slate-400 block">
@@ -1238,7 +1325,7 @@ export default function PagarBookHub({ onClose, initialStaffId = null }) {
 
                   <div className="grid grid-cols-2 gap-4">
                     <div>
-                      <span className="text-xs text-slate-400 block font-medium">Due Amount</span>
+                      <span className="text-xs text-slate-400 block font-medium">कुल देय (Total Payable)</span>
                       {currentStaff.isSettled || (currentStaff.netPayable === 0 && ((currentStaff.totalPaid || 0) > 0 || (currentStaff.totalSalaryPaid || 0) > 0)) ? (
                         <div className="flex items-center gap-1.5 mt-0.5">
                           <span className="text-xl font-extrabold text-emerald-600">₹ 0</span>
@@ -1249,6 +1336,28 @@ export default function PagarBookHub({ onClose, initialStaffId = null }) {
                       ) : (
                         <div className="text-xl font-extrabold text-slate-900 mt-0.5">
                           ₹ {(currentStaff.netPayable || 0).toLocaleString('en-IN')}
+                        </div>
+                      )}
+                      {Number(currentStaff.previousBalance || 0) > 0 && (
+                        <div className="mt-1.5 inline-flex flex-wrap items-center gap-1.5 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 text-[11px] font-bold text-amber-900">
+                          <span>⏳ पिछला बकाया: ₹{Number(currentStaff.previousBalance).toLocaleString('en-IN')}</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setLoanAdvanceTab("settlement");
+                              setSettlementMonth(
+                                Array.isArray(currentStaff.priorUnpaidMonths) && currentStaff.priorUnpaidMonths.length > 0
+                                  ? "OLD_DUE_FIFO"
+                                  : `${currentMonth === 1 ? currentYear - 1 : currentYear}-${String(currentMonth === 1 ? 12 : currentMonth - 1).padStart(2, "0")}`
+                              );
+                              setAdvanceAmount(String(Math.round(Number(currentStaff.previousBalance || 0))));
+                              setAdvanceNotes("पिछला बकाया चुकता (Old Due Cleared)");
+                              setShowLoanAdvanceModal(true);
+                            }}
+                            className="bg-amber-600 hover:bg-amber-700 text-white px-2 py-0.5 rounded font-extrabold text-[10px] cursor-pointer"
+                          >
+                            ⚡ पिछला चुकाएं
+                          </button>
                         </div>
                       )}
                       <button 
@@ -1971,9 +2080,32 @@ export default function PagarBookHub({ onClose, initialStaffId = null }) {
                     </label>
                     <select
                       value={settlementMonth || `${currentYear}-${String(currentMonth).padStart(2, "0")}`}
-                      onChange={(e) => setSettlementMonth(e.target.value)}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setSettlementMonth(val);
+                        if (loanAdvanceTab === "settlement") {
+                          if (val === "OLD_DUE_FIFO") {
+                            setAdvanceAmount(String(Math.max(0, Math.round(Number(currentStaff.previousBalance || 0)))));
+                          } else {
+                            const matchedPrior = (currentStaff.priorUnpaidMonths || []).find(pm => pm.monthStr === val);
+                            if (matchedPrior) {
+                              setAdvanceAmount(String(Math.round(matchedPrior.dueAmount || 0)));
+                            }
+                          }
+                        }
+                      }}
                       className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900"
                     >
+                      {loanAdvanceTab === "settlement" && Number(currentStaff.previousBalance || 0) > 0 && (
+                        <option value="OLD_DUE_FIFO">
+                          ⚡ पूरा पिछला बकाया चुकता करें (Old Due FIFO: ₹{Number(currentStaff.previousBalance).toLocaleString("en-IN")})
+                        </option>
+                      )}
+                      {loanAdvanceTab === "settlement" && (currentStaff.priorUnpaidMonths || []).map((pm) => (
+                        <option key={pm.monthStr} value={pm.monthStr}>
+                          ⏳ {pm.monthLabel} (बकाया: ₹{Number(pm.dueAmount || 0).toLocaleString("en-IN")})
+                        </option>
+                      ))}
                       <option value={`${currentYear}-${String(currentMonth).padStart(2, "0")}`}>
                         📅 चयनित माह: {new Date(currentYear, currentMonth - 1).toLocaleString("hi-IN", { month: "long", year: "numeric" })}
                       </option>
@@ -1988,19 +2120,37 @@ export default function PagarBookHub({ onClose, initialStaffId = null }) {
                 )}
 
                 <div>
-                  <div className="flex items-center justify-between mb-1">
+                  <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
                     <label>
                       {loanAdvanceTab === 'settlement' ? 'वेतन भुगतान राशि (Payment ₹) *' : loanAdvanceTab === 'bonus' ? '🎁 बोनस / इनाम राशि (Bonus ₹) *' : loanAdvanceTab === 'loan' ? 'लोन राशि (Loan Amount ₹) *' : 'एडवांस राशि (Advance ₹) *'}
                     </label>
-                    {loanAdvanceTab === 'settlement' && currentStaff.netPayable > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setAdvanceAmount(String(currentStaff.netPayable))}
-                        className="text-[10px] text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md hover:bg-emerald-100 cursor-pointer font-extrabold"
-                      >
-                        ⚡ पूरा बाकी भरें (₹{currentStaff.netPayable})
-                      </button>
-                    )}
+                    <div className="flex flex-wrap gap-1">
+                      {loanAdvanceTab === 'settlement' && Number(currentStaff.previousBalance || 0) > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSettlementMonth(
+                              Array.isArray(currentStaff.priorUnpaidMonths) && currentStaff.priorUnpaidMonths.length > 0
+                                ? "OLD_DUE_FIFO"
+                                : `${currentMonth === 1 ? currentYear - 1 : currentYear}-${String(currentMonth === 1 ? 12 : currentMonth - 1).padStart(2, "0")}`
+                            );
+                            setAdvanceAmount(String(Math.round(Number(currentStaff.previousBalance || 0))));
+                          }}
+                          className="text-[10px] text-amber-800 bg-amber-100 px-2 py-0.5 rounded-md hover:bg-amber-200 cursor-pointer font-extrabold"
+                        >
+                          ⏳ पिछला बकाया (₹{Number(currentStaff.previousBalance).toLocaleString('en-IN')})
+                        </button>
+                      )}
+                      {loanAdvanceTab === 'settlement' && currentStaff.netPayable > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setAdvanceAmount(String(currentStaff.netPayable))}
+                          className="text-[10px] text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md hover:bg-emerald-100 cursor-pointer font-extrabold"
+                        >
+                          ⚡ पूरा बाकी भरें (₹{currentStaff.netPayable})
+                        </button>
+                      )}
+                    </div>
                   </div>
                   <input 
                     type="number"

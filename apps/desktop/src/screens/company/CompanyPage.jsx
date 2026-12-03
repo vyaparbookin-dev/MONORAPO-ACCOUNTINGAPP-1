@@ -82,10 +82,11 @@ const CompanyPage = () => {
           const updated = { ...prev };
           for (const ch of ['billing', 'recovery', 'marketing']) {
             if (incoming[ch]) {
+              const incStatus = incoming[ch].status;
+              const clearStale = incStatus === 'PAIRING' || incStatus === 'FAILED' || incoming[ch].isConnected;
               updated[ch] = {
                 ...incoming[ch],
-                // 🛡️ Preserve existing QR Data URL if backend is currently processing
-                qrDataUrl: incoming[ch].qrDataUrl || prev[ch]?.qrDataUrl || null
+                qrDataUrl: incoming[ch].qrDataUrl || (clearStale ? null : prev[ch]?.qrDataUrl) || null
               };
             }
           }
@@ -102,7 +103,7 @@ const CompanyPage = () => {
   useEffect(() => {
     let timer = null;
     if (showWhatsAppQrModal) {
-      timer = setInterval(() => fetchWhatsAppStatus(activeWaModalChannel), 2500);
+      timer = setInterval(() => fetchWhatsAppStatus(activeWaModalChannel), 1500);
     }
     return () => {
       if (timer) clearInterval(timer);
@@ -330,33 +331,76 @@ const CompanyPage = () => {
     </div>
   );
 
-  const renderMultiModulesSelector = () => (
-    <div className="mb-4">
-      <label className="block text-sm font-medium text-gray-700 mb-2">
-        व्यापार मॉड्यूल (Multi-Business Modules - 1 या कई चुन सकते हैं)
-      </label>
-      <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2">
-        {BUSINESS_MODULE_OPTIONS.map((mod) => {
-          const active = Array.isArray(formData.modulesEnabled) && formData.modulesEnabled.includes(mod.id);
-          return (
-            <button
-              type="button"
-              key={mod.id}
-              onClick={() => handleModuleToggle(mod.id)}
-              className={`px-3 py-2 rounded-lg text-xs font-semibold border transition flex items-center justify-between ${
-                active
-                  ? "bg-indigo-600 text-white border-indigo-600 shadow-sm"
-                  : "bg-gray-50 text-gray-700 border-gray-200 hover:bg-gray-100"
-              }`}
-            >
-              <span className="truncate">{mod.label}</span>
-              {active && <Check size={13} className="ml-1 flex-shrink-0" />}
-            </button>
-          );
-        })}
+  const renderMultiModulesSelector = () => {
+    const activeMods = Array.isArray(formData.modulesEnabled) ? formData.modulesEnabled : [];
+    const primaryMod = activeMods[0] || "";
+    return (
+      <div className="mb-4 space-y-2">
+        <label className="block text-sm font-medium text-gray-700">
+          व्यापार मॉड्यूल (Business Module - Dropdown से चुनें)
+        </label>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            value={primaryMod}
+            onChange={(e) => {
+              const val = e.target.value;
+              setFormData((prev) => {
+                const extras = (Array.isArray(prev.modulesEnabled) ? prev.modulesEnabled : []).slice(1).filter((m) => m !== val);
+                const next = val ? [val, ...extras] : extras;
+                return {
+                  ...prev,
+                  modulesEnabled: next,
+                  industryType: next.length > 0 ? next.join(", ") : prev.industryType,
+                };
+              });
+            }}
+            className="flex-1 min-w-[220px] px-3 py-2 border border-gray-300 rounded-lg text-sm font-semibold bg-white outline-none focus:ring-2 focus:ring-indigo-500"
+          >
+            <option value="">-- मुख्य व्यापार मॉड्यूल चुनें --</option>
+            {BUSINESS_MODULE_OPTIONS.map((mod) => (
+              <option key={mod.id} value={mod.id}>
+                {mod.label}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value=""
+            onChange={(e) => {
+              if (e.target.value) handleModuleToggle(e.target.value);
+            }}
+            className="px-3 py-2 border border-gray-300 rounded-lg text-xs font-semibold bg-gray-50 text-gray-700"
+          >
+            <option value="">+ अतिरिक्त मॉड्यूल जोड़ें (Combo)</option>
+            {BUSINESS_MODULE_OPTIONS.filter((m) => !activeMods.includes(m.id)).map((mod) => (
+              <option key={mod.id} value={mod.id}>
+                {mod.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {activeMods.length > 1 && (
+          <div className="flex flex-wrap gap-1.5 pt-1">
+            {activeMods.slice(1).map((modId) => {
+              const info = BUSINESS_MODULE_OPTIONS.find((m) => m.id === modId);
+              return (
+                <span
+                  key={modId}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-200 text-xs font-semibold"
+                >
+                  <span>{info?.label || modId}</span>
+                  <button type="button" onClick={() => handleModuleToggle(modId)} className="text-indigo-500 hover:text-rose-600 font-bold">
+                    ×
+                  </button>
+                </span>
+              );
+            })}
+          </div>
+        )}
       </div>
-    </div>
-  );
+    );
+  };
 
   const handleQrUpload = (e) => {
     const file = e.target.files[0];
@@ -1977,6 +2021,12 @@ const CompanyPage = () => {
                       <span className="w-2 h-2 bg-emerald-500 rounded-full animate-ping" />
                       स्कैन होने की प्रतीक्षा कर रहा है...
                     </div>
+                  </div>
+                ) : waChannels[activeWaModalChannel]?.status === 'PAIRING' ? (
+                  <div className="py-8 px-4 space-y-2.5 bg-emerald-50 border border-emerald-200 rounded-2xl">
+                    <div className="w-10 h-10 border-3 border-emerald-600 border-t-transparent rounded-full animate-spin mx-auto" />
+                    <p className="text-xs font-extrabold text-emerald-900">✅ QR स्कैन हो गया! लॉगिन लिंक हो रहा है...</p>
+                    <p className="text-[11px] text-emerald-700">कृपया 5-10 सेकंड प्रतीक्षा करें और फोन का WhatsApp खुला रखें।</p>
                   </div>
                 ) : waChannels[activeWaModalChannel]?.status === 'FAILED' || waChannels[activeWaModalChannel]?.error ? (
                   <div className="py-5 px-3 space-y-3 bg-amber-50 border border-amber-200 rounded-2xl">

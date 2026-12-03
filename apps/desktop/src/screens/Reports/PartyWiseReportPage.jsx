@@ -19,6 +19,7 @@ const PartyWiseReportPage = () => {
   const [report, setReport] = useState([]);
   const [loading, setLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  const [villageFilter, setVillageFilter] = useState("all");
 
   // Statement Modal State
   const [statementParty, setStatementParty] = useState(null);
@@ -269,7 +270,8 @@ const PartyWiseReportPage = () => {
         if (p.isActive === false || p.isDeleted === true) return;
         const name = p.name || p.partyName || "";
         if (!name) return;
-        const k = name.trim().toLowerCase();
+        const pLoc = String(p.village || p.city || (p.address && p.address !== "Local" ? p.address : "") || "").trim().toLowerCase();
+        const k = pLoc ? `${name.trim().toLowerCase()}|${pLoc}` : name.trim().toLowerCase();
 
         // Extra safeguard: skip soft-deleted duplicate "Ashok hardware bilaspur"
         if (k.includes("ashok hardware bilaspur")) return;
@@ -279,7 +281,7 @@ const PartyWiseReportPage = () => {
           const matchingUnsyncedBills = unsyncedLocalBills.filter(b => {
             const bParty = String(b.customerName || b.partyName || "").trim().toLowerCase();
             const bPartyId = String(b.partyId || b.customer || "");
-            return (bParty && bParty === k) || (bPartyId && bPartyId === pIdStr);
+            return (bParty && bParty === name.trim().toLowerCase()) || (bPartyId && bPartyId === pIdStr);
           });
           const unsyncedSales = matchingUnsyncedBills.reduce((s, b) => s + (Number(b.amount || b.finalAmount || b.total) || 0), 0);
           const baseSales = Number(p.totalSales || 0);
@@ -292,6 +294,7 @@ const PartyWiseReportPage = () => {
             partyName: p.name || p.partyName,
             phone: p.mobileNumber || p.phone || "",
             partyType: p.partyType || p.type || "customer",
+            village: p.village || p.city || "",
             address: p.address || "",
             totalPurchase,
             totalSales,
@@ -561,10 +564,20 @@ const PartyWiseReportPage = () => {
     }
   };
 
+  const getItemVillageLabel = (it) => String(it?.village || (it?.address && it.address !== "Local" ? it.address : "") || "").trim();
+  const uniqueVillages = Array.from(new Set(report.map(getItemVillageLabel).filter(Boolean))).sort((a, b) => a.localeCompare(b));
+
   const filteredReport = report.filter(item => {
+    const vMatch = villageFilter === "all" || getItemVillageLabel(item).toLowerCase() === villageFilter.toLowerCase();
+    if (!vMatch) return false;
     if (!searchQuery.trim()) return true;
-    const q = searchQuery.toLowerCase();
-    return (item.partyName || "").toLowerCase().includes(q) || (item.phone || "").includes(q);
+    const q = searchQuery.toLowerCase().trim();
+    return (
+      (item.partyName || "").toLowerCase().includes(q) ||
+      (item.phone || "").includes(q) ||
+      (item.village || "").toLowerCase().includes(q) ||
+      (item.address || "").toLowerCase().includes(q)
+    );
   });
 
   const totalToCollect = report.filter(r => r.balance > 0).reduce((sum, r) => sum + r.balance, 0);
@@ -634,12 +647,24 @@ const PartyWiseReportPage = () => {
           <Search size={16} className="absolute left-3 top-2.5 text-slate-400" />
           <input
             type="text"
-            placeholder="पार्टी नाम या फोन नंबर से खोजें..."
+            placeholder="पार्टी नाम, फोन, गाँव या पता से खोजें..."
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="w-full pl-9 pr-4 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:border-indigo-500"
           />
         </div>
+        {uniqueVillages.length > 0 && (
+          <select
+            value={villageFilter}
+            onChange={(e) => setVillageFilter(e.target.value)}
+            className="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-700 outline-none focus:border-indigo-500 shrink-0"
+          >
+            <option value="all">🏘️ सभी गाँव / पता ({uniqueVillages.length})</option>
+            {uniqueVillages.map((v) => (
+              <option key={v} value={v}>🏘️ {v}</option>
+            ))}
+          </select>
+        )}
         <div className="flex items-center gap-1.5 shrink-0 bg-slate-50 px-3 py-1.5 rounded-xl border border-slate-200">
           <span className="text-[11px] font-bold text-slate-600">औसत मुनाफा मार्जिन:</span>
           {[10, 15, 20, 25].map((pct) => (
@@ -698,7 +723,8 @@ const PartyWiseReportPage = () => {
                     <span>{item.partyName}</span>
                   </div>
                   {item.phone && <div className="text-[10px] text-slate-400">📞 {item.phone}</div>}
-                  {item.address && <div className="text-[10px] text-slate-400">📍 {item.address}</div>}
+                  {item.village && <div className="text-[10px] font-bold text-indigo-700">🏘️ {item.village}</div>}
+                  {item.address && item.address !== item.village && <div className="text-[10px] text-slate-400">📍 {item.address}</div>}
                 </td>
                 <td className="px-4 py-3">
                   <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase ${

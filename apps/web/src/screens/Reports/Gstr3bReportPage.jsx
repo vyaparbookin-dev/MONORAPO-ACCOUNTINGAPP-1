@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { useNavigate } from "react-router-dom";
 import api from "../../services/api";
 import Loader from "../../components/Loader";
@@ -23,14 +23,18 @@ const Gstr3bReportPage = () => {
         if (to) filter.date.$lte = new Date(`${to}T23:59:59.999+05:30`);
       }
       const res = await api.post("/report/generate", { type: "gstr3b", filter });
-      setReport(res.report || null);
+      setReport(res?.report || res?.data?.report || (res?.data && res.data.summary ? res.data : null));
     } catch (err) {
       console.error(err);
-      setError(err.message || "Failed to fetch GSTR-3B report");
+      setError(err?.response?.data?.message || err?.message || "Failed to fetch GSTR-3B report");
     } finally {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    fetchReport();
+  }, []);
 
   return (
     <div className="space-y-6">

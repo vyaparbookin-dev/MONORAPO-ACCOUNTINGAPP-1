@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useMemo } from "react";
 import {
   Plus,
   Filter,
@@ -54,6 +54,14 @@ import KitchenPrepPredictionModal from "../../components/modals/KitchenPrepPredi
 import OnlineFoodAggregatorModal from "../../components/modals/OnlineFoodAggregatorModal";
 import { getBusinessMode } from "../../utils/businessMode";
 import { useCompany } from "../../contexts/CompanyContext";
+import {
+  extractCategoryOptions,
+  extractGroupOptions,
+  extractBrandOptions,
+  filterCatalogProducts,
+  getProductBrand,
+  getProductGroup,
+} from "@repo/shared";
 
 export default function BillingPage() {
 
@@ -138,6 +146,28 @@ export default function BillingPage() {
   
   // NEW: Missing States for Advanced Features
   const [inventory, setInventory] = useState([]);
+  const [billCatFilter, setBillCatFilter] = useState("");
+  const [billGroupFilter, setBillGroupFilter] = useState("");
+  const [billBrandFilter, setBillBrandFilter] = useState("");
+  const [billProdSearch, setBillProdSearch] = useState("");
+
+  const billCategoriesList = useMemo(() => extractCategoryOptions(inventory), [inventory]);
+  const billGroupsList = useMemo(() => extractGroupOptions(inventory, billCatFilter), [inventory, billCatFilter]);
+  const billBrandsList = useMemo(
+    () => extractBrandOptions(inventory, billCatFilter, billGroupFilter),
+    [inventory, billCatFilter, billGroupFilter]
+  );
+  const filteredBillingCatalog = useMemo(
+    () =>
+      filterCatalogProducts(inventory, {
+        category: billCatFilter,
+        group: billGroupFilter,
+        brand: billBrandFilter,
+        search: billProdSearch,
+        limit: 30,
+      }),
+    [inventory, billCatFilter, billGroupFilter, billBrandFilter, billProdSearch]
+  );
   const [staff, setStaff] = useState([]);
   const [heldBills, setHeldBills] = useState([]);
   const [showHeldBillsModal, setShowHeldBillsModal] = useState(false);
@@ -1878,6 +1908,135 @@ export default function BillingPage() {
                         </button>
                       ))}
                     </div>
+                  </div>
+
+                  {/* 🔍 Category -> Group -> Brand -> Search Catalog Picker */}
+                  <div className="md:col-span-6 mb-2 p-2.5 bg-indigo-50/60 border border-indigo-200 rounded-xl space-y-2">
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <span className="text-xs font-black text-indigo-950">
+                        🔍 श्रेणी → ग्रुप → ब्रांड चुनकर सामान खोजें और बिल में जोड़ें
+                      </span>
+                      {(billCatFilter || billGroupFilter || billBrandFilter || billProdSearch) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBillCatFilter("");
+                            setBillGroupFilter("");
+                            setBillBrandFilter("");
+                            setBillProdSearch("");
+                          }}
+                          className="text-[11px] font-bold text-rose-600 hover:underline"
+                        >
+                          फ़िल्टर साफ़ करें (Clear)
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                      <select
+                        value={billCatFilter}
+                        onChange={(e) => {
+                          setBillCatFilter(e.target.value);
+                          setBillGroupFilter("");
+                          setBillBrandFilter("");
+                        }}
+                        className="px-2.5 py-1.5 bg-white border border-indigo-200 rounded-lg text-xs font-bold text-slate-800 outline-none focus:ring-2 focus:ring-indigo-400"
+                      >
+                        <option value="">1. सभी श्रेणियां ({billCategoriesList.length})</option>
+                        {billCategoriesList.map((c) => (
+                          <option key={c} value={c}>{c}</option>
+                        ))}
+                      </select>
+
+                      <select
+                        value={billGroupFilter}
+                        onChange={(e) => {
+                          setBillGroupFilter(e.target.value);
+                          setBillBrandFilter("");
+                        }}
+                        className="px-2.5 py-1.5 bg-white border border-indigo-200 rounded-lg text-xs font-bold text-slate-800 outline-none focus:ring-2 focus:ring-indigo-400"
+                      >
+                        <option value="">2. सभी ग्रुप ({billGroupsList.length})</option>
+                        {billGroupsList.map((g) => (
+                          <option key={g} value={g}>{g}</option>
+                        ))}
+                      </select>
+
+                      <select
+                        value={billBrandFilter}
+                        onChange={(e) => setBillBrandFilter(e.target.value)}
+                        className="px-2.5 py-1.5 bg-white border border-indigo-200 rounded-lg text-xs font-bold text-slate-800 outline-none focus:ring-2 focus:ring-indigo-400"
+                      >
+                        <option value="">3. सभी ब्रांड्स ({billBrandsList.length})</option>
+                        {billBrandsList.map((b) => (
+                          <option key={b} value={b}>{b}</option>
+                        ))}
+                      </select>
+
+                      <input
+                        type="text"
+                        value={billProdSearch}
+                        onChange={(e) => setBillProdSearch(e.target.value)}
+                        placeholder="4. नाम, ब्रांड, बारकोड सर्च..."
+                        className="px-2.5 py-1.5 bg-white border border-indigo-200 rounded-lg text-xs font-semibold text-slate-800 outline-none focus:ring-2 focus:ring-indigo-400"
+                      />
+                    </div>
+
+                    {(billCatFilter || billGroupFilter || billBrandFilter || billProdSearch) && (
+                      <div className="max-h-40 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 pt-1">
+                        {filteredBillingCatalog.length === 0 ? (
+                          <div className="col-span-full text-center text-xs text-slate-500 py-2">
+                            इस फ़िल्टर में कोई सामान नहीं मिला।
+                          </div>
+                        ) : (
+                          filteredBillingCatalog.map((qIt) => {
+                            let sp = Number(qIt.sellingPrice || qIt.price || 0);
+                            if (formData.priceLevel === 'wholesale' && qIt.wholesalePrice) sp = Number(qIt.wholesalePrice);
+                            if (formData.priceLevel === 'special' && (qIt.dealerPrice || qIt.p3Rate || qIt.specialPrice)) sp = Number(qIt.dealerPrice || qIt.p3Rate || qIt.specialPrice);
+                            const grpName = getProductGroup(qIt);
+                            const brName = getProductBrand(qIt);
+                            return (
+                              <button
+                                key={`cat_${qIt._id || qIt.id}`}
+                                type="button"
+                                onClick={() => {
+                                  const prodId = qIt._id || qIt.id;
+                                  const existing = (formData.items || []).find(i => i.productId === prodId);
+                                  if (existing) {
+                                    handleItemChange(existing.id, 'quantity', (Number(existing.quantity) || 0) + 1);
+                                  } else {
+                                    appendItemsAndRecalc([{
+                                      productId: prodId,
+                                      name: qIt.name,
+                                      category: qIt.category || "General",
+                                      quantity: 1,
+                                      rate: sp,
+                                      unit: qIt.unit || "pcs",
+                                      gstRate: Number(qIt.gstRate || 0),
+                                      hsnCode: qIt.hsnCode || "",
+                                      total: sp,
+                                      discountPercent: 0,
+                                      discountAmount: 0
+                                    }]);
+                                  }
+                                }}
+                                className="p-2 bg-white hover:bg-indigo-100/70 border border-indigo-200 rounded-lg flex items-center justify-between gap-2 text-left transition cursor-pointer"
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="font-bold text-xs text-slate-900 truncate">{qIt.name}</div>
+                                  <div className="text-[10px] text-slate-500 truncate">
+                                    {[qIt.category, grpName, brName].filter(Boolean).join(" • ") || "General"}
+                                  </div>
+                                </div>
+                                <span className="shrink-0 text-xs font-black text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded">
+                                  ₹{sp} +
+                                </span>
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   <div className="md:col-span-3">

@@ -92,7 +92,12 @@ export const mapSupabasePartyToParty = (row) => {
   const rawNotes = String(row.notes || "");
   const opTagMatch = rawNotes.match(/\[OPDATE:(\d{4}-\d{2}-\d{2})\]/) || rawNotes.match(/बकाया दिनांक:\s*(\d{4}-\d{2}-\d{2})/);
   const extractedOpDate = opTagMatch ? `${opTagMatch[1]}T12:00:00+05:30` : null;
-  const cleanNotes = rawNotes.replace(/\[OPDATE:\d{4}-\d{2}-\d{2}\]\s*/g, "").trim();
+  const vilMatch = rawNotes.match(/\[VILLAGE:([^\]]+)\]/);
+  const extractedVillage = vilMatch ? vilMatch[1].trim() : "";
+  const cleanNotes = rawNotes
+    .replace(/\[OPDATE:\d{4}-\d{2}-\d{2}\]\s*/g, "")
+    .replace(/\[VILLAGE:[^\]]+\]\s*/g, "")
+    .trim();
   const opBal = Number(row.opening_balance || 0);
 
   return {
@@ -106,6 +111,8 @@ export const mapSupabasePartyToParty = (row) => {
     phone: row.mobile_number || "",
     address: row.billing_address || "",
     billingAddress: row.billing_address || "",
+    village: extractedVillage,
+    city: extractedVillage,
     gstNumber: row.gst_number || "",
     pan: row.pan_number || "",
     openingBalance: opBal,
@@ -168,14 +175,20 @@ export const mapSupabaseProductToProduct = (row) => ({
   companyId: row.company_id,
   name: row.name,
   category: row.category || "",
+  subCategory: row.sub_category || row.group_name || "",
   costPrice: Number(row.cost_price || 0),
   purchasePrice: Number(row.cost_price || 0),
   sellingPrice: Number(row.selling_price || 0),
   price: Number(row.selling_price || 0),
+  wholesalePrice: Number(row.wholesale_price || 0),
+  dealerPrice: Number(row.dealer_price || 0),
+  gstRate: Number(row.gst_rate || 0),
   currentStock: Number(row.current_stock || 0),
   stock: Number(row.current_stock || 0),
   unit: row.unit || "pcs",
   brand: row.brand || "",
+  sku: row.sku || "",
+  hsnCode: row.hsn_code || "",
   barcode: row.barcode || "",
   isActive: Boolean(row.is_active),
   createdAt: row.created_at,
@@ -398,7 +411,7 @@ export const getPartiesFromSupabase = async ({ companyId, search, partyType }) =
     }
 
     if (search) {
-      q = q.or(`name.ilike.%${search}%,mobile_number.ilike.%${search}%`);
+      q = q.or(`name.ilike.%${search}%,mobile_number.ilike.%${search}%,billing_address.ilike.%${search}%,notes.ilike.%${search}%`);
     }
 
     const { data, error } = await executeSupabaseQuery(() => q);

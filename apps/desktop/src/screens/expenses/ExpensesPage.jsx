@@ -3,44 +3,12 @@ import { Plus, Search, Download, Edit, Trash2, DollarSign, Calendar, Tag, PieCha
 import api from "../../services/api";
 import { storageManager } from "../../services/storageManager";
 import { deduplicateExpenses } from "../../utils/deduplicateExpenses";
+import { isPersonalGharKharchExpense, toExpenseLocalDateKey } from "@repo/shared";
 import WealthTrackerExportModal from "../../components/wealth_tracker/WealthTrackerExportModal";
 
-export const isFamilyGharKharch = (e) => {
-  if (!e) return false;
-  const t = String(e.expenseType || e.type || "").toLowerCase();
-  const c = String(e.category || "").toLowerCase();
-  const tit = String(e.title || e.description || "").toLowerCase();
-  const desc = String(e.description || "").toLowerCase();
+export const isFamilyGharKharch = isPersonalGharKharchExpense;
 
-  // Strict check: shop supplier or wholesale goods purchases are NEVER family expenses
-  if (t === 'vendor' || t === 'supplier' || c.includes('खरीद') || c.includes('सप्लायर') || c.includes('vendor') ||
-      tit.includes('सामान खरीद') || tit.includes('माल खरीद') || desc.includes('सप्लायर') || desc.includes('व्यापारी')) {
-    return false;
-  }
-
-  // Explicit drawings/ghar_kharch
-  if (t === 'drawings' || t === 'ghar_kharch' || t === 'personal') return true;
-
-  // If a family member is specified (other than Admin / Shop)
-  const mem = String(e.familyMember || e.member || "").trim();
-  if (mem && mem !== 'Admin' && mem !== 'Shop') return true;
-
-  // Category or title contains home/family keywords (unless strictly operating)
-  const isPersonalCat = /घर खर्च|personal|family|राशन|किराना|दवाई|अस्पताल|स्कूल|कॉलेज फीस|कपड़े|दूध|घरेलू|पेट्रोल|वाहन|सर्विसिंग|servicing/i.test(c);
-  const isPersonalTitle = /घर खर्च|घरेलू|राशन|किराना|दवाई|स्कूल फीस|कॉलेज फीस|मम्मी|पापा|बच्चे|पेट्रोल|वाहन|सर्विसिंग|servicing/i.test(tit);
-
-  if (t !== 'operating' && (isPersonalCat || isPersonalTitle || (mem && mem !== 'Admin' && mem !== 'Shop'))) return true;
-
-  return false;
-};
-
-const toLocalDateStr = (val = new Date()) => {
-  if (!val) return "";
-  if (typeof val === "string" && /^\d{4}-\d{2}-\d{2}$/.test(val.trim())) return val.trim();
-  const d = new Date(val);
-  if (Number.isNaN(d.getTime())) return "";
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
-};
+const toLocalDateStr = (val = new Date()) => toExpenseLocalDateKey(val);
 
 const ExpensesPage = () => {
   const [expenses, setExpenses] = useState(() => {
@@ -170,11 +138,15 @@ const ExpensesPage = () => {
       const unsyncedLocal = (Array.isArray(localList) ? localList : []).filter(item => {
         const idStr = String(item._id || item.id || "");
         if (!idStr.startsWith("exp_") && !idStr.startsWith("temp_") && !item.isOfflineCreated) return false;
+        const iTitle = String(item.title || "").trim().toLowerCase();
+        const iAmt = Number(item.amount || 0);
+        const iDate = toLocalDateStr(item.date || item.createdAt);
         const isSynced = validServerList.some(s => {
           if ((s._id || s.id) === (item._id || item.id)) return true;
           const sTitle = String(s.title || "").trim().toLowerCase();
           const sAmt = Number(s.amount || 0);
-          return sTitle === String(item.title || "").trim().toLowerCase() && Math.abs(sAmt - Number(item.amount || 0)) < 0.01;
+          const sDate = toLocalDateStr(s.date || s.createdAt);
+          return sTitle === iTitle && Math.abs(sAmt - iAmt) < 0.01 && (!iDate || !sDate || sDate === iDate);
         });
         return !isSynced;
       });

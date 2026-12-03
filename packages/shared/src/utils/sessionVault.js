@@ -97,9 +97,70 @@ const idbClearSession = async () => {
   });
 };
 
+// Per-tab Chrome isolation helpers (sessionStorage is strictly tab-scoped, not shared across tabs)
+export const setTabAuthSession = ({ token, user, companyId, isGuest } = {}) => {
+  if (typeof sessionStorage === "undefined") return;
+  try {
+    if (token !== undefined) {
+      if (token) sessionStorage.setItem("vb_tab_token", String(token));
+      else sessionStorage.removeItem("vb_tab_token");
+    }
+    if (user !== undefined) {
+      if (user) {
+        sessionStorage.setItem("vb_tab_user", typeof user === "string" ? user : JSON.stringify(user));
+      } else {
+        sessionStorage.removeItem("vb_tab_user");
+      }
+    }
+    if (companyId !== undefined) {
+      if (companyId && !String(companyId).startsWith("demo_")) {
+        sessionStorage.setItem("vb_tab_companyId", String(companyId));
+      } else if (!companyId) {
+        sessionStorage.removeItem("vb_tab_companyId");
+      }
+    }
+    if (isGuest !== undefined) {
+      if (isGuest) sessionStorage.setItem("vb_tab_isGuest", "true");
+      else sessionStorage.removeItem("vb_tab_isGuest");
+    }
+  } catch (e) {}
+};
+
+export const getTabAuthItem = (key) => {
+  try {
+    if (typeof sessionStorage !== "undefined") {
+      if (key === "token" || key === "authToken") {
+        const t = sessionStorage.getItem("vb_tab_token");
+        if (t) return t;
+      } else if (key === "user") {
+        const u = sessionStorage.getItem("vb_tab_user");
+        if (u) return u;
+      } else if (key === "companyId" || key === "selectedCompany") {
+        const c = sessionStorage.getItem("vb_tab_companyId");
+        if (c) return c;
+      } else if (key === "isGuestMode") {
+        const g = sessionStorage.getItem("vb_tab_isGuest");
+        if (g !== null) return g;
+      }
+    }
+  } catch (e) {}
+  try {
+    if (typeof localStorage !== "undefined") {
+      return localStorage.getItem(key);
+    }
+  } catch (e) {}
+  return null;
+};
+
 export const persistAuthSession = ({ token, user, companyId } = {}) => {
   if (!isRealToken(token)) return;
   try {
+    setTabAuthSession({
+      token,
+      user: user !== undefined ? user : undefined,
+      companyId: companyId || user?.companyId || user?.company,
+      isGuest: false,
+    });
     if (typeof localStorage !== "undefined") {
       localStorage.setItem("authToken", token);
       localStorage.setItem("token", token);
@@ -136,13 +197,28 @@ export const persistAuthSession = ({ token, user, companyId } = {}) => {
 };
 
 export const restoreAuthSessionSync = () => {
+  // Respect an already-locked per-tab session so another tab logging in/out never overwrites this tab
+  if (typeof sessionStorage !== "undefined") {
+    const tabToken = sessionStorage.getItem("vb_tab_token");
+    const tabUser = sessionStorage.getItem("vb_tab_user");
+    if (isRealToken(tabToken) && tabUser) {
+      return { token: tabToken, user: tabUser };
+    }
+  }
+
   if (typeof localStorage === "undefined") return null;
-  if (localStorage.getItem("isGuestMode") === "true") return null;
+  if (getTabAuthItem("isGuestMode") === "true") return null;
 
   const lsToken = localStorage.getItem("token") || localStorage.getItem("authToken");
   const lsUser = localStorage.getItem("user");
 
   if (isRealToken(lsToken) && lsUser) {
+    setTabAuthSession({
+      token: lsToken,
+      user: lsUser,
+      companyId: localStorage.getItem("companyId") || localStorage.getItem("selectedCompany"),
+      isGuest: false,
+    });
     // Keep cookie backed up silently for already-logged-in users
     if (!getCookie("vb_auth_token")) {
       persistAuthSession({
@@ -168,6 +244,12 @@ export const restoreAuthSessionSync = () => {
     if (cookieUser) {
       localStorage.setItem("user", cookieUser);
     }
+    setTabAuthSession({
+      token: cookieToken,
+      user: cookieUser || lsUser,
+      companyId: cookieCo,
+      isGuest: false,
+    });
     return { token: cookieToken, user: cookieUser || lsUser };
   }
   return null;
@@ -177,7 +259,7 @@ export const restoreAuthSessionAsync = async () => {
   const syncRestored = restoreAuthSessionSync();
   if (syncRestored?.token && syncRestored?.user) return syncRestored;
 
-  if (typeof localStorage !== "undefined" && localStorage.getItem("isGuestMode") === "true") {
+  if (getTabAuthItem("isGuestMode") === "true") {
     return null;
   }
 
@@ -192,6 +274,12 @@ export const restoreAuthSessionAsync = async () => {
       localStorage.setItem("companyId", String(vault.companyId));
       localStorage.setItem("selectedCompany", String(vault.companyId));
     }
+    setTabAuthSession({
+      token: vault.token,
+      user: vault.user,
+      companyId: vault.companyId,
+      isGuest: false,
+    });
     return vault;
   }
   return null;

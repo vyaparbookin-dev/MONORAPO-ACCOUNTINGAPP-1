@@ -281,6 +281,17 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
         isConnected: true
       };
     }
+    // If phone already scanned QR and handshake / 515 restart is in progress, DO NOT interrupt or return stale QR!
+    if (existing.status === "PAIRING" || (existing.isPairing && existing.status === "INITIALIZING")) {
+      return {
+        channel: normChan,
+        status: "PAIRING",
+        qrDataUrl: null,
+        userPhone: existing.userPhone,
+        userName: existing.userName,
+        isConnected: false
+      };
+    }
     // If socket is actively alive and has a fresh QR ready or is initializing, return current state
     if (existing.sock && (existing.status === "QR_READY" || existing.status === "INITIALIZING") && existing.qrDataUrl) {
       console.log(`♻️ [WhatsApp Engine][${normChan}] Keeping existing active QR session alive for ${sessKey}`);
@@ -304,18 +315,24 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
 
   const credsFile = path.join(authDir, "creds.json");
   let hasRegisteredCreds = false;
+  let hasPairingCreds = Boolean(existing?.isPairing);
   if (fs.existsSync(credsFile)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(credsFile, "utf-8"));
       hasRegisteredCreds = Boolean(parsed && parsed.registered);
+      // During QR-scan -> 515 restart handshake, Baileys saves `me.id` / `account` BEFORE `registered` flips true!
+      if (parsed && (parsed.registered || parsed.me?.id || parsed.account || parsed.advSecretKey)) {
+        hasPairingCreds = Boolean(parsed.registered || parsed.me?.id || parsed.account || existing?.isPairing);
+      }
     } catch (e) {
       hasRegisteredCreds = false;
     }
   }
 
-  // Preserve previous QR image in memory during reconnect so screen doesn't flicker or go blank
-  const preservedQrDataUrl = existing?.qrDataUrl || null;
-  const preservedQr = existing?.qr || null;
+  // Only preserve QR image if we are NOT already in a post-scan pairing handshake
+  const isResumingPair = Boolean(!forceNew && (hasRegisteredCreds || hasPairingCreds || existing?.isPairing));
+  const preservedQrDataUrl = isResumingPair ? null : (existing?.qrDataUrl || null);
+  const preservedQr = isResumingPair ? null : (existing?.qr || null);
 
   // 2. Cleanly teardown any existing socket before opening a fresh one
   if (existing) {
@@ -332,8 +349,8 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
     }
   }
 
-  // 🛡️ Wipe credentials if forced OR if authDir only holds an unregistered incomplete pairing
-  if (forceNew || (!hasRegisteredCreds && fs.existsSync(authDir))) {
+  // 🛡️ Wipe credentials ONLY when forced OR when local authDir is clearly an orphaned/unpaired attempt
+  if (forceNew || (!hasRegisteredCreds && !hasPairingCreds && fs.existsSync(authDir))) {
     if (fs.existsSync(authDir)) {
       try {
         fs.rmSync(authDir, { recursive: true, force: true });
@@ -352,12 +369,13 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
   const sessionObj = {
     channel: normChan,
     sock: null,
-    status: preservedQrDataUrl ? "QR_READY" : "INITIALIZING",
+    status: isResumingPair ? "PAIRING" : (preservedQrDataUrl ? "QR_READY" : "INITIALIZING"),
     qr: preservedQr,
     qrDataUrl: preservedQrDataUrl,
     userPhone: null,
     userName: null,
     isRegistered: hasRegisteredCreds,
+    isPairing: Boolean(!forceNew && hasPairingCreds && !hasRegisteredCreds),
     reconnectTimer: null,
     retryCount: forceNew ? 0 : (existing?.retryCount || 0),
     lastError: null
@@ -375,11 +393,11 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
       ...(waVersion ? { version: waVersion } : {}),
       logger: pino({ level: "silent" }),
       printQRInTerminal: false,
-      connectTimeoutMs: 45000,
-      defaultQueryTimeoutMs: 45000,
+      connectTimeoutMs: 60000,
+      defaultQueryTimeoutMs: 60000,
       keepAliveIntervalMs: 25000,
       emitOwnEvents: false,
-      browser: Browsers.ubuntu("Chrome"),
+      browser: Browsers.macOS("Chrome"),
       syncFullHistory: false,
       markOnlineOnConnect: false
     });
@@ -400,8 +418,14 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
 
     sock.ev.on("creds.update", async () => {
       await saveCreds();
-      // ☁️ Persist updated auth to MongoDB only when registered (avoid polluting DB with incomplete scans)
-      if (state?.creds?.registered) {
+      // As soon as phone pairs (me.id / account present), switch out of QR_READY into PAIRING & backup keys!
+      if (state?.creds?.me?.id && !state?.creds?.registered) {
+        sessionObj.isPairing = true;
+        sessionObj.status = "PAIRING";
+        sessionObj.qr = null;
+        sessionObj.qrDataUrl = null;
+      }
+      if (state?.creds?.registered || state?.creds?.me?.id) {
         syncAuthDirToDb(companyId, normChan, authDir).catch(() => {});
       }
     });
@@ -414,7 +438,7 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
 
       const { connection, lastDisconnect, qr } = update;
 
-      if (qr) {
+      if (qr && !sessionObj.isPairing) {
         sessionObj.status = "QR_READY";
         sessionObj.qr = qr;
         sessionObj.retryCount = 0;
@@ -434,6 +458,7 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
 
       if (connection === "open") {
         sessionObj.status = "CONNECTED";
+        sessionObj.isPairing = false;
         sessionObj.qr = null;
         sessionObj.qrDataUrl = null;
         sessionObj.isRegistered = true;
@@ -450,7 +475,8 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
         sessionObj.userName = sock.user?.name || "व्यापारी";
 
         console.log(`✅ [WhatsApp Engine][${normChan}] Connected successfully for ${sessKey}! Phone: ${uPhone}`);
-        // ☁️ Backup connected auth credentials to MongoDB
+        // Force immediate creds save & cloud backup so session survives restarts
+        await saveCreds().catch(() => {});
         syncAuthDirToDb(companyId, normChan, authDir).catch(() => {});
         safeResolveInitial();
       }
@@ -473,6 +499,7 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
 
         if (isLoggedOut) {
           sessionObj.status = "DISCONNECTED";
+          sessionObj.isPairing = false;
           sessionObj.qr = null;
           sessionObj.qrDataUrl = null;
           sessionObj.userPhone = null;
@@ -485,14 +512,19 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
           safeResolveInitial();
         } else if (isRestartRequired) {
           // 🔄 CRITICAL FIX: Baileys emits 515 (restartRequired) right after the phone scans the QR code!
+          // Save creds first, clear stale QR, mark PAIRING so authDir is NEVER wiped on reconnect!
           console.log(`🔄 [WhatsApp Engine][${normChan}] Code 515 (restartRequired): Phone scanned QR! Finalizing handshake for ${sessKey}...`);
-          sessionObj.status = "INITIALIZING";
+          sessionObj.isPairing = true;
+          sessionObj.status = "PAIRING";
+          sessionObj.qr = null;
+          sessionObj.qrDataUrl = null;
+          try { await saveCreds(); } catch (e) {}
           if (sessionObj.reconnectTimer) clearTimeout(sessionObj.reconnectTimer);
           sessionObj.reconnectTimer = setTimeout(() => {
             initWhatsAppSession(companyId, normChan, false).catch((err) => {
               console.warn(`[WhatsApp Engine][${normChan}] 515 Reconnect notice:`, err.message);
             });
-          }, 400);
+          }, 900);
         } else if (statusCode !== DisconnectReason.connectionReplaced) {
           sessionObj.retryCount = (sessionObj.retryCount || 0) + 1;
 
@@ -500,25 +532,27 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
           if (statusCode === 405) {
             cachedWaWebVersion = null;
             cachedWaWebVersionAt = 0;
-            if (!sessionObj.isRegistered) {
+            if (!sessionObj.isRegistered && !sessionObj.isPairing) {
               try { fs.rmSync(authDir, { recursive: true, force: true }); } catch (e) {}
               wipeAuthDb(companyId, normChan).catch(() => {});
             }
           }
 
           // Stop infinite reconnect loops on hard protocol rejection (e.g. 405 / 403)
-          if (sessionObj.retryCount >= 3 && (statusCode === 405 || statusCode === 403 || (!sessionObj.qrDataUrl && !sessionObj.isRegistered))) {
+          if (sessionObj.retryCount >= 3 && (statusCode === 405 || statusCode === 403 || (!sessionObj.qrDataUrl && !sessionObj.isRegistered && !sessionObj.isPairing))) {
             sessionObj.status = "FAILED";
+            sessionObj.isPairing = false;
             sessionObj.lastError = `WhatsApp सर्वर से QR कनेक्ट नहीं हो पा रहा (${errMsg})। आप नीचे '🔄 नया QR लाएं' दबाएं या सीधे 'WhatsApp में खोलें' से भेजें।`;
             safeResolveInitial();
             return;
           }
 
           // 🛡️ CRITICAL FIX FOR 408 & TRANSIENT TIMEOUTS:
-          // If session is already registered/authenticated, DO NOT revert status to QR_READY!
-          const hasSaved = sessionObj.isRegistered || hasRegisteredCreds;
-          sessionObj.status = hasSaved ? "INITIALIZING" : (sessionObj.qrDataUrl ? "QR_READY" : "INITIALIZING");
+          // If session is pairing or already registered, DO NOT revert status to QR_READY!
+          const hasSaved = sessionObj.isRegistered || sessionObj.isPairing || hasRegisteredCreds || Boolean(state?.creds?.me?.id);
+          sessionObj.status = hasSaved ? "PAIRING" : (sessionObj.qrDataUrl ? "QR_READY" : "INITIALIZING");
           if (hasSaved) {
+            sessionObj.isPairing = !sessionObj.isRegistered;
             sessionObj.qr = null;
             sessionObj.qrDataUrl = null;
           }
@@ -533,10 +567,10 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
       }
     });
 
-    // Wait up to 8.5s for the initial QR code / connected status (resolves immediately ~1-2s when QR arrives)
+    // Wait up to 12s for initial QR code / connected status
     await Promise.race([
       initialEventPromise,
-      new Promise((resolve) => setTimeout(resolve, 8500))
+      new Promise((resolve) => setTimeout(resolve, 12000))
     ]);
 
     return {
@@ -884,7 +918,7 @@ export async function autoRestoreWhatsAppSessions() {
             const cf = path.join(authDir, "creds.json");
             if (fs.existsSync(cf)) {
               const p = JSON.parse(fs.readFileSync(cf, "utf-8"));
-              isReg = Boolean(p && p.registered);
+              isReg = Boolean(p && (p.registered || p.me?.id || p.account));
             }
           } catch (e) {}
           if (!isReg) {

@@ -61,7 +61,12 @@ export const getGstReport = async (req, res) => {
 
     if (!companyId) return res.status(400).json({ success: false, message: "Company ID missing" });
 
-    const company = await Company.findById(companyId).lean();
+    let company = null;
+    try {
+      if (/^[0-9a-fA-F]{24}$/.test(String(companyId))) {
+        company = await Company.findById(companyId).lean();
+      }
+    } catch {}
     const companyStateCode = getStateCodeFromGstin(company?.gstNumber);
     const gstType = String(company?.gstType || "regular").toLowerCase();
     const mods = getCompanyModuleList(company);
@@ -76,8 +81,15 @@ export const getGstReport = async (req, res) => {
       !mods.includes("general");
 
     const filterDate = {};
-    if (month && year) {
-      filterDate.date = buildISTMonthRange(month, year);
+    const parsedMonth = Number(month);
+    const parsedYear = Number(year);
+    if (parsedMonth >= 1 && parsedMonth <= 12 && parsedYear >= 2000) {
+      filterDate.date = buildISTMonthRange(parsedMonth, parsedYear);
+    } else if (parsedYear >= 2000 && String(month || "").toLowerCase() === "all") {
+      filterDate.date = {
+        $gte: new Date(`${parsedYear}-01-01T00:00:00.000+05:30`),
+        $lte: new Date(`${parsedYear}-12-31T23:59:59.999+05:30`),
+      };
     }
 
     // 1. Fetch Sales (GSTR-1 Outward Supplies)

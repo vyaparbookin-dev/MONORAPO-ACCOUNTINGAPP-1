@@ -35,14 +35,17 @@ const BalanceSheetPage = () => {
       setLoading(true);
       setError(null);
       const res = await api.get("/api/reports/balancesheet");
-      if (res?.data?.success && res.data.data) {
-        setData(res.data.data);
+      const bsData = res?.data?.assets
+        ? res.data
+        : (res?.assets ? res : (res?.data?.data || res?.data || null));
+      if (bsData && bsData.assets) {
+        setData(bsData);
       } else {
-        throw new Error(res?.data?.message || "डेटा लोड करने में विफल");
+        throw new Error(res?.message || res?.data?.message || "डेटा लोड करने में विफल");
       }
     } catch (err) {
       console.error("Balance sheet fetch error:", err);
-      setError(err?.response?.data?.error || err.message || "तुलन पत्र लोड करने में त्रुटि");
+      setError(err?.response?.data?.error || err?.error || err?.message || "तुलन पत्र लोड करने में त्रुटि");
     } finally {
       setLoading(false);
     }

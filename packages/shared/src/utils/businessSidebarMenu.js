@@ -25,94 +25,31 @@ export const getBusinessSidebarMenu = (company) => {
   const seen = new Set();
   const add = (item) => pushUnique(items, seen, item);
 
-  // Pick industry-tailored labels when focused on a vertical while preserving ALL core trading flows
-  const billingLabel = mode.isRestaurant
-    ? '🧾 Bills & Invoices'
-    : mode.isGamezone
-      ? '🧾 Player Receipts'
-      : mode.isBanquet
-        ? '🎉 Event Bookings & Bills'
-        : mode.isService
-          ? '🧾 Service Invoices'
-          : mode.isPharma
-            ? '🧾 Prescription Invoices'
-            : mode.isKirana
-              ? '🧾 Customer Bills'
-              : mode.isHardware
-                ? '🧾 Retail & Counter Bills'
-                : '🧾 Bills & Invoices';
+  // Genuine consistent core labels so no business vertical feels "stripped" or minus,
+  // while specialized vertical operational hubs remain cleanly accessible where applicable.
+  const billingLabel = mode.isBanquet
+    ? '🎉 Event Bookings & Bills'
+    : '🧾 Bills & Invoices';
 
   const posLabel = mode.isRestaurant
     ? '⚡ Table KOT & Fast POS'
     : mode.isGamezone
       ? '⚡ Recharge & Fast POS'
-      : mode.isService
-        ? '⚡ Fast Appointment POS'
-        : mode.isPharma
-          ? '⚡ Medical POS & Billing'
-          : mode.isKirana
-            ? '⚡ Barcode POS & Scanner'
-            : '⚡ Fast POS';
+      : '⚡ Fast POS';
 
-  const inventoryLabel = mode.isHardware
-    ? '📦 Hardware & Electrical Stock'
-    : mode.isRestaurant
-      ? '🥘 Recipe BOM & Stock'
-      : mode.isGamezone
-        ? '🎁 Prize & Token Inventory'
-        : mode.isBanquet
-          ? '🍽️ Crockery & Event Assets'
-          : mode.isService
-            ? '🧴 Salon Products & Stock'
-            : mode.isGarments
-              ? '👗 Size / Color Matrix Stock'
-              : mode.isKirana
-                ? '📦 FMCG Stock & Expiry'
-                : mode.isPharma
-                  ? '📦 Medicine Stock (Inventory)'
-                  : mode.isElectronics
-                    ? '📦 Phones & Accessories Stock'
-                    : '📦 Inventory & Stock';
-
-  const partyLabel = mode.isRestaurant
-    ? '👥 Regular Diners & Suppliers'
-    : mode.isBanquet
-      ? '👥 Event Hosts & Vendors'
-      : mode.isService
-        ? '👥 Client Khata & History'
-        : mode.isPharma
-          ? '👥 Doctor & Patient Khata'
-          : mode.isElectronics
-            ? '👥 Distributor & Client Khata'
-            : mode.isHardware
-              ? '👥 Contractor & Party Khata'
-              : '👥 Parties & Khata';
-
-  const quotationLabel = mode.isBanquet
-    ? '📝 Pax Quotations & Proposals'
-    : mode.isHardware
-      ? '📝 Estimates & Quotations'
-      : '📝 Quotations & Estimates';
-
-  const expenseLabel = mode.isRestaurant
-    ? '💸 Kitchen & Daily Expenses'
+  const inventoryLabel = mode.isRestaurant
+    ? '🥘 Recipe BOM & Stock'
     : mode.isGamezone
-      ? '💸 Game Maintenance Costs'
-      : mode.isBanquet
-        ? '💸 Catering & Event Costs'
-        : mode.isService
-          ? '💸 Parlor Rent & Expenses'
-          : mode.isHardware
-            ? '💸 Shop Kharch & Transport'
-            : '💸 Expenses';
+      ? '🎁 Prize & Token Inventory'
+      : '📦 Inventory & Stock';
 
-  const staffLabel = mode.isRestaurant
-    ? '👨‍🍳 Chef & Staff Attendance'
-    : mode.isBanquet
-      ? '👨‍🍳 Halwai & Waiter Staff'
-      : mode.isService
-        ? '💇 Beautician Attendance & Tips'
-        : '👥 Staff Attendance & Pagar';
+  const partyLabel = '👥 Parties & Khata';
+
+  const quotationLabel = '📝 Quotations & Estimates';
+
+  const expenseLabel = '💸 Expenses';
+
+  const staffLabel = '👥 Staff Attendance & Pagar';
 
   // 1. Primary Overview & Fast Entry
   add({ iconKey: 'Home', label: '📊 डैशबोर्ड (Dashboard)', href: '/dashboard', color: 'text-blue-600', roles: BASE_ROLES_ALL });

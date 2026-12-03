@@ -45,7 +45,7 @@ import MobileSavingsModal from "./mobile/MobileSavingsModal";
 import { useNavigate, Outlet, useLocation } from "react-router-dom";
 import { useCompany } from "../contexts/CompanyContext";
 import { useLanguage } from "../contexts/LanguageContext";
-import { SecurityTracker, restoreAuthSessionSync, restoreAuthSessionAsync, clearAuthSession, getCompanyBrandInfo } from "@repo/shared";
+import { SecurityTracker, restoreAuthSessionSync, restoreAuthSessionAsync, clearAuthSession, getCompanyBrandInfo, getTabAuthItem } from "@repo/shared";
 import CloudSyncToggel from "./CloudSyncToggel";
 import LanguageSwitchButton from "./LanguageSwitchButton";
 import { getBusinessSidebarMenu, BUSINESS_MODULE_OPTIONS } from "../utils/businessMode";
@@ -124,14 +124,14 @@ export default function DashboardLayout() {
     let active = true;
     const checkSession = async () => {
       restoreAuthSessionSync();
-      let token = localStorage.getItem("token") || localStorage.getItem("authToken");
-      let storedUser = localStorage.getItem("user");
+      let token = getTabAuthItem("token") || getTabAuthItem("authToken");
+      let storedUser = getTabAuthItem("user");
 
       if (!token || token === "null" || token === "undefined" || token.includes("demo_guest") || token.includes("guest") || !storedUser) {
         await restoreAuthSessionAsync();
         if (!active) return;
-        token = localStorage.getItem("token") || localStorage.getItem("authToken");
-        storedUser = localStorage.getItem("user");
+        token = getTabAuthItem("token") || getTabAuthItem("authToken");
+        storedUser = getTabAuthItem("user");
       }
 
       if (!token || token === "null" || token === "undefined" || token.includes("demo_guest") || token.includes("guest") || !storedUser) {
@@ -287,17 +287,6 @@ export default function DashboardLayout() {
 
         {/* Menu Items */}
         <nav className="flex-1 p-4 space-y-2 overflow-y-auto">
-          {/* Vertical Badge */}
-          {sidebarOpen && (
-            <div className="mb-3 px-3 py-2 bg-slate-800/80 rounded-xl border border-slate-700/60">
-              <p className="text-[10px] uppercase font-black tracking-wider text-indigo-400">
-                🎯 {String(typeof selectedCompany?.industryType === "string" ? selectedCompany.industryType : (typeof selectedCompany?.businessType === "string" ? selectedCompany.businessType : (selectedCompany?.industryType?.name || selectedCompany?.businessType?.name || selectedCompany?.industryType || selectedCompany?.businessType || "Business"))).toUpperCase()} SUITE
-              </p>
-              <p className="text-xs text-gray-200 font-bold truncate mt-0.5">
-                {selectedCompany?.name || "My Business"}
-              </p>
-            </div>
-          )}
           {menuItems.filter(item => !item.roles || item.roles.includes(userRole)).map((item) => {
             const isActive = location.pathname === item.href || (item.href !== '/dashboard' && location.pathname.startsWith(item.href + '/'));
             return (
@@ -1024,48 +1013,87 @@ function ReferralCashTokensModal({ company, onClose }) {
               </div>
 
               <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="block text-slate-700 font-black">2. व्यापार प्रकार चुनें (Multi-Business Modules)*</label>
-                  <span className="text-[10px] font-bold text-blue-600 bg-blue-50 px-2 py-0.5 rounded-full">
-                    {(newBusinessForm.modulesEnabled || []).length || 1} selected
-                  </span>
-                </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {BUSINESS_MODULE_OPTIONS.map((mod) => {
-                    const currentMods = Array.isArray(newBusinessForm.modulesEnabled) && newBusinessForm.modulesEnabled.length > 0
-                      ? newBusinessForm.modulesEnabled
-                      : [newBusinessForm.industryType || "hardware"];
-                    const active = currentMods.includes(mod.id);
-                    return (
-                      <button
-                        type="button"
-                        key={mod.id}
-                        onClick={() => {
-                          const exists = currentMods.includes(mod.id);
-                          const next = exists
-                            ? (currentMods.length > 1 ? currentMods.filter((m) => m !== mod.id) : currentMods)
-                            : [...currentMods, mod.id];
+                <label className="block text-slate-700 font-black mb-1.5">2. व्यापार प्रकार चुनें (Business Module)*</label>
+                {(() => {
+                  const currentMods = Array.isArray(newBusinessForm.modulesEnabled) && newBusinessForm.modulesEnabled.length > 0
+                    ? newBusinessForm.modulesEnabled
+                    : [newBusinessForm.industryType || "hardware"];
+                  const primaryMod = currentMods[0] || "hardware";
+                  return (
+                    <div className="space-y-2">
+                      <select
+                        value={primaryMod}
+                        onChange={(e) => {
+                          const chosen = e.target.value;
+                          const next = [chosen, ...currentMods.filter((m) => m !== chosen && m !== primaryMod)];
                           setNewBusinessForm({
                             ...newBusinessForm,
                             modulesEnabled: next,
                             industryType: next.join(", "),
                           });
                         }}
-                        className={`text-left px-2.5 py-2 rounded-xl border font-bold transition flex items-center justify-between ${
-                          active
-                            ? "bg-blue-600 text-white border-blue-600 shadow-sm"
-                            : "bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100"
-                        }`}
+                        className="w-full p-2.5 border border-slate-300 rounded-xl font-bold text-slate-900 bg-white focus:ring-2 focus:ring-blue-500 outline-none"
                       >
-                        <span className="truncate">{mod.label}</span>
-                        {active && <span className="ml-1 text-[10px]">✓</span>}
-                      </button>
-                    );
-                  })}
-                </div>
-                <p className="text-[10px] text-slate-500 mt-1">
-                  एक साथ 1 या कई व्यवसाय चुन सकते हैं (जैसे Gamezone + Cafe या Hardware + Electronics)।
-                </p>
+                        {BUSINESS_MODULE_OPTIONS.map((mod) => (
+                          <option key={mod.id} value={mod.id}>
+                            {mod.label}
+                          </option>
+                        ))}
+                      </select>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <select
+                          value=""
+                          onChange={(e) => {
+                            const extra = e.target.value;
+                            if (!extra || currentMods.includes(extra)) return;
+                            const next = [...currentMods, extra];
+                            setNewBusinessForm({
+                              ...newBusinessForm,
+                              modulesEnabled: next,
+                              industryType: next.join(", "),
+                            });
+                          }}
+                          className="px-2.5 py-1.5 border border-slate-200 rounded-lg text-[11px] font-bold text-slate-700 bg-slate-50"
+                        >
+                          <option value="">+ अतिरिक्त मॉड्यूल जोड़ें (Combo Business)</option>
+                          {BUSINESS_MODULE_OPTIONS.filter((m) => !currentMods.includes(m.id)).map((mod) => (
+                            <option key={mod.id} value={mod.id}>
+                              {mod.label}
+                            </option>
+                          ))}
+                        </select>
+
+                        {currentMods.length > 1 &&
+                          currentMods.slice(1).map((modId) => {
+                            const modInfo = BUSINESS_MODULE_OPTIONS.find((m) => m.id === modId);
+                            return (
+                              <span
+                                key={modId}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-blue-50 text-blue-700 border border-blue-200 text-[11px] font-bold"
+                              >
+                                <span>{modInfo?.label || modId}</span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    const next = currentMods.filter((m) => m !== modId);
+                                    setNewBusinessForm({
+                                      ...newBusinessForm,
+                                      modulesEnabled: next,
+                                      industryType: next.join(", "),
+                                    });
+                                  }}
+                                  className="text-blue-500 hover:text-rose-600 font-black"
+                                >
+                                  ×
+                                </button>
+                              </span>
+                            );
+                          })}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="grid grid-cols-2 gap-3">

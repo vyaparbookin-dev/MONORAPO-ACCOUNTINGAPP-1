@@ -47,10 +47,13 @@ const TrialBalancePage = () => {
         queryUrl += `?fy=${fyVal}`;
       }
       const res = await api.get(queryUrl);
-      if (res?.data?.success && res.data.data) {
-        setData(res.data.data);
+      const tbData = res?.data?.ledgers || res?.data?.accounts || res?.data?.summary || res?.data?.totals
+        ? res.data
+        : (res?.ledgers || res?.accounts || res?.summary || res?.totals ? res : (res?.data?.data || res?.data || null));
+      if (tbData && res?.success !== false && res?.data?.success !== false) {
+        setData(tbData);
       } else {
-        throw new Error(res?.data?.message || "डेटा लोड करने में विफल");
+        throw new Error(res?.message || res?.data?.message || "डेटा लोड करने में विफल");
       }
     } catch (err) {
       console.error("Trial balance fetch error:", err);

@@ -18,11 +18,13 @@ export function normalizePartyKey(p) {
     return "party_fixed_rajkamal";
   }
   const cleanName = name.replace(/\(.*?\)/g, "").replace(/\[.*?\]/g, "").replace(/[^a-z0-9\u0900-\u097F]/g, "").trim();
+  const rawLoc = String(p.village || p.city || (p.address && String(p.address).trim().toLowerCase() !== "local" ? p.address : "") || "").trim().toLowerCase();
+  const cleanLoc = rawLoc.replace(/[^a-z0-9\u0900-\u097F]/g, "").trim();
   const phone = String(p.phone || p.mobileNumber || "").replace(/\D/g, "").slice(-10);
   const isDummyPhone = !phone || phone === "9999999999" || phone === "0000000000" || phone.includes("del");
 
   if (cleanName && cleanName.length > 2) {
-    return `name_${cleanName}`;
+    return cleanLoc ? `name_${cleanName}_${cleanLoc}` : `name_${cleanName}`;
   }
   if (phone && phone.length === 10 && !isDummyPhone) {
     return `phone_${phone}`;

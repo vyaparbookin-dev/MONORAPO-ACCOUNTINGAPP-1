@@ -21,10 +21,13 @@ const GstReportPage = () => {
     setError(null);
     try {
       const response = await api.get(`/api/gst/report?month=${month}&year=${year}`);
-      setGstData(response.data?.data);
+      const payload = response?.data?.gstr1
+        ? response.data
+        : (response?.gstr1 ? response : (response?.data?.data || response?.data || null));
+      setGstData(payload);
     } catch (error) {
       console.error("Error fetching GST report:", error);
-      setError(error.response?.data?.message || "Failed to fetch GST report");
+      setError(error?.response?.data?.message || error?.message || "Failed to fetch GST report");
     } finally {
       setLoading(false);
     }
@@ -55,6 +58,7 @@ const GstReportPage = () => {
         
         <div className="flex gap-2 mt-4 md:mt-0">
           <select className="border border-gray-300 rounded p-2 outline-none" value={month} onChange={e => setMonth(e.target.value)}>
+            <option value="all">सभी महीने (Full Year)</option>
             {Array.from({length: 12}, (_, i) => i + 1).map(m => (
               <option key={m} value={m}>{new Date(0, m - 1).toLocaleString('en', { month: 'long' })}</option>
             ))}
@@ -74,6 +78,12 @@ const GstReportPage = () => {
       </div>
 
       {loading && <Loader />}
+
+      {!loading && error && (
+        <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-sm font-medium">
+          ⚠️ {error}
+        </div>
+      )}
       
       {/* Tabs */}
       {!loading && gstData && (

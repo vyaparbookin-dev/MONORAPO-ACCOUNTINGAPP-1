@@ -503,24 +503,22 @@ export default function LandingPage() {
             </p>
           </div>
 
-          {/* Industry Selection Tabs with Clear Margins */}
-          <div className="flex justify-center gap-3 sm:gap-4 flex-wrap pb-2">
-            {filteredVerticals.map((vert) => {
-              const isSelected = selectedVertical === vert.id;
-              return (
-                <button
-                  key={vert.id}
-                  onClick={() => setSelectedVertical(vert.id)}
-                  className={`px-4 py-2.5 rounded-2xl text-xs font-black transition flex items-center gap-2 cursor-pointer shadow ${
-                    isSelected
-                      ? "bg-gradient-to-r from-purple-600 to-indigo-600 text-white shadow-lg shadow-purple-600/30 scale-105 ring-2 ring-purple-400"
-                      : "bg-slate-800 text-slate-300 hover:bg-slate-700 hover:text-white border border-slate-700"
-                  }`}
-                >
-                  <span>{vert.name}</span>
-                </button>
-              );
-            })}
+          {/* Industry Selection Dropdown (replaces multiple business cards) */}
+          <div className="max-w-md mx-auto">
+            <label className="block text-xs font-black text-slate-300 mb-2 text-center">
+              अपना व्यापार चुनें (Business Dropdown)
+            </label>
+            <select
+              value={selectedVertical}
+              onChange={(e) => setSelectedVertical(e.target.value)}
+              className="w-full px-4 py-3 rounded-2xl text-sm font-black bg-slate-800 text-white border border-purple-500/50 focus:ring-2 focus:ring-purple-500 outline-none shadow-lg cursor-pointer"
+            >
+              {Object.values(verticalsData).map((vert) => (
+                <option key={vert.id} value={vert.id}>
+                  {vert.name}
+                </option>
+              ))}
+            </select>
           </div>
 
           {/* Active Industry Deep-Dive Card */}
@@ -563,47 +561,6 @@ export default function LandingPage() {
                 </div>
               ))}
             </div>
-          </div>
-        </div>
-      </section>
-
-      {/* 8-in-1 Complete Showcase Grid */}
-      <section className="px-4 sm:px-6 py-14 md:py-20 bg-slate-950 border-t border-slate-800">
-        <div className="max-w-7xl mx-auto space-y-10">
-          <div className="text-center space-y-2">
-            <h2 className="text-2xl sm:text-4xl font-black text-white tracking-tight">
-              सभी 8 बिज़नेस वर्टिकल्स एक नज़र में
-            </h2>
-            <p className="text-xs sm:text-sm text-slate-400">
-              किसी भी कार्ड पर क्लिक करके सीधे उस मॉड्यूल को लाइव टेस्ट करें
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-            {Object.values(verticalsData).map((item) => {
-              const IconComp = item.icon;
-              return (
-                <div
-                  key={item.id}
-                  onClick={() => handleLaunchModule(item.id)}
-                  className="p-5 bg-slate-900 border border-slate-800 hover:border-purple-500 rounded-3xl transition duration-200 cursor-pointer space-y-3 hover:shadow-xl hover:shadow-purple-500/10 group flex flex-col justify-between"
-                >
-                  <div className="space-y-3">
-                    <div className={`w-12 h-12 rounded-2xl ${item.bgAccent} border ${item.borderAccent} flex items-center justify-center text-white group-hover:scale-110 transition shrink-0`}>
-                      <IconComp size={24} className={item.accent} />
-                    </div>
-                    <h3 className="font-black text-sm text-white">{item.name}</h3>
-                    <p className="text-xs text-slate-400 line-clamp-3 leading-relaxed">
-                      {item.tagline}
-                    </p>
-                  </div>
-
-                  <span className={`text-xs font-bold ${item.accent} flex items-center gap-1 pt-2 border-t border-slate-800`}>
-                    स्क्रीन खोलें <ArrowRight size={13} />
-                  </span>
-                </div>
-              );
-            })}
           </div>
         </div>
       </section>

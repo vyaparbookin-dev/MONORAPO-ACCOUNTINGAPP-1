@@ -10,6 +10,7 @@ const partySchema = new mongoose.Schema({
   mobileNumber: { type: String, default: "" },
   alternatePhone: String,
   address: { type: String, default: "Local" },
+  village: { type: String, default: "" },
   city: String,
   state: String,
   pincode: String,

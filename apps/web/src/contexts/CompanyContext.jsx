@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import api from '../services/api';
+import { getTabAuthItem, setTabAuthSession } from '@repo/shared';
 
 const CompanyContext = createContext();
 
@@ -105,6 +106,10 @@ export const CompanyProvider = ({ children }) => {
 
   useEffect(() => {
     const checkAndFetch = () => {
+      // Do NOT let another tab's login/logout overwrite a tab that already holds its own locked session
+      if (typeof sessionStorage !== "undefined" && sessionStorage.getItem("vb_tab_token")) {
+        return;
+      }
       fetchCompanies();
     };
 
@@ -122,7 +127,7 @@ export const CompanyProvider = ({ children }) => {
       fetchCompanies();
     };
 
-    checkAndFetch();
+    fetchCompanies();
     window.addEventListener("storage", checkAndFetch);
     window.addEventListener("vb-auth-changed", handleAuthChanged);
     return () => {
@@ -133,18 +138,19 @@ export const CompanyProvider = ({ children }) => {
 
   const fetchCompanies = async () => {
     try {
-      const token = localStorage.getItem("authToken") || localStorage.getItem("token");
+      const token = getTabAuthItem("authToken") || getTabAuthItem("token");
       const isRealUser = token && !token.includes("demo_guest");
 
       // 🛡️ Authenticated real users should NEVER be in demo/guest mode
       if (isRealUser) {
         try {
+          setTabAuthSession({ isGuest: false });
           localStorage.removeItem("isDemoActive");
           localStorage.removeItem("isGuestMode");
         } catch (e) {}
       }
 
-      const isGuestMode = !isRealUser && localStorage.getItem("isGuestMode") === "true";
+      const isGuestMode = !isRealUser && getTabAuthItem("isGuestMode") === "true";
       const isDemoActive = !isRealUser && localStorage.getItem("isDemoActive") === "true";
       const isDemoGuest = token && token.includes("demo_guest");
 
@@ -180,11 +186,11 @@ export const CompanyProvider = ({ children }) => {
         const candidateCompanies = realCompanies.length > 0 ? realCompanies : serverCompanies;
         setCompanies(candidateCompanies);
 
-        // Priority: 1. Explicit active switch in localStorage (if owned), 2. user.companyId, 3. first owned company
-        const explicitSelectedId = String(localStorage.getItem("selectedCompany") || localStorage.getItem("companyId") || "").trim();
+        // Priority: 1. Explicit active switch in tab/localStorage (if owned), 2. user.companyId, 3. first owned company
+        const explicitSelectedId = String(getTabAuthItem("selectedCompany") || getTabAuthItem("companyId") || "").trim();
         let userDefaultCoId = "";
         try {
-          const userStr = localStorage.getItem("user");
+          const userStr = getTabAuthItem("user");
           if (userStr) {
             const u = JSON.parse(userStr);
             if (u.companyId) userDefaultCoId = String(u.companyId).trim();
@@ -202,6 +208,7 @@ export const CompanyProvider = ({ children }) => {
 
         setSelectedCompany(matchedCo);
         const resolvedId = String(matchedCo._id || matchedCo.id || "");
+        setTabAuthSession({ companyId: resolvedId });
         localStorage.setItem("companyId", resolvedId);
         localStorage.setItem("selectedCompany", resolvedId);
       } else {
@@ -224,6 +231,7 @@ export const CompanyProvider = ({ children }) => {
 
     setSelectedCompany(fullCompany);
     if (coId) {
+      setTabAuthSession({ companyId: String(coId) });
       localStorage.setItem("companyId", String(coId));
       localStorage.setItem("selectedCompany", String(coId));
       try {

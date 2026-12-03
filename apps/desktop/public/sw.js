@@ -111,7 +111,7 @@ self.addEventListener('fetch', (event) => {
   if (isDocumentRequest) {
     event.respondWith(
       fetch(new Request(req.url, { cache: 'no-store' }))
-        .then((networkResponse) => {
+        .then(async (networkResponse) => {
           if (networkResponse && networkResponse.status === 200) {
             const clone1 = networkResponse.clone();
             const clone2 = clone1.clone();
@@ -121,6 +121,11 @@ self.addEventListener('fetch', (event) => {
                 cache.put('/index.html', clone2).catch(() => {});
               }
             }).catch(() => {});
+            return networkResponse;
+          }
+          if (networkResponse && networkResponse.status >= 500) {
+            const cachedShell = (await caches.match('/index.html')) || (await caches.match(req)) || (await caches.match('/'));
+            if (cachedShell) return cachedShell;
           }
           return networkResponse;
         })

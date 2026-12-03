@@ -114,6 +114,10 @@ export default function LoginScreen() {
     localStorage.setItem("selectedCompany", "6a8314470d93e58ad0920950");
     localStorage.setItem("isGuestMode", "true");
     localStorage.setItem("isDemoActive", "true");
+    sessionStorage.setItem("vb_tab_isGuest", "true");
+    sessionStorage.setItem("vb_tab_token", "demo_guest_token_2026_valid");
+    sessionStorage.setItem("vb_tab_user", JSON.stringify(demoUser));
+    sessionStorage.setItem("vb_tab_companyId", "6a8314470d93e58ad0920950");
     
     const target = window.innerWidth < 768 ? "/m" : "/dashboard";
     window.location.href = target;

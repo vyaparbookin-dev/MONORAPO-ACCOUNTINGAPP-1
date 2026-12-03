@@ -67,7 +67,7 @@ import * as XLSX from "xlsx";
 import { useNavigate } from "react-router-dom";
 import { useCompany } from "../../contexts/CompanyContext";
 import api from "../../services/api";
-import { readLocalJson, writeLocalJson } from "@repo/shared";
+import { readLocalJson, writeLocalJson, isPersonalGharKharchExpense, summarizeExpenseBuckets, toExpenseLocalDateKey } from "@repo/shared";
 import PagarBookHub from "../../components/PagarBookHub";
 import MobileDayBookModal from "../../components/mobile/MobileDayBookModal";
 import MobileProfitLossModal from "../../components/mobile/MobileProfitLossModal";
@@ -89,7 +89,21 @@ import { speakUpiPayment, playPaymentChime } from "../../utils/soundBox";
 import { storageManager, normalizePartyKey } from "../../services/storageManager";
 import SmartPdfBillModal from "../../components/SmartPdfBillModal";
 import { compressImageFile, persistPhotoToLocalCache, savePhotosToIndexedDB, getPhotosFromIndexedDB, removePhotoFromIndexedDB, getWebSafeImageUrl, getPersistedPhotos, isPdfUrl } from "../../utils/photoStorage";
-import { formatCompanyContactsWhatsApp, getCompanyBrandInfo, restoreAuthSessionSync, restoreAuthSessionAsync, clearAuthSession, findSmartHardwareMatch } from "@repo/shared";
+import {
+  formatCompanyContactsWhatsApp,
+  getCompanyBrandInfo,
+  restoreAuthSessionSync,
+  restoreAuthSessionAsync,
+  clearAuthSession,
+  getTabAuthItem,
+  findSmartHardwareMatch,
+  extractCategoryOptions,
+  extractGroupOptions,
+  extractBrandOptions,
+  filterCatalogProducts,
+  getProductBrand,
+  getProductGroup,
+} from "@repo/shared";
 
 // 🛡️ Blacklist of generic tokens that must NEVER be used to suppress transactions
 const GENERIC_BLACKLIST_WORDS = new Set(["pay", "rec", "pur", "pay-entry", "rec-entry", "opening", "bill", "null", "undefined", "undefined_undefined", "nan", "0", ""]);
@@ -296,7 +310,7 @@ function MobileVyaparAppContent() {
 
   const [user, setUser] = useState(() => {
     try {
-      const u = localStorage.getItem("user") || localStorage.getItem("auth_user");
+      const u = getTabAuthItem("user") || localStorage.getItem("auth_user");
       return u ? JSON.parse(u) : null;
     } catch (e) {
       return null;
@@ -310,13 +324,13 @@ function MobileVyaparAppContent() {
     let active = true;
     const ensureSession = async () => {
       restoreAuthSessionSync();
-      let token = localStorage.getItem("token") || localStorage.getItem("authToken");
-      let storedUser = localStorage.getItem("user") || localStorage.getItem("auth_user");
+      let token = getTabAuthItem("token") || getTabAuthItem("authToken");
+      let storedUser = getTabAuthItem("user") || localStorage.getItem("auth_user");
       if (!token || token === "null" || token === "undefined" || !storedUser) {
         await restoreAuthSessionAsync();
         if (!active) return;
-        token = localStorage.getItem("token") || localStorage.getItem("authToken");
-        storedUser = localStorage.getItem("user") || localStorage.getItem("auth_user");
+        token = getTabAuthItem("token") || getTabAuthItem("authToken");
+        storedUser = getTabAuthItem("user") || localStorage.getItem("auth_user");
       }
       if (!token || token === "null" || token === "undefined") {
         navigate("/login", { replace: true });
@@ -329,7 +343,7 @@ function MobileVyaparAppContent() {
     ensureSession();
 
     // Sync companyId with selectedCompany or valid user company — NEVER assign primary company to other real users
-    const isGuestSession = localStorage.getItem("isGuestMode") === "true" || (localStorage.getItem("authToken") || localStorage.getItem("token") || "").includes("demo_guest");
+    const isGuestSession = getTabAuthItem("isGuestMode") === "true" || (getTabAuthItem("authToken") || getTabAuthItem("token") || "").includes("demo_guest");
     const currentCo = localStorage.getItem("selectedCompany") || localStorage.getItem("companyId");
     if (!currentCo || currentCo === "demo_company_guest" || currentCo === "my_primary_company" || currentCo === "undefined" || currentCo === "null" || currentCo.startsWith("demo_") || currentCo.startsWith("custom_co_")) {
       if (selectedCompany?._id && !selectedCompany._id.startsWith("demo_")) {
@@ -443,6 +457,9 @@ function MobileVyaparAppContent() {
   const [billPageNo, setBillPageNo] = useState("");
   const [billPaymentMode, setBillPaymentMode] = useState("CASH"); // CASH, UDHAR, UPI
   const [billCart, setBillCart] = useState([]);
+  const [billCatFilter, setBillCatFilter] = useState("");
+  const [billGroupFilter, setBillGroupFilter] = useState("");
+  const [billBrandFilter, setBillBrandFilter] = useState("");
   const [itemSearchTerm, setItemSearchTerm] = useState("");
   const [showItemSuggestions, setShowItemSuggestions] = useState(false);
   const [showPartySuggestions, setShowPartySuggestions] = useState(false);
@@ -1035,7 +1052,9 @@ function MobileVyaparAppContent() {
   const [newPartyName, setNewPartyName] = useState("");
   const [newPartyPhone, setNewPartyPhone] = useState("");
   const [newPartyAltPhone, setNewPartyAltPhone] = useState("");
+  const [newPartyVillage, setNewPartyVillage] = useState("");
   const [newPartyAddress, setNewPartyAddress] = useState("");
+  const [partyVillageFilter, setPartyVillageFilter] = useState("all");
   const [newPartyBalance, setNewPartyBalance] = useState("0");
   const [newPartyOpeningBalanceDate, setNewPartyOpeningBalanceDate] = useState("");
   const [newPartyType, setNewPartyType] = useState("customer");
@@ -1180,10 +1199,12 @@ function MobileVyaparAppContent() {
           res.data.channels?.billing?.qrDataUrl ||
           res.data.channels?.recovery?.qrDataUrl ||
           res.data.channels?.marketing?.qrDataUrl || null;
+        const nextStatus = isConn ? 'CONNECTED' : (res.data.status || 'DISCONNECTED');
+        const clearStaleQr = nextStatus === 'PAIRING' || nextStatus === 'FAILED' || isConn;
         setWaStatus(prev => ({
           isConnected: isConn,
-          status: isConn ? 'CONNECTED' : (res.data.status || 'DISCONNECTED'),
-          qrDataUrl: incomingQr || (res.data.status === 'FAILED' ? null : prev.qrDataUrl) || null,
+          status: nextStatus,
+          qrDataUrl: incomingQr || (clearStaleQr ? null : prev.qrDataUrl) || null,
           userPhone: effPhone || prev.userPhone || null,
           error: isConn ? null : (res.data.error || null)
         }));
@@ -1198,7 +1219,7 @@ function MobileVyaparAppContent() {
   useEffect(() => {
     let timer = null;
     if (showWhatsAppModal && !waStatus.isConnected) {
-      timer = setInterval(fetchWhatsAppStatus, 2500);
+      timer = setInterval(fetchWhatsAppStatus, 1500);
     }
     return () => {
       if (timer) clearInterval(timer);
@@ -1208,7 +1229,7 @@ function MobileVyaparAppContent() {
   const handleOpenWhatsAppModal = () => {
     setShowWhatsAppModal(true);
     if (!waStatus.isConnected) {
-      const needsFresh = waStatus.status === 'FAILED' || !waStatus.qrDataUrl;
+      const needsFresh = waStatus.status === 'FAILED' || (!waStatus.qrDataUrl && waStatus.status !== 'PAIRING');
       handleStartWhatsAppSession(needsFresh);
     }
   };
@@ -1932,48 +1953,8 @@ function MobileVyaparAppContent() {
   const [loadingGharKharch, setLoadingGharKharch] = useState(false);
   const [showWealthTrackerModal, setShowWealthTrackerModal] = useState(false);
 
-  // Helper to reliably separate Drawings (Ghar Kharch) from Operating (Dukaan Kharch)
-  const isPersonalExpense = (e) => {
-    if (!e) return false;
-    const t = String(e.expenseType || '').toLowerCase();
-    const c = String(e.category || '').toLowerCase();
-    const tit = String(e.title || '').toLowerCase();
-    const desc = String(e.description || e.notes || '').toLowerCase();
-    const mem = String(e.familyMember || e.member || '').trim();
-
-    // Explicit drawings / personal
-    if (t === 'drawings' || t === 'ghar_kharch' || t === 'personal') {
-      return true;
-    }
-
-    // 🛑 Staff Salary / Advance / Bonus & Operating Shop Expenses are ALWAYS Shop Expenses (NEVER Personal/Ghar Kharch)
-    if (c === 'salary' || c === 'स्टाफ सैलरी' || e.staffId || e.staffTransactionId ||
-        tit.includes('वेतन भुगतान') || tit.includes('स्टाफ वेतन') || tit.includes('स्टाफ एडवांस') || tit.includes('स्टाफ बोनस')) {
-      return false;
-    }
-
-    // 🛑 If assigned to a family member (not Admin/Shop), it is ALWAYS Personal / Drawings!
-    if (mem && mem.toLowerCase() !== 'admin' && mem.toLowerCase() !== 'shop') {
-      return true;
-    }
-
-    // 🛑 Vendor / Supplier / Wholesale payments must NEVER be treated as personal / house expense!
-    if (tit.includes('vendor') || tit.includes('vender') || tit.includes('सप्लायर') || tit.includes('वेंडर') || tit.includes('व्यापारी') ||
-        desc.includes('vendor') || desc.includes('vender') || desc.includes('सप्लायर') || desc.includes('वेंडर') || desc.includes('व्यापारी') ||
-        c.includes('सप्लायर') || c.includes('वेंडर') || c.includes('व्यापारी') ||
-        c.includes('बिजनेस') || tit.includes('बिजनेस') || c.includes('मजदूरी') ||
-        /\b(dukan|shop|store)\b/i.test(tit) || /\b(dukan|shop|store)\b/i.test(desc)) {
-      return false;
-    }
-
-    if (t === 'operating' || t === 'business') {
-      return false;
-    }
-
-    return c.includes('घर खर्च') || c.includes('family') || c.includes('personal') ||
-           c.includes('घरेलू') || c.includes('पेट्रोल') || c.includes('वाहन') || c.includes('दवाई') || c.includes('राशन') || c.includes('स्कूल') || c.includes('कपड़े') ||
-           tit.includes('घर खर्च') || tit.includes('servicing') || tit.includes('सर्विसिंग');
-  };
+  // Unified shared classifier for Drawings (Ghar Kharch) vs Operating (Dukaan Kharch)
+  const isPersonalExpense = isPersonalGharKharchExpense;
 
   const shopExpensesOnly = (gharKharchList || []).filter(e => !isPersonalExpense(e));
   const familyDrawingsOnly = (gharKharchList || []).filter(e => isPersonalExpense(e));
@@ -2253,22 +2234,24 @@ function MobileVyaparAppContent() {
         }
       } catch (e) {}
 
-      const [res1, res2] = await Promise.allSettled([
-        api.get("/api/expenses?limit=1000"),
-        api.get("/api/expenses/ghar-kharch-summary")
-      ]);
+      const res1 = await api.get("/api/expenses?limit=1000").then(
+        value => ({ status: "fulfilled", value }),
+        reason => ({ status: "rejected", reason })
+      );
 
       let serverList = [];
+      let fetchedAllExpensesOk = false;
       if (res1.status === "fulfilled" && res1.value) {
         const v = res1.value;
-        const list = v?.expenses || v?.recentExpenses || v?.data?.expenses || v?.data?.recentExpenses || (Array.isArray(v?.data) ? v.data : (Array.isArray(v) ? v : []));
-        if (Array.isArray(list) && list.length > 0) {
+        const list = v?.expenses || v?.recentExpenses || v?.data?.expenses || v?.data?.recentExpenses || (Array.isArray(v?.data) ? v.data : (Array.isArray(v) ? v : null));
+        if (Array.isArray(list)) {
           serverList = list;
+          fetchedAllExpensesOk = true;
         }
       }
-      if (serverList.length === 0 && res2.status === "fulfilled" && res2.value) {
-        const v = res2.value;
-        const list = v?.recentExpenses || v?.expenses || v?.data?.recentExpenses || v?.data?.expenses || (Array.isArray(v?.data) ? v.data : (Array.isArray(v) ? v : []));
+      if (!fetchedAllExpensesOk) {
+        const res2 = await api.get("/api/expenses/ghar-kharch-summary").catch(() => null);
+        const list = res2?.recentExpenses || res2?.expenses || res2?.data?.recentExpenses || res2?.data?.expenses || (Array.isArray(res2?.data) ? res2.data : (Array.isArray(res2) ? res2 : []));
         if (Array.isArray(list) && list.length > 0) {
           serverList = list;
         }
@@ -2278,11 +2261,15 @@ function MobileVyaparAppContent() {
       const unsyncedLocal = (Array.isArray(localList) ? localList : []).filter(item => {
         const idStr = String(item._id || item.id || "");
         if (!idStr.startsWith("exp_") && !idStr.startsWith("temp_")) return false;
+        const iTitle = String(item.title || "").trim().toLowerCase();
+        const iAmt = Number(item.amount || 0);
+        const iDate = toExpenseLocalDateKey(item.date || item.createdAt);
         const isSynced = (serverList || []).some(s => {
           if ((s._id || s.id) === (item._id || item.id)) return true;
           const sTitle = String(s.title || "").trim().toLowerCase();
           const sAmt = Number(s.amount || 0);
-          return sTitle === String(item.title || "").trim().toLowerCase() && Math.abs(sAmt - Number(item.amount || 0)) < 0.01;
+          const sDate = toExpenseLocalDateKey(s.date || s.createdAt);
+          return sTitle === iTitle && Math.abs(sAmt - iAmt) < 0.01 && (!iDate || !sDate || sDate === iDate);
         });
         return !isSynced;
       });
@@ -2839,28 +2826,9 @@ function MobileVyaparAppContent() {
       const targetTitle = targetItem ? String(targetItem.title || "").trim().toLowerCase() : "";
       const targetAmt = targetItem ? Number(targetItem.amount || 0).toFixed(2) : "";
 
-      // 1. Immediately wipe from localStorage
-      try {
-        const stored = localStorage.getItem("vb_local_expenses");
-        if (stored) {
-          const list = JSON.parse(stored);
-          const updated = list.filter(k => {
-            const matchId = (k._id || k.id) === id || k.id === id || k._id === id;
-            if (matchId) return false;
-            if (targetItem && (String(k._id || "").startsWith("exp_") || String(k.id || "").startsWith("exp_"))) {
-              const kTitle = String(k.title || "").trim().toLowerCase();
-              const kAmt = Number(k.amount || 0).toFixed(2);
-              if (kTitle === targetTitle && kAmt === targetAmt) return false;
-            }
-            return true;
-          });
-          const cleanList = deduplicateExpenses(updated);
-          localStorage.setItem("vb_local_expenses", JSON.stringify(cleanList));
-        }
-      } catch (e) {}
-
-      // 2. Wipe from React state immediately
-      setGharKharchList(prev => deduplicateExpenses(prev.filter(k => {
+      // 1 & 2. Wipe from StorageManager + localStorage + React state immediately
+      const currentCoId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "default").trim();
+      const filterRemaining = (arr) => deduplicateExpenses((Array.isArray(arr) ? arr : []).filter(k => {
         const matchId = (k._id || k.id) === id || k.id === id || k._id === id;
         if (matchId) return false;
         if (targetItem && (String(k._id || "").startsWith("exp_") || String(k.id || "").startsWith("exp_"))) {
@@ -2869,10 +2837,18 @@ function MobileVyaparAppContent() {
           if (kTitle === targetTitle && kAmt === targetAmt) return false;
         }
         return true;
-      })));
+      }));
+
+      setGharKharchList(prev => {
+        const cleanList = filterRemaining(prev);
+        try {
+          storageManager.saveExpenses(currentCoId, cleanList);
+        } catch (e) {}
+        return cleanList;
+      });
 
       // 3. Delete from backend database
-      await api.delete(`/expenses/${id}`).catch(err => console.warn("Backend delete error:", err));
+      await api.delete(`/api/expenses/${id}`).catch(err => console.warn("Backend delete error:", err));
       alert("✅ खर्च सफलतापूर्वक हमेशा के लिए डिलीट हो गया!");
     } catch (err) {
       console.error(err);
@@ -4033,11 +4009,13 @@ function MobileVyaparAppContent() {
       }
 
       const trimmedName = newPartyName.trim();
-      const trimmedAddr = newPartyAddress.trim() || "Local";
+      const trimmedVillage = newPartyVillage.trim();
+      const trimmedAddr = newPartyAddress.trim() || trimmedVillage || "Local";
 
-      // ⚠️ Check duplicate party: same name and same address
+      // ⚠️ Check duplicate party: same name, address & village
       const normName = trimmedName.toLowerCase();
       const normAddr = trimmedAddr.toLowerCase();
+      const normVil = trimmedVillage.toLowerCase();
       const currentEditId = editingParty ? (editingParty._id || editingParty.id) : null;
 
       const isDuplicate = parties.some(p => {
@@ -4045,7 +4023,8 @@ function MobileVyaparAppContent() {
         if (currentEditId && String(pId) === String(currentEditId)) return false;
         const existingName = (p.name || "").trim().toLowerCase();
         const existingAddr = (p.address || "Local").trim().toLowerCase();
-        return existingName === normName && existingAddr === normAddr;
+        const existingVil = (p.village || p.city || "").trim().toLowerCase();
+        return existingName === normName && existingAddr === normAddr && (!normVil || !existingVil || existingVil === normVil);
       });
 
       if (isDuplicate) {
@@ -4064,6 +4043,8 @@ function MobileVyaparAppContent() {
         currentBalance: signedBal,
         balanceType: signedBal < 0 ? "PAY" : "RECEIVE",
         partyType: newPartyType || "customer",
+        village: trimmedVillage,
+        city: trimmedVillage,
         address: trimmedAddr
       };
 
@@ -4096,6 +4077,8 @@ function MobileVyaparAppContent() {
           balanceType: signedBal < 0 ? "PAY" : "RECEIVE",
           balanceDir: newPartyBalanceDir,
           partyType: newPartyType || "customer",
+          village: trimmedVillage,
+          city: trimmedVillage,
           address: trimmedAddr
         };
 
@@ -4128,6 +4111,8 @@ function MobileVyaparAppContent() {
           balanceType: payload.balanceType,
           type: payload.partyType,
           partyType: payload.partyType,
+          village: payload.village,
+          city: payload.city,
           address: payload.address,
         };
 
@@ -4173,6 +4158,8 @@ function MobileVyaparAppContent() {
           balanceType: payload.balanceType,
           type: payload.partyType,
           partyType: payload.partyType,
+          village: payload.village,
+          city: payload.city,
           address: payload.address,
           creditLimit: 0,
           notes: "",
@@ -4217,6 +4204,7 @@ function MobileVyaparAppContent() {
       setNewPartyAltPhone("");
       setNewPartyBalance("0");
       setNewPartyOpeningBalanceDate("");
+      setNewPartyVillage("");
       setNewPartyAddress("");
       setNewPartyType("customer");
       setNewPartyBalanceDir("positive");
@@ -4244,6 +4232,7 @@ function MobileVyaparAppContent() {
     setNewPartyName(party.name || "");
     setNewPartyPhone(party.phone || party.mobileNumber || "");
     setNewPartyAltPhone(party.alternatePhone || party.alternate_phone || "");
+    setNewPartyVillage(party.village || party.city || "");
     setNewPartyAddress(party.address || "");
     const pType = party.type || party.partyType || "customer";
     setNewPartyType(pType);
@@ -6722,8 +6711,9 @@ function MobileVyaparAppContent() {
 
         setGharKharchList(prev => [freightExpDoc, ...(prev || [])]);
         try {
+          const currentCoId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "default").trim();
           const storedExps = JSON.parse(localStorage.getItem('vb_local_expenses') || '[]');
-          localStorage.setItem('vb_local_expenses', JSON.stringify([freightExpDoc, ...storedExps]));
+          storageManager.saveExpenses(currentCoId, [freightExpDoc, ...(Array.isArray(storedExps) ? storedExps : [])]);
         } catch (e) {}
       }
 
@@ -8110,6 +8100,7 @@ function MobileVyaparAppContent() {
     { id: "partywise", title: "👥 Party-Wise Sales Report", desc: "Customer Sales Breakdown", path: "/reports/partywise", category: "Sales", color: "text-blue-600 bg-blue-50" },
     { id: "itemwise", title: "📦 Item-Wise Sales Report", desc: "Top Selling Stock Items", path: "/reports/itemwise", category: "Sales", color: "text-teal-600 bg-teal-50" },
     { id: "billwise", title: "🧾 Bill-Wise Profit Register", desc: "Margin & Profit per Bill", path: "/reports/billwise", category: "Sales", color: "text-slate-700 bg-slate-100" },
+    { id: "sitewise", title: "🏗️ पार्टी व साइट-वाइज़ रिपोर्ट (Site-wise)", desc: "हर पार्टी के नाम के अंदर उसकी सभी साइट्स का हिसाब", path: "/reports/sitewise", category: "Sales", color: "text-amber-600 bg-amber-50" },
     { id: "supplier_ledger", title: "🏢 Supplier Ledger (Purchase)", desc: "Vendor Accounts & Purchases", path: "/reports/supplier-ledger", category: "Purchase", color: "text-rose-600 bg-rose-50" },
     { id: "stock_aging", title: "⏳ Aging Report (Udhar Analysis)", desc: "Overdue Credit Days", path: "/reports/aging", category: "Udhar", color: "text-orange-600 bg-orange-50" },
     { id: "stock_alert", title: "⚠️ Low Stock & Reorder Alert", desc: "Items Below Minimum Limit", path: "/inventory", category: "Stock", color: "text-red-600 bg-red-50" },
@@ -8126,10 +8117,26 @@ function MobileVyaparAppContent() {
     { id: "ai_advisor", title: "🤖 AI मुनीम जी (Smart Insights)", desc: "AI Health Score & Predictions", path: "/ai-advisor", category: "AI", color: "text-purple-600 bg-purple-100" }
   ];
 
-  // Filter 1600+ items live by search
-  const filteredProducts = items.filter(it => 
-    String(it?.name || '').toLowerCase().includes(String(itemSearchTerm || '').toLowerCase())
-  ).slice(0, 8); // Top 8 matches for speed
+  // Category -> Group -> Brand -> Search cascading options for Mobile Quick Bill
+  const billCatOptions = useMemo(() => extractCategoryOptions(items), [items]);
+  const billGroupOptions = useMemo(() => extractGroupOptions(items, billCatFilter), [items, billCatFilter]);
+  const billBrandOptions = useMemo(
+    () => extractBrandOptions(items, billCatFilter, billGroupFilter),
+    [items, billCatFilter, billGroupFilter]
+  );
+
+  // Filter 1600+ items live by Category -> Group -> Brand -> Search
+  const filteredProducts = useMemo(
+    () =>
+      filterCatalogProducts(items, {
+        category: billCatFilter,
+        group: billGroupFilter,
+        brand: billBrandFilter,
+        search: itemSearchTerm,
+        limit: 24,
+      }),
+    [items, billCatFilter, billGroupFilter, billBrandFilter, itemSearchTerm]
+  );
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] text-[#0F172A] font-sans pb-28 select-none">
@@ -8947,14 +8954,14 @@ function MobileVyaparAppContent() {
               const curYm = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
               const curMonthName = now.toLocaleDateString("hi-IN", { month: "short" });
 
-              const thisMonthDrawings = (familyDrawingsOnly || []).filter(it => {
-                const d = parseAnyDate(it.date || it.createdAt);
-                if (!d) return false;
-                return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` === curYm;
-              });
-              const thisMonthVal = thisMonthDrawings.reduce((s, it) => s + (Number(it.amount) || 0), 0);
-              const totalFamilyVal = (familyDrawingsOnly || []).reduce((s, it) => s + (Number(it.amount) || 0), 0);
-              const totalAllExpensesVal = (gharKharchList || []).reduce((s, it) => s + (Number(it.amount) || 0), 0);
+              const {
+                totalAllGiven: totalAllExpensesVal,
+                totalFamilyGiven: totalFamilyVal,
+                totalShopGiven: totalShopVal,
+                givenCount,
+                familyGivenCount,
+                shopGivenCount
+              } = summarizeExpenseBuckets(gharKharchList || []);
               return (
                 <div className="p-3.5 bg-gradient-to-r from-amber-500/15 via-orange-500/10 to-amber-500/15 border border-amber-500/30 rounded-2xl flex justify-between items-center shadow-xs hover:border-amber-400 transition">
                   <div 
@@ -8977,8 +8984,8 @@ function MobileVyaparAppContent() {
                         </span>
                       </div>
                       <p className="text-[10px] text-amber-800 font-medium">
-                        {(gharKharchList || []).length > 0 
-                          ? `कुल ${(gharKharchList || []).length} खर्चे दर्ज • घर खर्च: ₹ ${totalFamilyVal.toLocaleString('en-IN')} (${(familyDrawingsOnly || []).length}) • दुकान: ₹ ${(totalAllExpensesVal - totalFamilyVal).toLocaleString('en-IN')}`
+                        {givenCount > 0 
+                          ? `कुल ${givenCount} खर्चे • घर खर्च: ₹ ${totalFamilyVal.toLocaleString('en-IN')} (${familyGivenCount}) • दुकान: ₹ ${totalShopVal.toLocaleString('en-IN')} (${shopGivenCount})`
                           : 'राशन, दवाई, बिजली, स्कूल फीस व फैमिली खर्च'}
                       </p>
                     </div>
@@ -9495,13 +9502,19 @@ function MobileVyaparAppContent() {
             return Math.abs(bal) <= 0.01;
           }).length;
 
+          const getPartyVilVal = (p) => String(p?.village || p?.city || (p?.address && p.address !== 'Local' ? p.address : '') || '').trim();
+          const uniqueMobileVillages = Array.from(new Set(deduplicatedParties.map(getPartyVilVal).filter(Boolean))).sort((a, b) => a.localeCompare(b));
+
           const filteredParties = deduplicatedParties.filter(p => {
+            const matchesVillage = partyVillageFilter === "all" || getPartyVilVal(p).toLowerCase() === partyVillageFilter.toLowerCase();
+            if (!matchesVillage) return false;
             const hasSearch = searchQuery && searchQuery.trim().length > 0;
             const q = (searchQuery || '').toLowerCase().trim();
             const matchesSearch = !hasSearch || 
               String(p?.name || '').toLowerCase().includes(q) || 
               String(p?.phone || p?.mobileNumber || '').includes(q) ||
               String(p?.alternatePhone || p?.alternate_phone || '').includes(q) ||
+              String(p?.village || p?.city || '').toLowerCase().includes(q) ||
               String(p?.address || '').toLowerCase().includes(q);
 
             const pType = (p?.type || p?.partyType || 'customer').toLowerCase();
@@ -9593,15 +9606,29 @@ function MobileVyaparAppContent() {
                 </div>
               </div>
 
-              <div className="relative">
-                <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={15} />
-                <input 
-                  type="text" 
-                  placeholder="पार्टी का नाम या मोबाइल नंबर खोजें..." 
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  className="w-full pl-9 pr-3 py-2.5 bg-white border border-slate-200 rounded-xl text-xs text-[#0F172A] outline-none focus:border-[#4338CA]"
-                />
+              <div className="flex gap-2">
+                <div className="relative flex-1">
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={15} />
+                  <input 
+                    type="text" 
+                    placeholder="नाम, मोबाइल, गाँव या पता खोजें..." 
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    className="w-full pl-9 pr-3 py-2.5 bg-white border border-slate-200 rounded-xl text-xs text-[#0F172A] outline-none focus:border-[#4338CA]"
+                  />
+                </div>
+                {uniqueMobileVillages.length > 0 && (
+                  <select
+                    value={partyVillageFilter}
+                    onChange={(e) => setPartyVillageFilter(e.target.value)}
+                    className="px-2.5 py-2 bg-white border border-slate-200 rounded-xl text-[11px] font-bold text-slate-700 outline-none focus:border-[#4338CA] max-w-[140px]"
+                  >
+                    <option value="all">🏘️ सभी गाँव ({uniqueMobileVillages.length})</option>
+                    {uniqueMobileVillages.map(v => (
+                      <option key={v} value={v}>🏘️ {v}</option>
+                    ))}
+                  </select>
+                )}
               </div>
 
               {/* Filter Tabs: All / To Collect / To Pay / Settled / Customer / Supplier / Personal */}
@@ -9731,7 +9758,12 @@ function MobileVyaparAppContent() {
                               <span className="text-[10px] text-slate-400">, {p.alternatePhone || p.alternate_phone}</span>
                             )}
                           </div>
-                          {p.address && p.address !== "Local" && (
+                          {(p.village || p.city) && (
+                            <div className="text-[10px] font-bold text-indigo-700 flex items-center gap-1">
+                              🏘️ {p.village || p.city}
+                            </div>
+                          )}
+                          {p.address && p.address !== "Local" && p.address !== (p.village || p.city) && (
                             <div className="text-[10px] text-slate-400 flex items-center gap-1">
                               📍 {p.address}
                             </div>
@@ -10133,6 +10165,8 @@ function MobileVyaparAppContent() {
                       setShowBalanceSheetModal(true);
                     } else if (r.path === 'trialbalance_modal' || r.id === 'trialbalance') {
                       setShowTrialBalanceModal(true);
+                    } else if (r.id === 'sitewise' || r.id === 'supplier_ledger') {
+                      navigate(r.path);
                     } else {
                       // Open native mobile report viewer modal
                       setActiveMobileReport({ type: r.id, title: r.title });
@@ -11164,21 +11198,80 @@ function MobileVyaparAppContent() {
               </div>
             </div>
 
-            {/* 🔍 LIVE INSTANT SEARCH FOR 1600+ ITEMS */}
-            <div className="relative space-y-1">
-              <label className="text-[11px] font-extrabold text-slate-700 block">🔍 अन्य सामान खोजें (1600+ Stock Catalog):</label>
+            {/* 🔍 CATEGORY -> GROUP -> BRAND -> SEARCH CATALOG PICKER */}
+            <div className="relative space-y-2 p-2.5 bg-indigo-50/60 border border-indigo-200 rounded-2xl">
+              <div className="flex items-center justify-between">
+                <label className="text-[11px] font-extrabold text-indigo-950 block">🔍 श्रेणी → ग्रुप → ब्रांड चुनकर सामान खोजें:</label>
+                {(billCatFilter || billGroupFilter || billBrandFilter || itemSearchTerm) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBillCatFilter("");
+                      setBillGroupFilter("");
+                      setBillBrandFilter("");
+                      setItemSearchTerm("");
+                    }}
+                    className="text-[10px] font-bold text-rose-600 hover:underline"
+                  >
+                    साफ़ करें
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-3 gap-1.5">
+                <select
+                  value={billCatFilter}
+                  onChange={(e) => {
+                    setBillCatFilter(e.target.value);
+                    setBillGroupFilter("");
+                    setBillBrandFilter("");
+                  }}
+                  className="p-1.5 bg-white border border-indigo-200 rounded-xl text-[10px] font-bold text-slate-800 outline-none"
+                >
+                  <option value="">1. श्रेणी ({billCatOptions.length})</option>
+                  {billCatOptions.map(c => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+
+                <select
+                  value={billGroupFilter}
+                  onChange={(e) => {
+                    setBillGroupFilter(e.target.value);
+                    setBillBrandFilter("");
+                  }}
+                  className="p-1.5 bg-white border border-indigo-200 rounded-xl text-[10px] font-bold text-slate-800 outline-none"
+                >
+                  <option value="">2. ग्रुप ({billGroupOptions.length})</option>
+                  {billGroupOptions.map(g => (
+                    <option key={g} value={g}>{g}</option>
+                  ))}
+                </select>
+
+                <select
+                  value={billBrandFilter}
+                  onChange={(e) => setBillBrandFilter(e.target.value)}
+                  className="p-1.5 bg-white border border-indigo-200 rounded-xl text-[10px] font-bold text-slate-800 outline-none"
+                >
+                  <option value="">3. ब्रांड ({billBrandOptions.length})</option>
+                  {billBrandOptions.map(b => (
+                    <option key={b} value={b}>{b}</option>
+                  ))}
+                </select>
+              </div>
+
               <div className="relative">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
                 <input 
                   type="text"
-                  placeholder="आइटम का नाम, साइज या बारकोड टाइप करें..."
+                  placeholder="आइटम का नाम, ब्रांड, साइज या बारकोड टाइप करें..."
                   value={itemSearchTerm}
                   onFocus={() => setShowItemSuggestions(true)}
                   onChange={(e) => {
                     setItemSearchTerm(e.target.value);
                     setShowItemSuggestions(true);
                   }}
-                  className="w-full pl-9 pr-8 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-[#0F172A] outline-none font-bold focus:border-[#4338CA]"
+                  className="w-full pl-9 pr-8 py-2 bg-white border border-slate-200 rounded-xl text-xs text-[#0F172A] outline-none font-bold focus:border-[#4338CA]"
                 />
                 {itemSearchTerm && (
                   <button 
@@ -11190,9 +11283,9 @@ function MobileVyaparAppContent() {
                 )}
               </div>
 
-              {/* Instant Search Suggestions Dropdown */}
-              {showItemSuggestions && itemSearchTerm.trim().length > 0 && (
-                <div className="absolute left-0 right-0 z-50 bg-white border border-slate-200 rounded-2xl shadow-2xl max-h-48 overflow-y-auto divide-y divide-slate-100">
+              {/* Instant Filtered Items List (when Category, Group, Brand or Search is active) */}
+              {(billCatFilter || billGroupFilter || billBrandFilter || (showItemSuggestions && itemSearchTerm.trim().length > 0)) && (
+                <div className="bg-white border border-slate-200 rounded-2xl shadow-lg max-h-48 overflow-y-auto divide-y divide-slate-100">
                   {filteredProducts.length === 0 ? (
                     <div className="p-3 text-center text-xs text-slate-500 font-bold space-y-2">
                       <div>कोई सामान नहीं मिला</div>
@@ -11202,7 +11295,7 @@ function MobileVyaparAppContent() {
                           onClick={() => {
                             const directItem = {
                               id: `custom_${Date.now()}`,
-                              name: itemSearchTerm.trim(),
+                              name: itemSearchTerm.trim() || "नया सामान",
                               salePrice: 0,
                               qty: 1,
                               unit: 'Pcs'
@@ -11225,22 +11318,28 @@ function MobileVyaparAppContent() {
                       </div>
                     </div>
                   ) : (
-                    filteredProducts.map(it => (
+                    filteredProducts.map(it => {
+                      const grp = getProductGroup(it);
+                      const br = getProductBrand(it);
+                      return (
                       <div 
                         key={it.id}
                         onClick={() => handleAddToCart(it)}
                         className="p-2.5 hover:bg-indigo-50 flex justify-between items-center cursor-pointer transition"
                       >
-                        <div>
-                          <div className="font-extrabold text-xs text-[#0F172A]">{it.name}</div>
-                          <div className="text-[10px] text-slate-400">स्टॉक: {it.stock} {it.unit}</div>
+                        <div className="min-w-0 flex-1 pr-2">
+                          <div className="font-extrabold text-xs text-[#0F172A] truncate">{it.name}</div>
+                          <div className="text-[10px] text-slate-400 truncate">
+                            {[it.category, grp, br].filter(Boolean).join(" • ")} • स्टॉक: {it.stock} {it.unit}
+                          </div>
                         </div>
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 shrink-0">
                           <span className="font-black text-xs text-[#059669]">₹{it.salePrice}</span>
                           <span className="px-2 py-1 bg-[#4338CA] text-white font-bold text-[10px] rounded-lg">+ जोड़ें</span>
                         </div>
                       </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
               )}
@@ -12576,7 +12675,9 @@ function MobileVyaparAppContent() {
                 return ym === gharKharchMonthFilter;
               });
 
-              const totalAmt = monthFilteredItems.reduce((s, it) => s + (Number(it.amount) || 0), 0);
+              const totalAmt = monthFilteredItems
+                .filter(it => it.transactionFlow !== "received")
+                .reduce((s, it) => s + (Number(it.amount) || 0), 0);
               const normalizeMemberLabel = (val) => {
                 const raw = String(val || "").trim();
                 if (!raw || /^(खुद\s*\(self\)|self\s*\(खुद\)|self|खुद)$/i.test(raw)) return "Self";
@@ -12584,10 +12685,12 @@ function MobileVyaparAppContent() {
               };
               const membersMap = {};
               if (currentTab === "drawings" || currentTab === "all") {
-                monthFilteredFamily.forEach(it => {
-                  const m = normalizeMemberLabel(it.familyMember);
-                  membersMap[m] = (membersMap[m] || 0) + (Number(it.amount) || 0);
-                });
+                monthFilteredFamily
+                  .filter(it => it.transactionFlow !== "received")
+                  .forEach(it => {
+                    const m = normalizeMemberLabel(it.familyMember);
+                    membersMap[m] = (membersMap[m] || 0) + (Number(it.amount) || 0);
+                  });
               }
               const uniqueMembers = Object.keys(membersMap);
 
@@ -13006,13 +13109,22 @@ function MobileVyaparAppContent() {
               onChange={(e) => setNewPartyAltPhone(e.target.value)}
               className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-[#0F172A] outline-none focus:border-[#4338CA]"
             />
-            <input 
-              type="text" 
-              placeholder="पता / शहर (Address)" 
-              value={newPartyAddress}
-              onChange={(e) => setNewPartyAddress(e.target.value)}
-              className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-[#0F172A] outline-none focus:border-[#4338CA]"
-            />
+            <div className="grid grid-cols-2 gap-2">
+              <input 
+                type="text" 
+                placeholder="🏘️ गाँव / शहर (Village)" 
+                value={newPartyVillage}
+                onChange={(e) => setNewPartyVillage(e.target.value)}
+                className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-[#0F172A] outline-none focus:border-[#4338CA]"
+              />
+              <input 
+                type="text" 
+                placeholder="📍 पूरा पता / वार्ड (Address)" 
+                value={newPartyAddress}
+                onChange={(e) => setNewPartyAddress(e.target.value)}
+                className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs text-[#0F172A] outline-none focus:border-[#4338CA]"
+              />
+            </div>
 
             {/* Opening Balance with direction */}
             <div className="space-y-1">
@@ -14989,6 +15101,12 @@ function MobileVyaparAppContent() {
                       <span className="w-2 h-2 bg-emerald-500 rounded-full animate-ping" />
                       {waStatus.status === 'INITIALIZING' ? '⏳ लॉगिन हो रहा है... फ़ोन चालू रखें' : 'स्कैन होने की प्रतीक्षा कर रहा है...'}
                     </div>
+                  </div>
+                ) : waStatus.status === 'PAIRING' ? (
+                  <div className="py-8 px-4 space-y-2.5 bg-emerald-50 border border-emerald-200 rounded-2xl">
+                    <div className="w-10 h-10 border-3 border-emerald-600 border-t-transparent rounded-full animate-spin mx-auto" />
+                    <p className="text-xs font-extrabold text-emerald-900">✅ QR स्कैन हो गया! लॉगिन लिंक हो रहा है...</p>
+                    <p className="text-[11px] text-emerald-700">कृपया 5-10 सेकंड प्रतीक्षा करें और फोन का WhatsApp खुला रखें।</p>
                   </div>
                 ) : waStatus.status === 'FAILED' || waStatus.error ? (
                   <div className="py-5 px-3 space-y-2.5 bg-amber-50 border border-amber-200 rounded-2xl">

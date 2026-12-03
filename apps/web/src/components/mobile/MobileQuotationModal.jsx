@@ -29,7 +29,18 @@ import {
   UserPlus
 } from "lucide-react";
 import api from "../../services/api";
-import { formatCompanyContactsWhatsApp, findSmartHardwareMatch, findHardwareCandidates, getCompanyBrandInfo } from "@repo/shared";
+import {
+  formatCompanyContactsWhatsApp,
+  findSmartHardwareMatch,
+  findHardwareCandidates,
+  getCompanyBrandInfo,
+  extractCategoryOptions,
+  extractGroupOptions,
+  extractBrandOptions,
+  filterCatalogProducts,
+  getProductGroup,
+  getProductBrand,
+} from "@repo/shared";
 import { compressImageFile } from "../../utils/photoStorage";
 
 export default function MobileQuotationModal({
@@ -56,8 +67,9 @@ export default function MobileQuotationModal({
   // Rate Tier State: 'A' (Retail), 'B' (Wholesale), 'C' (Special/Dealer)
   const [activeRateTier, setActiveRateTier] = useState("A");
 
-  // Category & Brand Filter State for adding products
+  // Category, Group & Brand Filter State for adding products
   const [selectedCategory, setSelectedCategory] = useState("");
+  const [selectedGroup, setSelectedGroup] = useState("");
   const [selectedBrand, setSelectedBrand] = useState("");
 
   // Form State
@@ -114,38 +126,26 @@ export default function MobileQuotationModal({
     fetchQuotations();
   }, []);
 
-  // Extract unique categories and brands from inventory
-  const categoriesList = useMemo(() => {
-    const set = new Set();
-    (inventoryItems || []).forEach((p) => {
-      if (p.category && String(p.category).trim()) set.add(String(p.category).trim());
-    });
-    return Array.from(set).sort();
-  }, [inventoryItems]);
+  // Extract unique categories, groups (sub-categories), and cascading brands from inventory
+  const categoriesList = useMemo(() => extractCategoryOptions(inventoryItems), [inventoryItems]);
+  const groupsList = useMemo(() => extractGroupOptions(inventoryItems, selectedCategory), [inventoryItems, selectedCategory]);
+  const brandsList = useMemo(
+    () => extractBrandOptions(inventoryItems, selectedCategory, selectedGroup),
+    [inventoryItems, selectedCategory, selectedGroup]
+  );
 
-  const brandsList = useMemo(() => {
-    const set = new Set();
-    (inventoryItems || []).forEach((p) => {
-      if (p.brand && String(p.brand).trim()) set.add(String(p.brand).trim());
-    });
-    return Array.from(set).sort();
-  }, [inventoryItems]);
-
-  // Filtered Products for Mobile Quick-Add
-  const filteredProducts = useMemo(() => {
-    return (inventoryItems || []).filter((p) => {
-      if (selectedCategory && p.category !== selectedCategory) return false;
-      if (selectedBrand && p.brand !== selectedBrand) return false;
-      if (itemSearchTerm.trim()) {
-        const term = itemSearchTerm.toLowerCase();
-        const nameMatch = String(p.name || "").toLowerCase().includes(term);
-        const codeMatch = String(p.barcode || p.sku || "").toLowerCase().includes(term);
-        const aliasMatch = Array.isArray(p.aliases) && p.aliases.some((a) => String(a).toLowerCase().includes(term));
-        if (!nameMatch && !codeMatch && !aliasMatch) return false;
-      }
-      return true;
-    }).slice(0, 20);
-  }, [inventoryItems, selectedCategory, selectedBrand, itemSearchTerm]);
+  // Filtered Products for Mobile Quick-Add (Category -> Group -> Brand -> Search)
+  const filteredProducts = useMemo(
+    () =>
+      filterCatalogProducts(inventoryItems, {
+        category: selectedCategory,
+        group: selectedGroup,
+        brand: selectedBrand,
+        search: itemSearchTerm,
+        limit: 30,
+      }),
+    [inventoryItems, selectedCategory, selectedGroup, selectedBrand, itemSearchTerm]
+  );
 
   // Filtered Quotations
   const filteredQuotations = useMemo(() => {
@@ -193,6 +193,7 @@ export default function MobileQuotationModal({
     setItems([]);
     setActiveRateTier("A");
     setSelectedCategory("");
+    setSelectedGroup("");
     setSelectedBrand("");
     setItemSearchTerm("");
     setShowItemSuggestions(false);
@@ -762,10 +763,11 @@ export default function MobileQuotationModal({
     }
   };
 
-  // WhatsApp Share Formatting
-  const handleShareWhatsApp = (quo) => {
+  // WhatsApp Share Formatting (Baileys Direct + wa.me Fallback)
+  const handleShareWhatsApp = async (quo) => {
     const qNo = quo.quotationNumber || "QUO";
-    const cName = quo.customerName || quo.partyId?.name || "ग्राहक";
+    const cName = (quo.customerName || customerName || quo.partyId?.name || "ग्राहक").trim();
+    const rawPhone = String(quo.customerPhone || customerPhone || "").trim();
     const dateStr = quo.date
       ? new Date(quo.date).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })
       : "आज";
@@ -782,7 +784,7 @@ export default function MobileQuotationModal({
     msg += `----------------------------------\n`;
     msg += `🧾 *कोटेशन सं.:* #${qNo}\n`;
     msg += `👤 *ग्राहक:* ${cName}\n`;
-    if (quo.customerPhone) msg += `📱 *मोबाइल:* ${quo.customerPhone}\n`;
+    if (rawPhone) msg += `📱 *मोबाइल:* ${rawPhone}\n`;
     if (quo.rateTier) msg += `🏷️ *लागू रेट:* रेट ${quo.rateTier}\n`;
     msg += `📅 *तारीख:* ${dateStr}\n`;
     msg += `----------------------------------\n`;
@@ -799,11 +801,27 @@ export default function MobileQuotationModal({
     msg += `----------------------------------\n`;
     if (quo.notes) msg += `📝 *नोट:* ${quo.notes}\n`;
 
-    const cleanPhone = String(quo.customerPhone || "").replace(/[^0-9]/g, "");
+    const digits = rawPhone.replace(/[^0-9]/g, "");
+    if (digits.length >= 10) {
+      try {
+        const res = await api.post("/api/whatsapp/send-direct", {
+          toMobile: digits.slice(-10),
+          messageText: msg,
+          channel: "billing",
+        });
+        if (res?.success || res?.data?.success) {
+          alert(`✅ कोटेशन '${cName}' के WhatsApp (${digits.slice(-10)}) पर सीधे भेज दिया गया!`);
+          return;
+        }
+      } catch (directErr) {
+        // Fallback smoothly to WhatsApp link below
+      }
+    }
+
     const waUrl =
-      cleanPhone.length >= 10
-        ? `https://api.whatsapp.com/send?phone=91${cleanPhone.slice(-10)}&text=${encodeURIComponent(msg)}`
-        : `https://api.whatsapp.com/send?text=${encodeURIComponent(msg)}`;
+      digits.length >= 10
+        ? `https://wa.me/91${digits.slice(-10)}?text=${encodeURIComponent(msg)}`
+        : `https://wa.me/?text=${encodeURIComponent(msg)}`;
 
     window.open(waUrl, "_blank");
   };
@@ -1086,16 +1104,31 @@ export default function MobileQuotationModal({
                   </div>
                 </div>
 
-                {/* Brand Filter & Append vs Replace Controls */}
+                {/* Dynamic Category + Brand Side-by-Side & Append vs Replace Controls */}
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/15 text-[10px]">
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="font-bold text-purple-100">📂 श्रेणी:</span>
+                    <select
+                      value={selectedCategory}
+                      onChange={(e) => {
+                        setSelectedCategory(e.target.value);
+                        setSelectedGroup("");
+                        setSelectedBrand("");
+                      }}
+                      className="px-2 py-1 bg-white text-slate-900 font-extrabold rounded-lg text-[11px] outline-none max-w-[110px]"
+                    >
+                      <option value="">सभी ({categoriesList.length})</option>
+                      {categoriesList.map((cat) => (
+                        <option key={cat} value={cat}>{cat}</option>
+                      ))}
+                    </select>
                     <span className="font-bold text-purple-100">🏷️ ब्रांड:</span>
                     <select
                       value={selectedBrand}
                       onChange={(e) => handleGlobalBrandSwitch(e.target.value)}
-                      className="px-2 py-1 bg-white text-slate-900 font-extrabold rounded-lg text-[11px] outline-none"
+                      className="px-2 py-1 bg-white text-slate-900 font-extrabold rounded-lg text-[11px] outline-none max-w-[110px]"
                     >
-                      <option value="">सभी ब्रांड (Auto)</option>
+                      <option value="">सभी ({brandsList.length})</option>
                       {brandsList.map((b) => (
                         <option key={b} value={b}>{b}</option>
                       ))}
@@ -1206,7 +1239,7 @@ export default function MobileQuotationModal({
                   </div>
                 </div>
 
-                {customerMode === "existing" ? (
+                {customerMode === "existing" && (
                   <div>
                     <label className="text-[10px] font-bold text-slate-500 block mb-1">पार्टी सूची में से चुनें</label>
                     <select
@@ -1222,30 +1255,30 @@ export default function MobileQuotationModal({
                       ))}
                     </select>
                   </div>
-                ) : (
-                  <div className="grid grid-cols-2 gap-2">
-                    <div>
-                      <label className="text-[10px] font-bold text-slate-500 block mb-0.5">ग्राहक का नाम</label>
-                      <input
-                        type="text"
-                        value={customerName}
-                        onChange={(e) => setCustomerName(e.target.value)}
-                        placeholder="उदा. रमेश कुमार"
-                        className="w-full p-2 bg-blue-50/40 border border-blue-200 rounded-xl text-xs text-slate-900 font-bold outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label className="text-[10px] font-bold text-slate-500 block mb-0.5">मोबाइल नंबर</label>
-                      <input
-                        type="tel"
-                        value={customerPhone}
-                        onChange={(e) => setCustomerPhone(e.target.value)}
-                        placeholder="98XXXXXXXX"
-                        className="w-full p-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 font-medium outline-none"
-                      />
-                    </div>
-                  </div>
                 )}
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-500 block mb-0.5">ग्राहक का नाम *</label>
+                    <input
+                      type="text"
+                      value={customerName}
+                      onChange={(e) => setCustomerName(e.target.value)}
+                      placeholder="उदा. रमेश कुमार"
+                      className="w-full p-2 bg-blue-50/40 border border-blue-200 rounded-xl text-xs text-slate-900 font-bold outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-500 block mb-0.5">WhatsApp मोबाइल नंबर</label>
+                    <input
+                      type="tel"
+                      value={customerPhone}
+                      onChange={(e) => setCustomerPhone(e.target.value)}
+                      placeholder="98XXXXXXXX"
+                      className="w-full p-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 font-medium outline-none"
+                    />
+                  </div>
+                </div>
 
                 {/* 📅 Expected Purchase Date & Follow-up Date */}
                 <div className="grid grid-cols-2 gap-2 bg-slate-50 p-2.5 rounded-xl border border-slate-100">
@@ -1283,29 +1316,49 @@ export default function MobileQuotationModal({
                   </button>
                 </div>
 
-                {/* Filter Dropdowns */}
-                <div className="grid grid-cols-2 gap-2">
+                {/* Filter Dropdowns: Category -> Group -> Brand */}
+                <div className="grid grid-cols-3 gap-1.5">
                   <div>
-                    <label className="text-[10px] font-bold text-slate-500 block mb-0.5">1. श्रेणी (Category)</label>
+                    <label className="text-[10px] font-bold text-slate-500 block mb-0.5">1. श्रेणी</label>
                     <select
                       value={selectedCategory}
-                      onChange={(e) => setSelectedCategory(e.target.value)}
+                      onChange={(e) => {
+                        setSelectedCategory(e.target.value);
+                        setSelectedGroup("");
+                        setSelectedBrand("");
+                      }}
                       className="w-full p-1.5 bg-slate-50 border border-slate-200 rounded-xl text-[11px] font-bold outline-none text-slate-800"
                     >
-                      <option value="">-- सभी श्रेणियां ({categoriesList.length}) --</option>
+                      <option value="">सभी ({categoriesList.length})</option>
                       {categoriesList.map((c) => (
                         <option key={c} value={c}>{c}</option>
                       ))}
                     </select>
                   </div>
                   <div>
-                    <label className="text-[10px] font-bold text-slate-500 block mb-0.5">2. ब्रांड (Brand)</label>
+                    <label className="text-[10px] font-bold text-slate-500 block mb-0.5">2. ग्रुप</label>
+                    <select
+                      value={selectedGroup}
+                      onChange={(e) => {
+                        setSelectedGroup(e.target.value);
+                        setSelectedBrand("");
+                      }}
+                      className="w-full p-1.5 bg-slate-50 border border-slate-200 rounded-xl text-[11px] font-bold outline-none text-slate-800"
+                    >
+                      <option value="">सभी ({groupsList.length})</option>
+                      {groupsList.map((g) => (
+                        <option key={g} value={g}>{g}</option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-500 block mb-0.5">3. ब्रांड</label>
                     <select
                       value={selectedBrand}
                       onChange={(e) => handleGlobalBrandSwitch(e.target.value)}
                       className="w-full p-1.5 bg-slate-50 border border-slate-200 rounded-xl text-[11px] font-bold outline-none text-slate-800"
                     >
-                      <option value="">-- सभी ब्रांड्स ({brandsList.length}) --</option>
+                      <option value="">सभी ({brandsList.length})</option>
                       {brandsList.map((b) => (
                         <option key={b} value={b}>{b}</option>
                       ))}

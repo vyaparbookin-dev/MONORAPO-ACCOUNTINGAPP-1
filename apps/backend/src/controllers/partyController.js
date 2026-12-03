@@ -18,22 +18,24 @@ export const createParty = async (req, res) => {
       return res.status(400).json({ success: false, message: "Company ID is missing" });
     }
 
-    const { name, mobileNumber, address } = req.body;
+    const { name, mobileNumber, address, village, city } = req.body;
     if (!name || !name.trim()) {
       return res.status(400).json({ success: false, error: "पार्टी का नाम अनिवार्य है (Party Name is required)" });
     }
 
     const trimmedName = name.trim();
-    const trimmedAddress = (address || "").trim() || "Local";
+    const trimmedVillage = (village || city || "").trim();
+    const trimmedAddress = (address || "").trim() || trimmedVillage || "Local";
     const trimmedMobile = (mobileNumber || "").trim();
     const escapeRegex = (string) => string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-    // 1. Duplicate check: Same name and same address among ACTIVE parties
+    // 1. Duplicate check: Same name, address & village among ACTIVE parties
     const duplicateByNameAndAddr = await Party.findOne({
       companyId: req.companyId,
       isActive: true,
       name: { $regex: new RegExp(`^${escapeRegex(trimmedName)}$`, "i") },
-      address: { $regex: new RegExp(`^${escapeRegex(trimmedAddress)}$`, "i") }
+      address: { $regex: new RegExp(`^${escapeRegex(trimmedAddress)}$`, "i") },
+      ...(trimmedVillage ? { $or: [{ village: { $regex: new RegExp(`^${escapeRegex(trimmedVillage)}$`, "i") } }, { village: { $in: ["", null] } }] } : {})
     });
     if (duplicateByNameAndAddr) {
       return res.status(400).json({
@@ -87,6 +89,8 @@ export const createParty = async (req, res) => {
       // Re-activate and update the deleted party slot with new details
       inactiveParty.name = trimmedName;
       inactiveParty.address = trimmedAddress;
+      inactiveParty.village = trimmedVillage;
+      inactiveParty.city = trimmedVillage;
       inactiveParty.mobileNumber = trimmedMobile;
       inactiveParty.partyType = finalPartyType;
       inactiveParty.contactPerson = req.body.contactPerson || "";
@@ -115,6 +119,8 @@ export const createParty = async (req, res) => {
       ...req.body,
       name: trimmedName,
       address: trimmedAddress,
+      village: trimmedVillage,
+      city: trimmedVillage,
       mobileNumber: trimmedMobile,
       companyId: req.companyId,
       partyType: finalPartyType,
@@ -2237,7 +2243,7 @@ export const listParties = async (req, res) => {
 
     // FIXED: Include openingBalance, currentBalance so balance shows up properly in list
     const parties = await Party.find(filter).select(
-      "_id name mobileNumber phone address gstNumber partyType openingBalance openingBalanceDate currentBalance creditLimit balanceType notes createdAt updatedAt"
+      "_id name mobileNumber phone alternatePhone address village city gstNumber partyType openingBalance openingBalanceDate currentBalance creditLimit balanceType notes createdAt updatedAt"
     );
 
     // Auto-heal suppliers whose openingBalance was saved with 0 or positive currentBalance

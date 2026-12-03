@@ -1,6 +1,15 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
-import { findSmartHardwareMatch, findHardwareCandidates } from '@repo/shared';
+import {
+  findSmartHardwareMatch,
+  findHardwareCandidates,
+  extractCategoryOptions,
+  extractGroupOptions,
+  extractBrandOptions,
+  filterCatalogProducts,
+  getProductGroup,
+  getProductBrand,
+} from '@repo/shared';
 import { compressImageFile } from '../../utils/photoStorage';
 import {
   Plus,
@@ -55,6 +64,7 @@ export default function CreateQuotationPage() {
 
   // Product Filter State
   const [selectedCategory, setSelectedCategory] = useState('');
+  const [selectedGroup, setSelectedGroup] = useState('');
   const [selectedBrand, setSelectedBrand] = useState('');
   const [productSearchTerm, setProductSearchTerm] = useState('');
   const [showProductSuggestions, setShowProductSuggestions] = useState(false);
@@ -117,8 +127,8 @@ export default function CreateQuotationPage() {
           api.get('/api/company').catch(() => null)
         ]);
 
-        const loadedParties = partiesRes.parties || partiesRes.data?.parties || [];
-        const loadedProducts = productsRes.products || productsRes.data?.products || [];
+        const loadedParties = partiesRes.parties || partiesRes.data?.parties || (Array.isArray(partiesRes?.data) ? partiesRes.data : []);
+        const loadedProducts = productsRes.products || productsRes.data?.products || productsRes.items || (Array.isArray(productsRes?.data) ? productsRes.data : []);
         if (loadedParties.length > 0) {
           setParties(loadedParties);
           storageManager.saveParties(coId, loadedParties);
@@ -197,39 +207,26 @@ export default function CreateQuotationPage() {
     fetchData();
   }, [id]);
 
-  // Extract unique categories and brands for filters
-  const categoriesList = useMemo(() => {
-    const set = new Set();
-    products.forEach(p => {
-      if (p.category && String(p.category).trim()) set.add(String(p.category).trim());
-    });
-    return Array.from(set).sort();
-  }, [products]);
+  // Extract unique categories, groups (sub-categories), and cascading brands
+  const categoriesList = useMemo(() => extractCategoryOptions(products), [products]);
+  const groupsList = useMemo(() => extractGroupOptions(products, selectedCategory), [products, selectedCategory]);
+  const brandsList = useMemo(
+    () => extractBrandOptions(products, selectedCategory, selectedGroup),
+    [products, selectedCategory, selectedGroup]
+  );
 
-  const brandsList = useMemo(() => {
-    const set = new Set();
-    products.forEach(p => {
-      if (p.brand && String(p.brand).trim()) set.add(String(p.brand).trim());
-    });
-    return Array.from(set).sort();
-  }, [products]);
-
-  // Filtered products list for product selector
-  const filteredProducts = useMemo(() => {
-    return products.filter(p => {
-      if (selectedCategory && p.category !== selectedCategory) return false;
-      if (selectedBrand && p.brand !== selectedBrand) return false;
-      if (productSearchTerm.trim()) {
-        const term = productSearchTerm.toLowerCase();
-        const nameMatch = String(p.name || '').toLowerCase().includes(term);
-        const skuMatch = String(p.sku || '').toLowerCase().includes(term);
-        const barMatch = String(p.barcode || '').toLowerCase().includes(term);
-        const aliasMatch = Array.isArray(p.aliases) && p.aliases.some(a => String(a).toLowerCase().includes(term));
-        if (!nameMatch && !skuMatch && !barMatch && !aliasMatch) return false;
-      }
-      return true;
-    }).slice(0, 30); // Show max 30 in quick-picker to avoid lag
-  }, [products, selectedCategory, selectedBrand, productSearchTerm]);
+  // Filtered products list for product selector (Category -> Group -> Brand -> Search)
+  const filteredProducts = useMemo(
+    () =>
+      filterCatalogProducts(products, {
+        category: selectedCategory,
+        group: selectedGroup,
+        brand: selectedBrand,
+        search: productSearchTerm,
+        limit: 40,
+      }),
+    [products, selectedCategory, selectedGroup, selectedBrand, productSearchTerm]
+  );
 
   // Recalculate totals whenever items change
   const calculateTotals = (itemsList = formData.items) => {
@@ -852,15 +849,16 @@ export default function CreateQuotationPage() {
         channel: 'billing'
       });
 
-      if (res.data?.success) {
-        alert('✅ WhatsApp कोटेशन संदेश बैकग्राउंड में ग्राहक को भेज दिया गया!');
+      if (res?.success || res?.data?.success) {
+        alert('✅ WhatsApp कोटेशन संदेश ग्राहक को भेज दिया गया!');
         setShowWhatsAppModal(false);
       } else {
-        alert('WhatsApp भेजने में विफल: ' + (res.data?.message || 'अज्ञात त्रुटि'));
+        alert('WhatsApp भेजने में विफल: ' + (res?.message || res?.data?.message || 'अज्ञात त्रुटि'));
       }
     } catch (err) {
       // Fallback to wa.me URL
-      const cleanPhone = whatsappPhone.replace(/\D/g, '');
+      const digits = whatsappPhone.replace(/\D/g, '');
+      const cleanPhone = digits.length >= 10 ? digits.slice(-10) : digits;
       const encodedMsg = encodeURIComponent(whatsappMessage);
       window.open(`https://wa.me/91${cleanPhone}?text=${encodedMsg}`, '_blank');
       setShowWhatsAppModal(false);
@@ -978,16 +976,32 @@ export default function CreateQuotationPage() {
           </div>
         </div>
 
-        {/* Brand Preference + Multi-Page Append vs Replace Row inside Scanner */}
+        {/* Dynamic Category & Brand Side-by-Side + Multi-Page Append vs Replace Row inside Scanner */}
         <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2 border-t border-white/15 text-xs">
           <div className="flex items-center gap-2 flex-wrap">
-            <span className="font-bold text-purple-100">🏷️ पसंदीदा ब्रांड (रेट लिंक हेतु):</span>
+            <span className="font-bold text-purple-100">📂 श्रेणी:</span>
+            <select
+              value={selectedCategory}
+              onChange={(e) => {
+                setSelectedCategory(e.target.value);
+                setSelectedGroup('');
+                setSelectedBrand('');
+              }}
+              className="px-2.5 py-1.5 rounded-xl bg-white text-slate-900 font-extrabold text-xs outline-none cursor-pointer shadow-xs"
+            >
+              <option value="">-- सभी श्रेणियां ({categoriesList.length}) --</option>
+              {categoriesList.map(cat => (
+                <option key={cat} value={cat}>{cat}</option>
+              ))}
+            </select>
+
+            <span className="font-bold text-purple-100">🏷️ ब्रांड:</span>
             <select
               value={selectedBrand}
               onChange={(e) => handleGlobalBrandSwitch(e.target.value)}
               className="px-2.5 py-1.5 rounded-xl bg-white text-slate-900 font-extrabold text-xs outline-none cursor-pointer shadow-xs"
             >
-              <option value="">-- सभी ब्रांड्स (Auto Match) --</option>
+              <option value="">-- सभी ब्रांड्स ({brandsList.length}) --</option>
               {brandsList.map(b => (
                 <option key={b} value={b}>{b}</option>
               ))}
@@ -1299,17 +1313,21 @@ export default function CreateQuotationPage() {
           </button>
         </div>
 
-        {/* Filter Dropdowns + Search Bar */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-          {/* Category Filter */}
+        {/* Filter Dropdowns + Search Bar: Category -> Group -> Brand -> Search */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+          {/* 1. Category Filter */}
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center gap-1">
               <Layers size={13} className="text-indigo-600" />
-              <span>1. श्रेणी / कैटेगरी चुनें (Category)</span>
+              <span>1. श्रेणी (Category)</span>
             </label>
             <select
               value={selectedCategory}
-              onChange={(e) => setSelectedCategory(e.target.value)}
+              onChange={(e) => {
+                setSelectedCategory(e.target.value);
+                setSelectedGroup('');
+                setSelectedBrand('');
+              }}
               className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-bold focus:ring-2 focus:ring-indigo-500 outline-none bg-slate-50/50 text-slate-800"
             >
               <option value="">-- सभी श्रेणियां ({categoriesList.length}) --</option>
@@ -1319,11 +1337,32 @@ export default function CreateQuotationPage() {
             </select>
           </div>
 
-          {/* Brand Filter */}
+          {/* 2. Group / Sub-Category Filter */}
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center gap-1">
+              <Filter size={13} className="text-indigo-600" />
+              <span>2. ग्रुप (Group / Sub-Cat)</span>
+            </label>
+            <select
+              value={selectedGroup}
+              onChange={(e) => {
+                setSelectedGroup(e.target.value);
+                setSelectedBrand('');
+              }}
+              className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-bold focus:ring-2 focus:ring-indigo-500 outline-none bg-slate-50/50 text-slate-800"
+            >
+              <option value="">-- सभी ग्रुप ({groupsList.length}) --</option>
+              {groupsList.map(grp => (
+                <option key={grp} value={grp}>{grp}</option>
+              ))}
+            </select>
+          </div>
+
+          {/* 3. Brand Filter */}
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center gap-1">
               <Tag size={13} className="text-indigo-600" />
-              <span>2. ब्रांड चुनें (Brand)</span>
+              <span>3. ब्रांड (Brand)</span>
             </label>
             <select
               value={selectedBrand}
@@ -1337,16 +1376,16 @@ export default function CreateQuotationPage() {
             </select>
           </div>
 
-          {/* Search Box */}
+          {/* 4. Search Box */}
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center gap-1">
               <Search size={13} className="text-indigo-600" />
-              <span>3. सामान का नाम या बारकोड सर्च करें</span>
+              <span>4. सामान सर्च करें</span>
             </label>
             <div className="relative">
               <input
                 type="text"
-                placeholder="उदा. Havells Wire 1.5mm, Basmati Rice..."
+                placeholder="नाम, साइज, ब्रांड या बारकोड..."
                 value={productSearchTerm}
                 onChange={(e) => {
                   setProductSearchTerm(e.target.value);
@@ -1372,13 +1411,14 @@ export default function CreateQuotationPage() {
         <div>
           <div className="flex items-center justify-between mb-2">
             <span className="text-xs font-bold text-slate-600">
-              उपलब्ध सामान {selectedCategory && `[${selectedCategory}]`} {selectedBrand && `[${selectedBrand}]`} ({filteredProducts.length}):
+              उपलब्ध सामान {selectedCategory && `[${selectedCategory}]`} {selectedGroup && `[${selectedGroup}]`} {selectedBrand && `[${selectedBrand}]`} ({filteredProducts.length}):
             </span>
-            {(selectedCategory || selectedBrand || productSearchTerm) && (
+            {(selectedCategory || selectedGroup || selectedBrand || productSearchTerm) && (
               <button
                 type="button"
                 onClick={() => {
                   setSelectedCategory('');
+                  setSelectedGroup('');
                   setSelectedBrand('');
                   setProductSearchTerm('');
                 }}

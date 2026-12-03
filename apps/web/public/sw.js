@@ -111,7 +111,7 @@ self.addEventListener('fetch', (event) => {
   if (isDocumentRequest) {
     event.respondWith(
       fetch(new Request(req.url, { cache: 'no-store' }))
-        .then((networkResponse) => {
+        .then(async (networkResponse) => {
           if (networkResponse && networkResponse.status === 200) {
             const clone1 = networkResponse.clone();
             const clone2 = clone1.clone();
@@ -121,6 +121,12 @@ self.addEventListener('fetch', (event) => {
                 cache.put('/index.html', clone2).catch(() => {});
               }
             }).catch(() => {});
+            return networkResponse;
+          }
+          // If server/edge returns 5xx (e.g. 503 Service Unavailable), serve cached shell instead of 503 screen
+          if (networkResponse && networkResponse.status >= 500) {
+            const cachedShell = (await caches.match('/index.html')) || (await caches.match(req)) || (await caches.match('/'));
+            if (cachedShell) return cachedShell;
           }
           return networkResponse;
         })

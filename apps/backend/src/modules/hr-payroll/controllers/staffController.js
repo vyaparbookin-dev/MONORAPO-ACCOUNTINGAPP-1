@@ -11,11 +11,32 @@ import { getStaffFromSupabase, getStaffByIdFromSupabase, getStaffTransactionsFro
 
 async function resolveStaffForCompany(companyId, staffId) {
   if (!companyId || !staffId) return null;
-  if (mongoose.Types.ObjectId.isValid(String(staffId))) {
-    return Staff.findOne({ _id: staffId, companyId });
+  const coStr = String(companyId).trim();
+  const stStr = String(staffId).trim();
+  const isCoObjectId = mongoose.Types.ObjectId.isValid(coStr);
+  const isStObjectId = mongoose.Types.ObjectId.isValid(stStr);
+
+  if (isCoObjectId && isStObjectId) {
+    const exact = await Staff.findOne({ _id: stStr, companyId: coStr });
+    if (exact) return exact;
   }
-  const all = await Staff.find({ companyId }).select("_id").lean();
-  const matched = all.find((s) => mongoIdToUuid(s._id) === String(staffId));
+
+  if (isCoObjectId) {
+    const all = await Staff.find({ companyId: coStr }).select("_id").lean();
+    const matched = all.find((s) => String(s._id) === stStr || mongoIdToUuid(s._id) === stStr);
+    return matched ? Staff.findById(matched._id) : null;
+  }
+
+  // UUID / non-ObjectId companyId: avoid Mongoose CastError on companyId filter
+  const targetCoUuid = mongoIdToUuid(coStr);
+  const candidates = isStObjectId
+    ? await Staff.find({ _id: stStr }).select("_id companyId").lean()
+    : await Staff.find({}).select("_id companyId").lean();
+  const matched = candidates.find((s) => {
+    const coMatches = String(s.companyId) === coStr || mongoIdToUuid(s.companyId) === targetCoUuid;
+    const idMatches = String(s._id) === stStr || mongoIdToUuid(s._id) === stStr;
+    return coMatches && idMatches;
+  });
   return matched ? Staff.findById(matched._id) : null;
 }
 
@@ -388,7 +409,12 @@ export const getPagarBookSummary = async (req, res) => {
       }
 
       // Cumulative Previous Balance (Month-by-Month Settlement from prior months)
+      const monthNamesHi = [
+        "जनवरी", "फरवरी", "मार्च", "अप्रैल", "मई", "जून",
+        "जुलाई", "अगस्त", "सितंबर", "अक्टूबर", "नवंबर", "दिसंबर"
+      ];
       let cumulativePreviousDue = 0;
+      let priorUnpaidMonths = [];
       const joinDate = s.dateOfJoining ? new Date(s.dateOfJoining) : new Date(year, month - 2, 1);
       let curY = joinDate.getFullYear();
       let curM = joinDate.getMonth(); // 0-11
@@ -455,22 +481,39 @@ export const getPagarBookSummary = async (req, res) => {
               return sum + amt;
             }, 0);
 
-          const pmNetDue = (pmEarned + pmCredits) - pmDebits;
+          const pmMonthDue = (pmEarned + pmCredits) - pmDebits;
           const hasSalarySettlement = pmTx.some(t => t.type === 'salary_settlement' || t.salarySettlement);
-          const isPmSettled = hasSalarySettlement || pmNetDue <= 0;
-          if (isPmSettled) {
-            // When a month has an explicit salary settlement (वेतन चुकता), the month is fully settled and cleared (0 balance).
-            // Do NOT carry forward a negative number into the next month when salary was officially settled!
-            if (hasSalarySettlement) {
-              cumulativePreviousDue = 0;
-            } else if (pmNetDue < 0) {
-              // Only unrecovered cash advances without a settlement carry forward
-              cumulativePreviousDue = cumulativePreviousDue + pmNetDue;
-            } else {
-              cumulativePreviousDue = 0;
+          const runningAfterPm = cumulativePreviousDue + pmMonthDue;
+
+          if (pmMonthDue > 0) {
+            priorUnpaidMonths.push({
+              monthStr: pmMonthStr,
+              monthLabel: `${monthNamesHi[curM]} ${curY}`,
+              earned: pmEarned + pmCredits,
+              paid: pmDebits,
+              dueAmount: pmMonthDue
+            });
+          } else if (pmMonthDue < 0) {
+            // Excess settlement / payment in a prior month clears earlier unpaid months FIFO
+            let creditLeft = Math.abs(pmMonthDue);
+            for (const um of priorUnpaidMonths) {
+              if (creditLeft <= 0) break;
+              if (um.dueAmount > 0) {
+                const applied = Math.min(um.dueAmount, creditLeft);
+                um.dueAmount = Math.max(0, um.dueAmount - applied);
+                creditLeft -= applied;
+              }
             }
+          }
+
+          if (hasSalarySettlement && Math.abs(runningAfterPm) <= 5) {
+            cumulativePreviousDue = 0;
+            priorUnpaidMonths = [];
+          } else if (hasSalarySettlement && pmMonthDue <= 5 && runningAfterPm <= 5) {
+            cumulativePreviousDue = 0;
+            priorUnpaidMonths = [];
           } else {
-            cumulativePreviousDue = cumulativePreviousDue + pmNetDue;
+            cumulativePreviousDue = runningAfterPm;
           }
         }
 
@@ -481,6 +524,9 @@ export const getPagarBookSummary = async (req, res) => {
         }
       }
 
+      const activePriorUnpaidMonths = cumulativePreviousDue > 0
+        ? priorUnpaidMonths.filter(m => m.dueAmount > 0)
+        : [];
       const previousBalance = cumulativePreviousDue;
 
       // Overtime & Commission for current month
@@ -519,6 +565,7 @@ export const getPagarBookSummary = async (req, res) => {
       const totalPaid = totalAdvance + totalSalaryPaid;
 
       const grossSalary = earnedSalary + otEarnings + commEarnings;
+      const currentMonthDue = Math.max(0, grossSalary - totalAdvance - totalSalaryPaid);
       // Net payable carries forward previous balance, adds current earnings, subtracts advances and salary payments
       const totalDueBeforePayments = previousBalance + grossSalary - totalAdvance;
       const netPayable = Math.max(0, totalDueBeforePayments - totalSalaryPaid);
@@ -574,6 +621,9 @@ export const getPagarBookSummary = async (req, res) => {
         totalSalaryPaid,
         totalPaid,
         previousBalance,
+        currentMonthDue,
+        priorUnpaidMonths: activePriorUnpaidMonths,
+        oldestUnpaidMonth: activePriorUnpaidMonths[0] || null,
         netPayable,
         isSettled,
         advancesList: advanceTransactions.map(t => ({
@@ -700,7 +750,7 @@ export const quickMarkAttendance = async (req, res) => {
 // 1-Tap Record Staff Advance or Salary Settlement
 export const addStaffAdvance = async (req, res) => {
   try {
-    const { staffId, amount, notes, date, type, forMonth, paymentMode, isSettlement } = req.body;
+    const { staffId, amount, notes, date, type, forMonth, paymentMode, isSettlement, allocations } = req.body;
     if (!staffId || !amount || Number(amount) <= 0) {
       return res.status(400).json({ success: false, error: "Valid staff ID and amount are required" });
     }
@@ -720,7 +770,31 @@ export const addStaffAdvance = async (req, res) => {
       ? `वेतन भुगतान (${effectiveForMonth})` 
       : (type === 'loan' ? 'स्टाफ लोन' : 'Advance Payment');
 
-    const advanceTx = new StaffTransaction({
+    const validAllocations = Array.isArray(allocations)
+      ? allocations.filter(a => a && /^\d{4}-\d{2}$/.test(a.forMonth) && Number(a.amount) > 0)
+      : [];
+
+    const createdTransactions = [];
+    if (isSalarySettlement && validAllocations.length > 0) {
+      for (const alloc of validAllocations) {
+        const subTx = new StaffTransaction({
+          staffId: staff._id,
+          companyId: req.companyId,
+          type: 'salary_settlement',
+          date: txDate,
+          debit: Number(alloc.amount),
+          credit: 0,
+          notes: (alloc.notes || `${notes || 'पिछला बकाया चुकता'} (${alloc.forMonth})`).trim(),
+          forMonth: alloc.forMonth,
+          paymentMode: (paymentMode || 'cash').toLowerCase(),
+          salarySettlement: true
+        });
+        await subTx.save();
+        createdTransactions.push(subTx);
+      }
+    }
+
+    const advanceTx = createdTransactions[0] || new StaffTransaction({
       staffId: staff._id,
       companyId: req.companyId,
       type: txType,
@@ -733,7 +807,10 @@ export const addStaffAdvance = async (req, res) => {
       salarySettlement: isSalarySettlement
     });
 
-    await advanceTx.save();
+    if (createdTransactions.length === 0) {
+      await advanceTx.save();
+      createdTransactions.push(advanceTx);
+    }
 
     // Auto-record as Shop Expense (Operating) under Salary category for 2-way sync
     let linkedExpense = null;
@@ -751,13 +828,15 @@ export const addStaffAdvance = async (req, res) => {
         familyMember: "",
         date: txDate,
         paymentMethod: (paymentMode || 'cash').toLowerCase(),
-        description: `PagarBook से दर्ज ${isSalarySettlement ? 'वेतन भुगतान' : 'एडवांस'}: ${staff.name} (${(notes || defaultNotes).trim()}) [माह: ${effectiveForMonth}]`,
+        description: `PagarBook से दर्ज ${isSalarySettlement ? 'वेतन भुगतान' : 'एडवांस'}: ${staff.name} (${(notes || defaultNotes).trim()}) [माह: ${validAllocations.length > 0 ? validAllocations.map(a => a.forMonth).join(', ') : effectiveForMonth}]`,
         staffId: staff._id,
         staffTransactionId: advanceTx._id
       });
       await deductBankForStaffExpense(req.companyId, paymentMode, amount, expTitle, staff._id, linkedExpense);
-      advanceTx.expenseId = linkedExpense._id;
-      await advanceTx.save();
+      for (const txDoc of createdTransactions) {
+        txDoc.expenseId = linkedExpense._id;
+        await txDoc.save();
+      }
       await awaitDualWrite(syncExpenseToSupabase(linkedExpense), "addStaffAdvanceExpense");
     } catch (expErr) {
       console.warn("Auto shop expense creation warning for staff advance/settlement:", expErr.message);
@@ -769,7 +848,9 @@ export const addStaffAdvance = async (req, res) => {
     await staff.save();
 
     // Async Supabase Dual-Write
-    syncStaffTxToSupabase(advanceTx).catch(e => console.warn("[Supabase Dual-Write] Staff tx note:", e.message));
+    for (const txDoc of createdTransactions) {
+      syncStaffTxToSupabase(txDoc).catch(e => console.warn("[Supabase Dual-Write] Staff tx note:", e.message));
+    }
     syncStaffToSupabase(staff).catch(e => console.warn("[Supabase Dual-Write] Staff sync note:", e.message));
 
     res.status(201).json({ 
@@ -1297,14 +1378,14 @@ export const getStaffMultiMonthStatement = async (req, res) => {
         });
       }
 
-      // Carry forward (never double-add previous cumulative balance)
+      // Carry forward (never double-add previous cumulative balance; only zero exact/rounding settlements)
       if (isSettled) {
-        if (hasSalarySettlement) {
+        if (hasSalarySettlement && Math.abs(netPayable) <= 5) {
           cumulativePreviousDue = 0;
         } else if (netPayable < 0) {
           cumulativePreviousDue = netPayable;
         } else {
-          cumulativePreviousDue = 0;
+          cumulativePreviousDue = Math.max(0, netPayable);
         }
       } else {
         cumulativePreviousDue = netPayable;
@@ -1354,9 +1435,16 @@ export const getStaffMultiMonthStatement = async (req, res) => {
         totalBonusGiven,
         totalPaidOut,
         netCurrentDue,
-        auditVerdict: netCurrentDue > 0
-          ? `✅ सभी पूर्व माह पूर्णतः समायोजित हैं। केवल चालू माह का शुद्ध शेष देय: ₹${netCurrentDue.toLocaleString("en-IN")} है।`
-          : "✅ सभी पूर्व एवं चालू माह का हिसाब पूर्णतः चुकता है।"
+        auditVerdict: (() => {
+          const priorUnpaid = monthsReport.slice(0, -1).some(m => (m.netPayable || 0) > 0 && !m.isSettled);
+          const openingPriorDue = monthsReport.length > 0 ? Math.max(0, Number(monthsReport[monthsReport.length - 1]?.openingBalance || 0)) : 0;
+          if (netCurrentDue > 0) {
+            return (priorUnpaid || openingPriorDue > 0)
+              ? `⏳ पिछले माह का बकाया (₹${openingPriorDue.toLocaleString("en-IN")}) व चालू माह मिलाकर कुल शुद्ध देय: ₹${netCurrentDue.toLocaleString("en-IN")} है।`
+              : `✅ सभी पूर्व माह पूर्णतः समायोजित हैं। केवल चालू माह का शुद्ध शेष देय: ₹${netCurrentDue.toLocaleString("en-IN")} है।`;
+          }
+          return "✅ सभी पूर्व एवं चालू माह का हिसाब पूर्णतः चुकता है।";
+        })()
       },
       months: monthsReport
     });
@@ -1526,15 +1614,15 @@ export const deleteStaff = async (req, res) => {
     const { id } = req.params;
     const staff = await resolveStaffForCompany(req.companyId, id);
     if (staff) {
-      await Staff.findOneAndUpdate(
-        { _id: staff._id, companyId: req.companyId },
+      await Staff.findByIdAndUpdate(
+        staff._id,
         { $set: { isActive: false, updatedAt: new Date() } },
         { new: true }
       );
     }
 
-    // Sync delete to Supabase
-    syncStaffDeleteToSupabase(staff?._id || id).catch(e => console.warn("[Supabase Dual-Write] Staff delete note:", e.message));
+    // Wait briefly for Supabase delete sync so immediate listStaff reads reflect removal
+    await awaitDualWrite(syncStaffDeleteToSupabase(staff?._id || id), "deleteStaff");
 
     res.json({ success: true, message: "Staff deleted successfully!" });
   } catch (error) {

@@ -227,9 +227,28 @@ export default function MobileReportViewerModal({ isOpen, onClose, reportType, r
       } 
       // 7. SUPPLIER LEDGER
       else if (reportType === 'supplier_ledger') {
-        const res = await api.get('/api/inventory/purchase').catch(() => ({ data: [] }));
-        const list = res?.data || (Array.isArray(res) ? res : []);
-        setData(Array.isArray(list) ? list : []);
+        const [pRes, purRes] = await Promise.all([
+          api.get('/api/parties').catch(() => null),
+          api.get('/api/purchase?limit=all').catch(() => null)
+        ]);
+        const pList = pRes?.parties || pRes?.data?.parties || (Array.isArray(pRes?.data) ? pRes.data : []);
+        const purList = purRes?.purchases || purRes?.data?.purchases || (Array.isArray(purRes?.data) ? purRes.data : []);
+        const sMap = new Map();
+        (Array.isArray(pList) ? pList : []).forEach(p => {
+          const pType = String(p?.partyType || p?.type || '').toLowerCase();
+          const bal = Number(p?.currentBalance ?? p?.balance ?? 0);
+          if (pType === 'supplier' || pType === 'both' || bal < -0.01) {
+            const name = String(p.name || p.partyName || '').trim();
+            if (name) sMap.set(name.toLowerCase(), { name, phone: p.mobileNumber || p.phone || '', openingBalance: Number(p.openingBalance || 0), balance: bal, totalPurchase: 0 });
+          }
+        });
+        (Array.isArray(purList) ? purList : []).forEach(pur => {
+          const name = String(pur.supplierName || pur.partyId?.name || '').trim();
+          if (!name) return;
+          if (!sMap.has(name.toLowerCase())) sMap.set(name.toLowerCase(), { name, phone: '', openingBalance: 0, balance: 0, totalPurchase: 0 });
+          sMap.get(name.toLowerCase()).totalPurchase += Number(pur.finalAmount ?? pur.totalAmount ?? pur.total ?? 0);
+        });
+        setData(Array.from(sMap.values()));
       } 
       // 8. FALLBACK
       else {
@@ -587,8 +606,21 @@ export default function MobileReportViewerModal({ isOpen, onClose, reportType, r
                     </div>
                   ) : (
                     filteredData.map((row, idx) => (
-                      <div key={idx} className="p-3.5 bg-white border border-slate-100 rounded-2xl shadow-xs text-xs space-y-1">
-                        <div className="font-bold text-slate-900">{row.name || row.title || row.label || `रिकॉर्ड #${idx + 1}`}</div>
+                      <div key={idx} className="p-3.5 bg-white border border-slate-100 rounded-2xl shadow-xs text-xs flex justify-between items-center gap-2">
+                        <div>
+                          <div className="font-bold text-slate-900">{row.name || row.title || row.label || `रिकॉर्ड #${idx + 1}`}</div>
+                          {(row.phone || row.openingBalance !== undefined) && (
+                            <div className="text-[10px] text-slate-500 mt-0.5">
+                              {row.phone ? `📞 ${row.phone} • ` : ''}
+                              {row.openingBalance ? `Opening: ₹${Math.abs(row.openingBalance).toLocaleString('en-IN')}` : ''}
+                            </div>
+                          )}
+                        </div>
+                        {row.balance !== undefined && (
+                          <div className={`font-black text-xs shrink-0 ${row.balance < 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
+                            {row.balance < 0 ? `देने: ₹${Math.abs(row.balance).toLocaleString('en-IN')}` : `₹${Number(row.balance || 0).toLocaleString('en-IN')}`}
+                          </div>
+                        )}
                       </div>
                     ))
                   )}
