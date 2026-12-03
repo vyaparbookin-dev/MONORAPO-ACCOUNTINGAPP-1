@@ -5,7 +5,7 @@ import Purchase from "../model/purchase.js";
 import PartyTransaction from "../model/PartyTransaction.js";
 import Product from "../model/product.js";
 import mongoose from "mongoose";
-import { syncPartyToSupabase, syncPartyTxToSupabase, syncPartyDeleteToSupabase, syncBillPhotoToSupabase, syncBillDeleteToSupabase, mongoIdToUuid } from "../services/supabaseSyncService.js";
+import { syncPartyToSupabase, syncPartyTxToSupabase, syncPartyDeleteToSupabase, syncBillPhotoToSupabase, syncBillDeleteToSupabase, syncPurchaseDeleteToSupabase, mongoIdToUuid } from "../services/supabaseSyncService.js";
 import { uploadBillImage } from "../services/storageService.js";
 import { getPartiesFromSupabase, getPartyByIdFromSupabase, getPartyTransactionsFromSupabase, getBillsFromSupabase, getPurchasesFromSupabase, mapSupabaseSalesToBill, mapSupabasePurchaseToPurchase } from "../services/supabaseReadService.js";
 export { getPartyByIdFromSupabase };
@@ -552,16 +552,21 @@ export const getPartyStatement = async (req, res) => {
             continue;
           }
 
-          // If a Mongo transaction already exists with matching amount and details (e.g. date was edited in Mongo), do not duplicate
+          // If a Mongo transaction already exists with matching amount OR same date+details (even if debit/credit flipped on edit), do not duplicate
           const matchesExistingMongoTx = txRecords.some(mt => {
             const mDeb = Number(mt.debit || 0);
             const mCred = Number(mt.credit || 0);
             const mDet = (mt.details || '').trim().toLowerCase();
+            const mDate = mt.date ? new Date(mt.date).toISOString().slice(0, 10) : '';
             if (mDeb > 0 && sbDeb > 0 && Math.abs(mDeb - sbDeb) < 0.01) {
               return mDet === sbDet || (mDet && sbDet && (mDet.includes(sbDet) || sbDet.includes(mDet)));
             }
             if (mCred > 0 && sbCred > 0 && Math.abs(mCred - sbCred) < 0.01) {
               return mDet === sbDet || (mDet && sbDet && (mDet.includes(sbDet) || sbDet.includes(mDet)));
+            }
+            // Same date and matching details/amount even when flipped between debit and credit
+            if (mDate && sbDate && mDate === sbDate && Math.abs(Math.max(mDeb, mCred) - Math.max(sbDeb, sbCred)) < 0.01 && mDet && sbDet && (mDet === sbDet || mDet.includes(sbDet) || sbDet.includes(mDet))) {
+              return true;
             }
             return false;
           });
@@ -757,6 +762,11 @@ export const getPartyStatement = async (req, res) => {
       // If this bill was already recorded in party transactions, synchronize date and skip duplicate debit entry
       const bDateStr = b.date ? new Date(b.date).toISOString().slice(0, 10) : "";
       const matchedEntry = ledgerEntries.find(t => {
+        const tDeb = Number(t.debit || 0);
+        const tCred = Number(t.credit || 0);
+        // Never merge a debit Bill into an entry that is purely a credit/receipt ("मिला")
+        if (tCred > 0 && tDeb === 0) return false;
+
         const tId = String(t._id || t.id || '');
         const tRef = String(t.refNo || t.billNumber || t.referenceBillId || '').toLowerCase();
         const tDet = String(t.details || '').toLowerCase();
@@ -772,7 +782,6 @@ export const getPartyStatement = async (req, res) => {
         if (invNoLower && (tRef === invNoLower || tDet.includes(`#${invNoLower}`))) return true;
 
         // 3. Exact amount & sale details match
-        const tDeb = Number(t.debit || 0);
         if (Math.abs(tDeb - finalAmt) < 0.01 && (t.type === 'sale' || tDet.includes('बिक्री') || tDet.includes('बिल'))) {
           const tDateStr = t.date ? new Date(t.date).toISOString().slice(0, 10) : "";
           if (bDateStr && tDateStr && bDateStr === tDateStr) return true;
@@ -783,10 +792,10 @@ export const getPartyStatement = async (req, res) => {
 
       const alreadyInTx = Boolean(matchedEntry) || existingRefBillIds.has(bNum) || existingRefBillIds.has(bId) || (invNo && existingRefBillIds.has(invNo));
 
-      // 🛡️ If matched existing transaction, synchronize date, amount & details so date/amount edits replace rather than duplicate
+      // 🛡️ If matched existing transaction, synchronize date, amount & details without ever adding debit onto a credit entry
       if (matchedEntry) {
         if (b.date) matchedEntry.date = b.date;
-        if (finalAmt > 0) {
+        if (finalAmt > 0 && Number(matchedEntry.credit || 0) === 0) {
           matchedEntry.debit = finalAmt;
           matchedEntry.billAmount = finalAmt;
         }
@@ -1215,12 +1224,51 @@ export const deletePartyTransaction = async (req, res) => {
       }
     }
 
+    // 1.5 Check if it's a BillPayment virtual row (pay_<billId>)
+    if (String(id).startsWith("pay_")) {
+      const bId = String(id).replace("pay_", "").trim();
+      if (mongoose.Types.ObjectId.isValid(bId)) {
+        const bill = await Bill.findOne({ _id: bId, companyId: req.companyId });
+        if (bill) {
+          const finalAmt = Number(bill.finalAmount ?? bill.total ?? 0);
+          const wasPaid = String(bill.paymentStatus || bill.status || "").toLowerCase() === "paid";
+          const oldPaid = wasPaid ? finalAmt : Number(bill.amountPaid || bill.advanceAmount || bill.receivedAmount || 0);
+          bill.amountPaid = 0;
+          bill.advanceAmount = 0;
+          bill.receivedAmount = 0;
+          bill.paymentStatus = "unpaid";
+          bill.status = "unpaid";
+          bill.updatedAt = new Date();
+          await bill.save();
+
+          let finalBal = undefined;
+          if (bill.partyId && oldPaid > 0) {
+            const party = await Party.findOne({ _id: bill.partyId, companyId: req.companyId });
+            if (party) {
+              party.currentBalance = (Number(party.currentBalance) || 0) + oldPaid;
+              party.balance = party.currentBalance;
+              party.updatedAt = new Date();
+              await party.save();
+              finalBal = party.currentBalance;
+              syncPartyToSupabase(party).catch(() => {});
+            }
+          }
+          return res.json({
+            success: true,
+            message: "भुगतान प्रविष्टि सफलतापूर्वक हटा दी गई!",
+            newBalance: finalBal
+          });
+        }
+      }
+    }
+
     let deletedTxData = null;
     let targetPartyId = null;
 
     // 2. Check PartyTransaction in MongoDB
-    if (mongoose.Types.ObjectId.isValid(id)) {
-      const tx = await PartyTransaction.findOne({ _id: id, companyId: req.companyId });
+    const cleanDeleteId = String(id).replace(/^(tx_|ptx_)/, "").trim();
+    if (mongoose.Types.ObjectId.isValid(cleanDeleteId)) {
+      const tx = await PartyTransaction.findOne({ _id: cleanDeleteId, companyId: req.companyId });
       if (tx) {
         tx.isDeleted = true;
         tx.updatedAt = new Date();
@@ -1407,26 +1455,83 @@ export const deletePartyTransaction = async (req, res) => {
     }
 
     // 3. Check if it's a Bill
-    const bill = await Bill.findOne({ _id: id, companyId: req.companyId });
+    const bill = mongoose.Types.ObjectId.isValid(cleanDeleteId)
+      ? await Bill.findOne({ _id: cleanDeleteId, companyId: req.companyId })
+      : null;
     if (bill) {
       bill.isDeleted = true;
       bill.status = "cancelled";
       bill.updatedAt = new Date();
       await bill.save();
+      syncBillDeleteToSupabase(bill.billNumber, bill._id).catch(() => {});
+
+      await PartyTransaction.updateMany(
+        {
+          companyId: req.companyId,
+          $or: [
+            { referenceBillId: bill._id },
+            ...(bill.billNumber ? [{ billNumber: bill.billNumber }, { referenceBillId: bill.billNumber }] : [])
+          ]
+        },
+        { $set: { isDeleted: true, updatedAt: new Date() } }
+      ).catch(() => {});
 
       if (bill.partyId) {
         const party = await Party.findOne({ _id: bill.partyId, companyId: req.companyId });
         if (party) {
           const finalAmt = Number(bill.finalAmount || bill.total || 0);
-          party.currentBalance = (Number(party.currentBalance) || 0) - finalAmt;
+          const isPaid = String(bill.paymentStatus || bill.status || "").toLowerCase() === "paid";
+          const paidAmt = isPaid ? finalAmt : Number(bill.amountPaid || bill.advanceAmount || bill.receivedAmount || 0);
+          const netEffect = finalAmt - paidAmt;
+          party.currentBalance = (Number(party.currentBalance) || 0) - netEffect;
+          party.balance = party.currentBalance;
           party.updatedAt = new Date();
           await party.save();
+          syncPartyToSupabase(party).catch(() => {});
         }
       }
 
       return res.json({
         success: true,
         message: "बिल प्रविष्टि सफलतापूर्वक हटा दी गई!"
+      });
+    }
+
+    // 4. Check if it's a Purchase
+    const purchase = mongoose.Types.ObjectId.isValid(cleanDeleteId)
+      ? await Purchase.findOne({ _id: cleanDeleteId, companyId: req.companyId })
+      : null;
+    if (purchase) {
+      if (Array.isArray(purchase.items)) {
+        for (const item of purchase.items) {
+          if (item.productId && Number(item.quantity) > 0) {
+            await Product.findByIdAndUpdate(
+              item.productId,
+              { $inc: { currentStock: -Number(item.quantity) } }
+            ).catch(() => {});
+          }
+        }
+      }
+      purchase.isDeleted = true;
+      purchase.updatedAt = new Date();
+      await purchase.save();
+      syncPurchaseDeleteToSupabase(purchase.billNumber || purchase.invoiceNo, purchase._id).catch(() => {});
+
+      const totalPurAmt = Number(purchase.finalAmount ?? purchase.totalAmount ?? purchase.total ?? 0);
+      if (purchase.partyId && totalPurAmt > 0) {
+        const party = await Party.findOne({ _id: purchase.partyId, companyId: req.companyId });
+        if (party) {
+          party.currentBalance = (Number(party.currentBalance) || 0) + totalPurAmt;
+          party.balance = party.currentBalance;
+          party.updatedAt = new Date();
+          await party.save();
+          syncPartyToSupabase(party).catch(() => {});
+        }
+      }
+
+      return res.json({
+        success: true,
+        message: "खरीद प्रविष्टि सफलतापूर्वक हटा दी गई!"
       });
     }
 
@@ -1547,6 +1652,78 @@ export const updatePartyTransaction = async (req, res) => {
       }
     }
 
+    // 1.5 Handle BillPayment virtual row (pay_<billId>) cleanly
+    if (String(id).startsWith("pay_") && isMongoId) {
+      const bill = await Bill.findOne({ _id: targetId, companyId: req.companyId });
+      if (bill) {
+        const finalAmt = Number(bill.finalAmount ?? bill.total ?? 0);
+        const wasPaid = String(bill.paymentStatus || bill.status || "").toLowerCase() === "paid";
+        const oldPaid = wasPaid ? finalAmt : Number(bill.amountPaid || bill.advanceAmount || bill.receivedAmount || 0);
+        const amt = Number(amount !== undefined ? amount : oldPaid);
+        const isPaidDir = type ? (type === 'paid' || type === 'payment' || type === 'debit') : false;
+
+        if (isPaidDir) {
+          // User switched mistaken receipt payment into "दिया / Given": remove payment credit & create debit tx
+          bill.amountPaid = 0;
+          bill.advanceAmount = 0;
+          bill.receivedAmount = 0;
+          bill.paymentStatus = "unpaid";
+          bill.status = "unpaid";
+          bill.updatedAt = new Date();
+          await bill.save();
+
+          const newTx = await PartyTransaction.create({
+            partyId: bill.partyId || targetPartyId,
+            companyId: req.companyId,
+            date: date ? new Date(date) : (bill.date || new Date()),
+            details: details || "मैंने दिए (संपादित प्रविष्टि)",
+            debit: amt,
+            credit: 0,
+            type: "payment",
+            siteName: (siteName ?? site ?? bill.siteName ?? "").trim(),
+            bookNo: resolvedBookNo || "",
+            pageNo: resolvedPageNo || ""
+          });
+
+          let updatedBal = undefined;
+          if (newTx.partyId) {
+            const party = await Party.findOne({ _id: newTx.partyId, companyId: req.companyId });
+            if (party) {
+              party.currentBalance = (Number(party.currentBalance) || 0) + oldPaid + amt;
+              party.balance = party.currentBalance;
+              party.updatedAt = new Date();
+              await party.save();
+              updatedBal = party.currentBalance;
+              syncPartyToSupabase(party).catch(() => {});
+            }
+          }
+          await syncPartyTxToSupabase(newTx).catch(() => {});
+          return res.json({ success: true, message: "लेनदेन सफलतापूर्वक अपडेट हो गया!", transaction: newTx, newBalance: updatedBal });
+        } else {
+          bill.amountPaid = amt;
+          bill.paymentStatus = amt >= finalAmt ? "paid" : (amt > 0 ? "partial" : "unpaid");
+          bill.status = bill.paymentStatus;
+          if (date) bill.date = new Date(date);
+          bill.updatedAt = new Date();
+          await bill.save();
+
+          let updatedBal = undefined;
+          if (bill.partyId) {
+            const party = await Party.findOne({ _id: bill.partyId, companyId: req.companyId });
+            if (party) {
+              party.currentBalance = (Number(party.currentBalance) || 0) + oldPaid - amt;
+              party.balance = party.currentBalance;
+              party.updatedAt = new Date();
+              await party.save();
+              updatedBal = party.currentBalance;
+              syncPartyToSupabase(party).catch(() => {});
+            }
+          }
+          return res.json({ success: true, message: "भुगतान राशि सफलतापूर्वक अपडेट हो गई!", transaction: bill, newBalance: updatedBal });
+        }
+      }
+    }
+
     // 2. Check PartyTransaction in MongoDB (if valid ObjectId)
     if (isMongoId) {
       const tx = await PartyTransaction.findOne({ _id: targetId, companyId: req.companyId });
@@ -1564,6 +1741,7 @@ export const updatePartyTransaction = async (req, res) => {
         const updateDoc = {
           debit: newDeb,
           credit: newCred,
+          type: isPaid ? (tx.type === 'sale' ? 'sale' : 'payment') : (tx.type === 'purchase' && !type ? 'purchase' : 'receipt'),
           updatedAt: new Date()
         };
         if (details !== undefined) updateDoc.details = details;
@@ -1573,37 +1751,60 @@ export const updatePartyTransaction = async (req, res) => {
         if (resolvedBookNo !== undefined) updateDoc.bookNo = resolvedBookNo;
         if (resolvedPageNo !== undefined) updateDoc.pageNo = resolvedPageNo;
 
-        await PartyTransaction.updateOne({ _id: tx._id }, { $set: updateDoc });
-        Object.assign(tx, updateDoc);
-
-        // Also update linked Bill if this tx has a billNumber or referenceBillId or #billNumber in details
+        // Also update or unlink associated Bill cleanly so getPartyStatement never re-injects old debit onto a converted credit
         const linkedBillNum = tx.referenceBillId || tx.billNumber || tx.refNo || (String(tx.details || '').match(/#([A-Za-z0-9_-]+)/)?.[1]);
         if (linkedBillNum && linkedBillNum !== 'PAY' && linkedBillNum !== 'REC' && linkedBillNum !== 'PUR' && linkedBillNum !== 'BILL') {
-          const updateBillDoc = { updatedAt: new Date() };
-          if (date) updateBillDoc.date = new Date(date);
-          if (newDeb > 0) {
-            updateBillDoc.finalAmount = newDeb;
-            updateBillDoc.total = newDeb;
-          }
-          if (resolvedBookNo !== undefined) updateBillDoc.bookNo = resolvedBookNo;
-          if (resolvedPageNo !== undefined) updateBillDoc.pageNo = resolvedPageNo;
-          await Bill.updateMany(
-            { companyId: req.companyId, $or: [{ billNumber: linkedBillNum }, { refBillNo: linkedBillNum }, { invoiceNumber: linkedBillNum }] },
-            { $set: updateBillDoc }
-          ).catch(() => {});
+          if (newDeb === 0 && newCred > 0) {
+            // Switched from Debit ("दिया") to Credit ("मिला"): cancel mistaken Bill & detach reference
+            updateDoc.referenceBillId = "";
+            updateDoc.billNumber = "";
+            const mistakenBill = await Bill.findOne({
+              companyId: req.companyId,
+              isDeleted: { $ne: true },
+              $or: [
+                { billNumber: linkedBillNum },
+                { refBillNo: linkedBillNum },
+                { invoiceNumber: linkedBillNum },
+                ...(mongoose.Types.ObjectId.isValid(String(linkedBillNum)) ? [{ _id: linkedBillNum }] : [])
+              ]
+            });
+            if (mistakenBill) {
+              mistakenBill.isDeleted = true;
+              mistakenBill.status = "cancelled";
+              mistakenBill.updatedAt = new Date();
+              await mistakenBill.save();
+              syncBillDeleteToSupabase(mistakenBill.billNumber, mistakenBill._id).catch(() => {});
+            }
+          } else {
+            const updateBillDoc = { updatedAt: new Date() };
+            if (date) updateBillDoc.date = new Date(date);
+            if (newDeb > 0) {
+              updateBillDoc.finalAmount = newDeb;
+              updateBillDoc.total = newDeb;
+            }
+            if (resolvedBookNo !== undefined) updateBillDoc.bookNo = resolvedBookNo;
+            if (resolvedPageNo !== undefined) updateBillDoc.pageNo = resolvedPageNo;
+            await Bill.updateMany(
+              { companyId: req.companyId, $or: [{ billNumber: linkedBillNum }, { refBillNo: linkedBillNum }, { invoiceNumber: linkedBillNum }] },
+              { $set: updateBillDoc }
+            ).catch(() => {});
 
-          if (supabase) {
-            const sbCoUuid = mongoIdToUuid(req.companyId);
-            const sbUpdateDoc = {};
-            if (date) sbUpdateDoc.date = new Date(date).toISOString();
-            if (newDeb > 0) sbUpdateDoc.final_amount = newDeb;
-            supabase.from("sales").update(sbUpdateDoc)
-              .eq("company_id", sbCoUuid)
-              .or(`bill_number.eq.${linkedBillNum}`)
-              .then(() => {})
-              .catch(() => {});
+            if (supabase) {
+              const sbCoUuid = mongoIdToUuid(req.companyId);
+              const sbUpdateDoc = {};
+              if (date) sbUpdateDoc.date = new Date(date).toISOString();
+              if (newDeb > 0) sbUpdateDoc.final_amount = newDeb;
+              supabase.from("sales").update(sbUpdateDoc)
+                .eq("company_id", sbCoUuid)
+                .or(`bill_number.eq.${linkedBillNum}`)
+                .then(() => {})
+                .catch(() => {});
+            }
           }
         }
+
+        await PartyTransaction.updateOne({ _id: tx._id }, { $set: updateDoc });
+        Object.assign(tx, updateDoc);
 
         // Update party currentBalance: revert old net, add new net
         let updatedPartyBal = undefined;
@@ -1618,8 +1819,8 @@ export const updatePartyTransaction = async (req, res) => {
           syncPartyToSupabase(party).catch(e => console.warn(e));
         }
 
-        // Dual-write to Supabase with previousDate and previous amounts so Supabase updates in-place without duplicating
-        syncPartyTxToSupabase(tx, null, oldDate, oldDeb, oldCred).catch(e => console.warn(e));
+        // Await Supabase dual-write so immediate statement reload reflects flipped debit/credit cleanly
+        await syncPartyTxToSupabase(tx, null, oldDate, oldDeb, oldCred).catch(e => console.warn(e));
 
         return res.json({
           success: true,
@@ -1633,13 +1834,71 @@ export const updatePartyTransaction = async (req, res) => {
       const bill = await Bill.findOne({ _id: targetId, companyId: req.companyId });
       if (bill) {
         const oldAmt = Number(bill.finalAmount || bill.total || 0);
+        const wasPaid = String(bill.paymentStatus || bill.status || "").toLowerCase() === "paid";
+        const oldPaidAmt = wasPaid ? oldAmt : Number(bill.amountPaid || bill.advanceAmount || bill.receivedAmount || 0);
+        const oldNetOnParty = oldAmt - oldPaidAmt;
         const newAmt = Number(amount !== undefined ? amount : oldAmt);
+        const isSwitchingToCredit = type && (type === 'received' || type === 'credit');
+
+        if (isSwitchingToCredit) {
+          // User edited a mistaken Debit/Bill entry into a Credit ("मुझे मिले") entry: convert cleanly!
+          bill.isDeleted = true;
+          bill.status = "cancelled";
+          bill.updatedAt = new Date();
+          await bill.save();
+          syncBillDeleteToSupabase(bill.billNumber, bill._id).catch(() => {});
+
+          const bNum = bill.billNumber || bill.refBillNo;
+          if (bNum) {
+            await PartyTransaction.updateMany(
+              { companyId: req.companyId, $or: [{ referenceBillId: bNum }, { billNumber: bNum }, { refNo: bNum }] },
+              { $set: { isDeleted: true, updatedAt: new Date() } }
+            ).catch(() => {});
+          }
+
+          const resolvedPartyId = bill.partyId || targetPartyId;
+          const newCreditTx = await PartyTransaction.create({
+            partyId: resolvedPartyId,
+            companyId: req.companyId,
+            date: date ? new Date(date) : (bill.date || new Date()),
+            details: details || "मुझे मिले (संपादित प्रविष्टि)",
+            debit: 0,
+            credit: newAmt,
+            type: "receipt",
+            siteName: (siteName ?? site ?? bill.siteName ?? "").trim(),
+            bookNo: resolvedBookNo !== undefined ? resolvedBookNo : (bill.bookNo || ""),
+            pageNo: resolvedPageNo !== undefined ? resolvedPageNo : (bill.pageNo || "")
+          });
+
+          let updatedBal = undefined;
+          if (resolvedPartyId) {
+            const party = await Party.findOne({ _id: resolvedPartyId, companyId: req.companyId });
+            if (party) {
+              party.currentBalance = (Number(party.currentBalance) || 0) - oldNetOnParty - newAmt;
+              party.balance = party.currentBalance;
+              party.updatedAt = new Date();
+              await party.save();
+              updatedBal = party.currentBalance;
+              syncPartyToSupabase(party).catch(e => console.warn(e));
+            }
+          }
+          await syncPartyTxToSupabase(newCreditTx).catch(() => {});
+
+          return res.json({
+            success: true,
+            message: "प्रविष्टि सफलतापूर्वक 'मिला (जमा)' में अपडेट हो गई!",
+            transaction: newCreditTx,
+            newBalance: updatedBal
+          });
+        }
+
         const diff = newAmt - oldAmt;
 
         bill.finalAmount = newAmt;
         bill.total = newAmt;
         if (details) bill.notes = details;
         if (date) bill.date = new Date(date);
+        if (siteName !== undefined || site !== undefined) bill.siteName = (siteName ?? site ?? '').trim();
         if (resolvedBookNo !== undefined) bill.bookNo = resolvedBookNo;
         if (resolvedPageNo !== undefined) bill.pageNo = resolvedPageNo;
         bill.updatedAt = new Date();
@@ -1652,6 +1911,7 @@ export const updatePartyTransaction = async (req, res) => {
           if (date) updateTxDoc.date = new Date(date);
           if (newAmt > 0) updateTxDoc.debit = newAmt;
           if (details) updateTxDoc.details = details;
+          if (siteName !== undefined || site !== undefined) updateTxDoc.siteName = (siteName ?? site ?? '').trim();
           if (resolvedBookNo !== undefined) updateTxDoc.bookNo = resolvedBookNo;
           if (resolvedPageNo !== undefined) updateTxDoc.pageNo = resolvedPageNo;
           await PartyTransaction.updateMany(
@@ -1695,12 +1955,29 @@ export const updatePartyTransaction = async (req, res) => {
       // Check if it's a Purchase
       const purchase = await Purchase.findOne({ _id: targetId, companyId: req.companyId });
       if (purchase) {
+        const oldAmt = Number(purchase.finalAmount ?? purchase.totalAmount ?? purchase.total ?? 0);
+        const newAmt = Number(amount !== undefined ? amount : oldAmt);
+        const diff = newAmt - oldAmt;
+        purchase.finalAmount = newAmt;
+        purchase.totalAmount = newAmt;
+        purchase.total = newAmt;
         if (details) purchase.notes = details;
         if (date) purchase.date = new Date(date);
         if (resolvedBookNo !== undefined) purchase.bookNo = resolvedBookNo;
         if (resolvedPageNo !== undefined) purchase.pageNo = resolvedPageNo;
         purchase.updatedAt = new Date();
         await purchase.save();
+
+        if (purchase.partyId && diff !== 0) {
+          const party = await Party.findOne({ _id: purchase.partyId, companyId: req.companyId });
+          if (party) {
+            party.currentBalance = (Number(party.currentBalance) || 0) - diff;
+            party.balance = party.currentBalance;
+            party.updatedAt = new Date();
+            await party.save();
+            syncPartyToSupabase(party).catch(e => console.warn(e));
+          }
+        }
         return res.json({
           success: true,
           message: "खरीद बिल सफलतापूर्वक अपडेट हो गया!",

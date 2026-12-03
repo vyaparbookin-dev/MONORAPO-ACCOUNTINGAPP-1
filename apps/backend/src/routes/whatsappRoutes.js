@@ -6,8 +6,10 @@ import {
   initWhatsAppSession,
   getWhatsAppStatus,
   disconnectWhatsApp,
-  sendDirectWhatsAppMessage
+  sendDirectWhatsAppMessage,
+  sendDirectWhatsAppDocument
 } from "../services/whatsappQrService.js";
+import { buildStatementPdfBuffer } from "../utils/statementPdfBuilder.js";
 import { formatCompanyContactsWhatsApp, getCompanyBrandInfo } from "../utils/companyContacts.js";
 import { protect, requireCompany } from "../middleware/authmiddleware.js";
 
@@ -105,6 +107,101 @@ router.post("/send-direct", async (req, res) => {
     }
 
     res.json(sendRes);
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+/**
+ * POST /api/whatsapp/statement-pdf
+ * Build and return binary A4 Statement PDF for native share / download
+ */
+router.post("/statement-pdf", async (req, res) => {
+  try {
+    const {
+      party = {},
+      company = null,
+      transactions = [],
+      openingBalance = 0,
+      currentBalance = 0,
+      siteFilter = "all",
+      periodLabel = "All Dates"
+    } = req.body || {};
+
+    const resolvedCompany = company || (await Company.findById(req.companyId).lean().catch(() => null)) || {};
+    const pdfBuffer = await buildStatementPdfBuffer({
+      party,
+      company: resolvedCompany,
+      transactions,
+      openingBalance,
+      currentBalance,
+      siteFilter,
+      periodLabel
+    });
+
+    const safeName = String(party?.name || "Statement").replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 40) || "Statement";
+    const fileName = `${safeName}_Statement_${new Date().toISOString().slice(0, 10)}.pdf`;
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `attachment; filename="${fileName}"`);
+    res.send(pdfBuffer);
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+/**
+ * POST /api/whatsapp/send-statement-pdf
+ * Generate A4 Statement PDF and send directly as a WhatsApp Document attachment via Baileys
+ */
+router.post("/send-statement-pdf", async (req, res) => {
+  try {
+    const {
+      toMobile,
+      channel = "recovery",
+      caption = "",
+      party = {},
+      company = null,
+      transactions = [],
+      openingBalance = 0,
+      currentBalance = 0,
+      siteFilter = "all",
+      periodLabel = "All Dates",
+      recipientName
+    } = req.body || {};
+
+    if (!toMobile) {
+      return res.status(400).json({ success: false, message: "मोबाइल नंबर आवश्यक है!" });
+    }
+
+    const resolvedCompany = company || (await Company.findById(req.companyId).lean().catch(() => null)) || {};
+    const pdfBuffer = await buildStatementPdfBuffer({
+      party,
+      company: resolvedCompany,
+      transactions,
+      openingBalance,
+      currentBalance,
+      siteFilter,
+      periodLabel
+    });
+
+    const safeName = String(party?.name || recipientName || "Statement").replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 40) || "Statement";
+    const fileName = `${safeName}_Statement_${new Date().toISOString().slice(0, 10)}.pdf`;
+
+    const metadata = {
+      recipientName: recipientName || party?.name || "ग्राहक",
+      messageType: "recovery",
+      documentId: String(party?._id || party?.id || ""),
+      documentNumber: fileName,
+      sentByUserId: req.user?._id || "",
+      sentByUserName: req.user?.name || req.user?.email || "व्यापारी"
+    };
+
+    const sendRes = await sendDirectWhatsAppDocument(req.companyId, toMobile, pdfBuffer, fileName, caption, channel, metadata);
+    if (!sendRes.success) {
+      return res.status(sendRes.isQrRequired ? 428 : 400).json(sendRes);
+    }
+
+    res.json({ ...sendRes, fileName });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }

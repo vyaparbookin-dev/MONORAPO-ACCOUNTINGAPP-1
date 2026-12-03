@@ -246,7 +246,9 @@ export const syncPartyTxToSupabase = async (tx, explicitPartyUuid, previousDate,
 
     // 3. If updating with previousDebit / previousCredit or previousDate
     if (previousDebit !== undefined || previousCredit !== undefined || previousDate) {
-      const prevDStr = previousDate ? new Date(previousDate).toISOString().slice(0, 10) : txDate.slice(0, 10);
+      const baseTime = previousDate ? new Date(previousDate).getTime() : new Date(txDate).getTime();
+      const startWindow = new Date(baseTime - 36 * 60 * 60 * 1000).toISOString();
+      const endWindow = new Date(baseTime + 36 * 60 * 60 * 1000).toISOString();
       const searchDeb = previousDebit !== undefined ? Number(previousDebit) : deb;
       const searchCred = previousCredit !== undefined ? Number(previousCredit) : cred;
 
@@ -254,8 +256,8 @@ export const syncPartyTxToSupabase = async (tx, explicitPartyUuid, previousDate,
         .from("party_transactions")
         .select("id")
         .eq("party_id", pUuid)
-        .gte("date", `${prevDStr}T00:00:00.000Z`)
-        .lte("date", `${prevDStr}T23:59:59.999Z`);
+        .gte("date", startWindow)
+        .lte("date", endWindow);
       if (searchDeb > 0) prevQuery = prevQuery.eq("debit", searchDeb);
       if (searchCred > 0) prevQuery = prevQuery.eq("credit", searchCred);
       const { data: prevMatch } = await prevQuery.limit(1);

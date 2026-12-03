@@ -543,6 +543,77 @@ export default function PartiesPage() {
     }
   };
 
+  const [pdfSharing, setPdfSharing] = useState(false);
+
+  const handleShareStatementA4Pdf = async (mode = 'auto') => {
+    if (!statementParty) return;
+    const text = shareCustomText || generateStatementShareText('pdf_attach', statementParty, filteredStatementTransactions);
+    const targetPhone = (shareRecipientType === 'party'
+      ? (statementParty.mobileNumber || statementParty.phone || '')
+      : shareCustomPhone).replace(/[^0-9]/g, '');
+
+    const pdfBody = {
+      toMobile: targetPhone,
+      channel: waStatus.activeConnectedChannel || 'recovery',
+      caption: text,
+      recipientName: statementParty?.name || 'ग्राहक',
+      party: statementParty,
+      company: statementData?.company || selectedCompany,
+      transactions: filteredStatementTransactions,
+      openingBalance: statementData?.openingBalance ?? statementParty?.openingBalance ?? 0,
+      currentBalance: statementData?.currentBalance ?? statementParty?.currentBalance ?? 0,
+      siteFilter: statementSiteFilter,
+      periodLabel: statementPeriodFilter === 'all' ? 'All Dates' : statementPeriodFilter
+    };
+
+    setPdfSharing(true);
+    setDirectWaSuccessMsg('');
+    try {
+      const isConn = waStatus.isConnected || await fetchWhatsAppStatus();
+      if (mode !== 'native' && isConn && targetPhone && targetPhone.length >= 10) {
+        const res = await api.post('/api/whatsapp/send-statement-pdf', pdfBody);
+        if (res?.data?.success) {
+          setDirectWaSuccessMsg(`✅ ${statementParty.name} (+91 ${targetPhone.slice(-10)}) को A4 PDF स्टेटमेंट WhatsApp पर भेज दिया गया!`);
+          setTimeout(() => setDirectWaSuccessMsg(''), 6000);
+          return;
+        }
+      }
+
+      const blobRes = await api.post('/api/whatsapp/statement-pdf', pdfBody, { responseType: 'blob' });
+      const pdfBlob = blobRes instanceof Blob ? blobRes : new Blob([blobRes?.data || blobRes], { type: 'application/pdf' });
+      const safeName = String(statementParty?.name || 'Statement').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 40) || 'Statement';
+      const fileName = `${safeName}_Statement_${new Date().toISOString().slice(0, 10)}.pdf`;
+      const pdfFile = new File([pdfBlob], fileName, { type: 'application/pdf' });
+
+      if (typeof navigator !== 'undefined' && navigator.share && navigator.canShare?.({ files: [pdfFile] })) {
+        await navigator.share({
+          files: [pdfFile],
+          title: `खाता विवरण (A4 PDF) - ${statementParty.name}`,
+          text
+        });
+        setDirectWaSuccessMsg('✅ A4 Statement PDF शेयर किया गया!');
+        setTimeout(() => setDirectWaSuccessMsg(''), 4000);
+        return;
+      }
+
+      const blobUrl = URL.createObjectURL(pdfBlob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 3000);
+      setDirectWaSuccessMsg(`📥 ${fileName} डाउनलोड हो गया — अब आप इसे WhatsApp या किसी भी ऐप में अटैच करके भेज सकते हैं!`);
+      setTimeout(() => setDirectWaSuccessMsg(''), 6000);
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      alert("A4 PDF शेयर करने में त्रुटि: " + (err.response?.data?.message || err.message));
+    } finally {
+      setPdfSharing(false);
+    }
+  };
+
   // Statement & Image Modal State
   const [statementParty, setStatementParty] = useState(null);
   const [statementData, setStatementData] = useState(null);
@@ -2951,7 +3022,8 @@ export default function PartiesPage() {
                   {displayStatementTransactions.map((tx, idx) => {
                     const isSale = tx.type === 'sale';
                     const isPurchase = tx.type === 'purchase';
-                    const isReceipt = tx.type === 'receipt' || tx.credit > 0;
+                    const hasBothSides = Number(tx.debit || 0) > 0 && Number(tx.credit || 0) > 0;
+                    const isReceipt = !hasBothSides && (tx.type === 'receipt' || Number(tx.credit || 0) > 0);
                     const formattedDate = tx.date ? new Date(tx.date).toLocaleDateString('hi-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '-';
                     const siteStr = (tx.siteName || '').trim();
 
@@ -2974,12 +3046,13 @@ export default function PartiesPage() {
                         </td>
                         <td className="px-2.5 py-2.5 whitespace-nowrap">
                           <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                            hasBothSides ? 'bg-amber-100 text-amber-900 border border-amber-300' :
                             isSale ? 'bg-indigo-100 text-indigo-700' :
                             isPurchase ? 'bg-amber-100 text-amber-800' :
                             isReceipt ? 'bg-emerald-100 text-emerald-800' :
                             'bg-rose-100 text-rose-800'
                           }`}>
-                            {isSale ? '🛒 बिक्री' : isPurchase ? '🏢 खरीद' : isReceipt ? '🟢 मिले' : '🔴 दिए'}
+                            {hasBothSides ? '⚠️ दोनों (Edit करें)' : isSale ? '🛒 बिक्री' : isPurchase ? '🏢 खरीद' : isReceipt ? '🟢 मिले' : '🔴 दिए'}
                           </span>
                         </td>
                         <td className="px-2.5 py-2.5 font-bold text-slate-800 whitespace-nowrap">
@@ -3200,19 +3273,17 @@ export default function PartiesPage() {
                             <button
                               onClick={() => handleOpenEditTx(tx)}
                               className="p-1.5 text-indigo-600 hover:bg-indigo-50 rounded-lg transition cursor-pointer"
-                              title="तारीख, राशि, साइट या विवरण संपादित करें (Edit)"
+                              title="तारीख, राशि, प्रकार, साइट या विवरण संपादित करें (Edit)"
                             >
                               <Edit size={13} />
                             </button>
-                            {tx.type !== 'bill' && tx.type !== 'purchase' && tx.source !== 'BillPayment' && (
-                              <button
-                                onClick={() => handleDeleteStatementTransaction(tx._id)}
-                                className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer"
-                                title="यह प्रविष्टि हटाएं (Delete Transaction)"
-                              >
-                                <Trash2 size={13} />
-                              </button>
-                            )}
+                            <button
+                              onClick={() => handleDeleteStatementTransaction(tx._id || tx.id)}
+                              className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer"
+                              title="यह प्रविष्टि हटाएं (Delete Transaction)"
+                            >
+                              <Trash2 size={13} />
+                            </button>
                           </div>
                         </td>
                       </tr>
@@ -3401,16 +3472,22 @@ export default function PartiesPage() {
 
         {/* ✏️ EDIT TRANSACTION MODAL (Date, Site, Amount, Notes) */}
         {editingTx && (
-          <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex justify-center items-center z-50 p-4 animate-in fade-in">
+          <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex justify-center items-center z-[60] p-4 animate-in fade-in">
             <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl border border-slate-200 space-y-4">
               <div className="flex justify-between items-center pb-2 border-b">
                 <h3 className="font-black text-slate-800 text-sm flex items-center gap-2">
                   <Edit size={16} className="text-indigo-600" /> लेन-देन संपादित करें (Edit Entry)
                 </h3>
-                <button onClick={() => setEditingTx(null)} className="text-slate-400 hover:text-slate-600 p-1 rounded-lg">
+                <button type="button" onClick={() => setEditingTx(null)} className="text-slate-400 hover:text-slate-600 p-1 rounded-lg cursor-pointer">
                   <X size={18} />
                 </button>
               </div>
+
+              {Number(editingTx.debit || 0) > 0 && Number(editingTx.credit || 0) > 0 && (
+                <div className="p-2.5 bg-amber-50 border border-amber-300 rounded-xl text-[11px] font-bold text-amber-900">
+                  ⚠️ इस प्रविष्टि में दोनों &quot;दिया&quot; (₹{Number(editingTx.debit).toLocaleString('en-IN')}) और &quot;मिला&quot; (₹{Number(editingTx.credit).toLocaleString('en-IN')}) जुड़ गए हैं। नीचे सही राशि व प्रकार चुनकर सेव करें — दूसरी साइड अपने आप हट जाएगी!
+                </div>
+              )}
 
               <form onSubmit={handleSaveEditTx} className="space-y-3 text-xs">
                 <div>
@@ -5015,21 +5092,33 @@ export default function PartiesPage() {
                   </div>
                 </div>
 
-                {/* Direct A4 PDF Download Action Card inside Share Modal */}
-                <div className="p-3 bg-indigo-50/90 border border-indigo-200 rounded-2xl flex items-center justify-between gap-3 shadow-xs">
+                {/* Direct A4 PDF Share & Download Action Card inside Share Modal */}
+                <div className="p-3 bg-indigo-50/90 border border-indigo-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-xs">
                   <div className="text-xs">
-                    <span className="font-black text-indigo-950 flex items-center gap-1">📄 A4 PDF फाइल भी भेजना चाहते हैं?</span>
-                    <span className="text-[10px] text-indigo-700 font-bold block">1-क्लिक में A4 PDF डाउनलोड करें, फिर WhatsApp में अटैच कर दें।</span>
+                    <span className="font-black text-indigo-950 flex items-center gap-1">📄 A4 PDF स्टेटमेंट सीधे शेयर करें</span>
+                    <span className="text-[10px] text-indigo-700 font-bold block">1-क्लिक में A4 PDF सीधे WhatsApp / अन्य ऐप पर भेजें या डाउनलोड करें।</span>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => downloadOrPrintA4Statement(statementParty, statementData, filteredStatementTransactions, selectedCompany)}
-                    className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs rounded-xl shadow-md flex items-center gap-1.5 shrink-0 transition active:scale-95 cursor-pointer"
-                    title="A4 साइज में आधिकारिक खाता विवरण डाउनलोड करें"
-                  >
-                    <Download size={14} />
-                    <span>📥 A4 PDF डाउनलोड</span>
-                  </button>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={pdfSharing}
+                      onClick={() => handleShareStatementA4Pdf('auto')}
+                      className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs rounded-xl shadow-md flex items-center gap-1.5 shrink-0 transition active:scale-95 cursor-pointer disabled:opacity-60"
+                      title="सीधे A4 Statement PDF WhatsApp / शेयर करें"
+                    >
+                      <Share2 size={13} />
+                      <span>{pdfSharing ? 'भेजा जा रहा है...' : '📤 A4 PDF भेजें'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => downloadOrPrintA4Statement(statementParty, statementData, filteredStatementTransactions, selectedCompany)}
+                      className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs rounded-xl shadow-md flex items-center gap-1.5 shrink-0 transition active:scale-95 cursor-pointer"
+                      title="A4 साइज में आधिकारिक खाता विवरण डाउनलोड / प्रिंट करें"
+                    >
+                      <Download size={13} />
+                      <span>📥 डाउनलोड</span>
+                    </button>
+                  </div>
                 </div>
 
                 {/* Tick / Untick Options for Statement Share */}

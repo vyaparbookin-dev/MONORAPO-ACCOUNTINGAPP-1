@@ -902,9 +902,9 @@ export async function disconnectWhatsApp(companyId, channel = 'billing') {
 }
 
 /**
- * Send WhatsApp text message in the background with Smart Fallback
+ * Send WhatsApp payload (text or PDF document) with Smart Multi-Channel Fallback
  */
-export async function sendDirectWhatsAppMessage(companyId, toMobile, messageText, targetChannel = 'billing', metadata = {}) {
+async function sendWhatsAppPayload(companyId, toMobile, baileyContent, logMessageText, targetChannel = 'billing', metadata = {}) {
   const normChan = normalizeChannel(targetChannel);
   let sessKey = getSessionKey(companyId, normChan);
   let session = sessions.get(sessKey);
@@ -997,7 +997,7 @@ export async function sendDirectWhatsAppMessage(companyId, toMobile, messageText
   }
 
   try {
-    const sentMsg = await session.sock.sendMessage(jid, { text: messageText });
+    const sentMsg = await session.sock.sendMessage(jid, baileyContent);
     console.log(`📤 [WhatsApp Engine][${usedChannel}] Message sent successfully to ${jid} (Msg ID: ${sentMsg?.key?.id}) via ${session.userPhone}`);
     
     // 📜 Record Successful Message Log
@@ -1010,7 +1010,7 @@ export async function sendDirectWhatsAppMessage(companyId, toMobile, messageText
       messageType: metadata.messageType || 'direct',
       documentId: metadata.documentId || '',
       documentNumber: metadata.documentNumber || '',
-      messageText,
+      messageText: logMessageText,
       status: 'SENT',
       statusReason: 'सफलतापूर्वक भेजा गया',
       messageId: sentMsg?.key?.id,
@@ -1043,7 +1043,7 @@ export async function sendDirectWhatsAppMessage(companyId, toMobile, messageText
       messageType: metadata.messageType || 'direct',
       documentId: metadata.documentId || '',
       documentNumber: metadata.documentNumber || '',
-      messageText,
+      messageText: logMessageText,
       status: 'FAILED',
       statusReason: userReason,
       sentByUserId: metadata.sentByUserId || '',
@@ -1056,6 +1056,26 @@ export async function sendDirectWhatsAppMessage(companyId, toMobile, messageText
       message: userReason
     };
   }
+}
+
+export async function sendDirectWhatsAppMessage(companyId, toMobile, messageText, targetChannel = 'billing', metadata = {}) {
+  return sendWhatsAppPayload(companyId, toMobile, { text: messageText }, messageText, targetChannel, metadata);
+}
+
+export async function sendDirectWhatsAppDocument(companyId, toMobile, buffer, fileName, caption = '', targetChannel = 'recovery', metadata = {}) {
+  return sendWhatsAppPayload(
+    companyId,
+    toMobile,
+    {
+      document: buffer,
+      fileName: fileName || 'Statement_A4.pdf',
+      mimetype: 'application/pdf',
+      ...(caption ? { caption } : {})
+    },
+    caption || `[A4 PDF Attached: ${fileName}]`,
+    targetChannel,
+    metadata
+  );
 }
 
 /**

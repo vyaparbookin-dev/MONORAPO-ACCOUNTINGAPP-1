@@ -1424,6 +1424,70 @@ function MobileVyaparAppContent() {
     }
   };
 
+  const handleSharePwaStatementPdf = async () => {
+    if (!waShareConfig.partyId) return;
+    const matchedP = parties.find(p => (p._id === waShareConfig.partyId || p.id === waShareConfig.partyId)) || selectedPartyDetail || { _id: waShareConfig.partyId, name: waShareConfig.recipientName };
+    const matchedTxs = (allPartyTransactions || []).filter(t => String(t.partyId?._id || t.partyId || '') === String(waShareConfig.partyId));
+    const phoneToSend = (waInputPhone || waShareConfig.phone || "").replace(/[^0-9]/g, "");
+    const pdfBody = {
+      toMobile: phoneToSend,
+      channel: waStatus.activeConnectedChannel || 'recovery',
+      caption: waShareConfig.messageText,
+      recipientName: waShareConfig.recipientName || matchedP?.name || 'ग्राहक',
+      party: matchedP,
+      company: selectedCompany,
+      transactions: matchedTxs,
+      openingBalance: matchedP?.openingBalance ?? 0,
+      currentBalance: matchedP?.currentBalance ?? matchedP?.balance ?? 0
+    };
+
+    setWaBackgroundSending(true);
+    setWaSendResult(null);
+    try {
+      if (waStatus.isConnected && phoneToSend.length >= 10) {
+        const res = await api.post('/api/whatsapp/send-statement-pdf', pdfBody);
+        if (res?.data?.success) {
+          setWaSendResult({
+            success: true,
+            message: `✅ ${matchedP?.name || 'ग्राहक'} (+91 ${phoneToSend.slice(-10)}) को A4 PDF स्टेटमेंट WhatsApp पर भेज दिया गया!`
+          });
+          return;
+        }
+      }
+
+      const blobRes = await api.post('/api/whatsapp/statement-pdf', pdfBody, { responseType: 'blob' });
+      const pdfBlob = blobRes instanceof Blob ? blobRes : new Blob([blobRes?.data || blobRes], { type: 'application/pdf' });
+      const safeName = String(matchedP?.name || 'Statement').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 40) || 'Statement';
+      const fileName = `${safeName}_Statement_${new Date().toISOString().slice(0, 10)}.pdf`;
+      const pdfFile = new File([pdfBlob], fileName, { type: 'application/pdf' });
+
+      if (typeof navigator !== 'undefined' && navigator.share && navigator.canShare?.({ files: [pdfFile] })) {
+        await navigator.share({
+          files: [pdfFile],
+          title: `खाता विवरण (A4 PDF) - ${matchedP?.name || 'Statement'}`,
+          text: waShareConfig.messageText
+        });
+        setWaSendResult({ success: true, message: '✅ A4 Statement PDF शेयर किया गया!' });
+        return;
+      }
+
+      const blobUrl = URL.createObjectURL(pdfBlob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 3000);
+      setWaSendResult({ success: true, message: `📥 ${fileName} डाउनलोड हो गया — अब WhatsApp में अटैच करें।` });
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      setWaSendResult({ success: false, message: err.response?.data?.message || err.message || 'PDF शेयर विफल' });
+    } finally {
+      setWaBackgroundSending(false);
+    }
+  };
+
   const handleCopyWaMessage = () => {
     try {
       navigator.clipboard.writeText(waShareConfig.messageText);
@@ -5632,59 +5696,71 @@ function MobileVyaparAppContent() {
               return bRefMatch || bIdMatch;
             });
             if (billIdx >= 0) {
-              storedBills[billIdx].date = isoDate;
-              storedBills[billIdx].rawDate = isoDate;
-              storedBills[billIdx].createdAt = isoDate;
-              storedBills[billIdx].amount = amt;
-              storedBills[billIdx].finalAmount = amt;
-              storedBills[billIdx].total = amt;
-              storedBills[billIdx].totalAmount = amt;
-              storedBills[billIdx].hasLocalEdits = true;
-              storedBills[billIdx].bookNo = payload.bookNo;
-              storedBills[billIdx].pageNo = payload.pageNo;
-              storedBills[billIdx].siteName = payload.siteName;
-              storedBills[billIdx].site = payload.site;
-              storedBills[billIdx].carrierName = payload.carrierName;
-              storedBills[billIdx].carrierPhone = payload.carrierPhone;
-              storedBills[billIdx].receiverName = payload.carrierName;
-              storedBills[billIdx].receiverPhone = payload.carrierPhone;
-              storageManager.saveBill(currentCoId, storedBills[billIdx]);
+              const matchedBill = storedBills[billIdx];
+              const sId = matchedBill._id || matchedBill.id;
+              if (editPartyTxType === 'received') {
+                // Entry converted from Debit/Bill to Credit ("मिला"): remove local Bill duplicate instead of overwriting debit
+                setBills(prev => (prev || []).filter(b => (b._id || b.id) !== sId));
+                try {
+                  const remaining = storedBills.filter((_, idx) => idx !== billIdx);
+                  if (typeof storageManager.saveBills === 'function') {
+                    storageManager.saveBills(currentCoId, remaining);
+                  }
+                } catch (e) {}
+              } else {
+                storedBills[billIdx].date = isoDate;
+                storedBills[billIdx].rawDate = isoDate;
+                storedBills[billIdx].createdAt = isoDate;
+                storedBills[billIdx].amount = amt;
+                storedBills[billIdx].finalAmount = amt;
+                storedBills[billIdx].total = amt;
+                storedBills[billIdx].totalAmount = amt;
+                storedBills[billIdx].hasLocalEdits = true;
+                storedBills[billIdx].bookNo = payload.bookNo;
+                storedBills[billIdx].pageNo = payload.pageNo;
+                storedBills[billIdx].siteName = payload.siteName;
+                storedBills[billIdx].site = payload.site;
+                storedBills[billIdx].carrierName = payload.carrierName;
+                storedBills[billIdx].carrierPhone = payload.carrierPhone;
+                storedBills[billIdx].receiverName = payload.carrierName;
+                storedBills[billIdx].receiverPhone = payload.carrierPhone;
+                storageManager.saveBill(currentCoId, storedBills[billIdx]);
 
-              // Update bills state as well
-              setBills(prev => (prev || []).map(b => {
-                if (String(b.billNumber || b.invoiceNumber || b._id || b.id).toLowerCase() === billRef.toLowerCase() || String(b._id || b.id).toLowerCase() === String(txId).toLowerCase()) {
-                  return {
-                    ...b,
-                    amount: amt,
+                // Update bills state as well
+                setBills(prev => (prev || []).map(b => {
+                  if (String(b.billNumber || b.invoiceNumber || b._id || b.id).toLowerCase() === billRef.toLowerCase() || String(b._id || b.id).toLowerCase() === String(txId).toLowerCase()) {
+                    return {
+                      ...b,
+                      amount: amt,
+                      finalAmount: amt,
+                      total: amt,
+                      totalAmount: amt,
+                      date: isoDate,
+                      rawDate: isoDate,
+                      createdAt: isoDate,
+                      hasLocalEdits: true,
+                      bookNo: payload.bookNo,
+                      pageNo: payload.pageNo,
+                      siteName: payload.siteName,
+                      site: payload.site,
+                      carrierName: payload.carrierName,
+                      carrierPhone: payload.carrierPhone
+                    };
+                  }
+                  return b;
+                }));
+
+                if (sId && !String(sId).startsWith("bill_")) {
+                  api.put(`/api/billing/${sId}`, {
+                    date: isoDate,
                     finalAmount: amt,
                     total: amt,
-                    totalAmount: amt,
-                    date: isoDate,
-                    rawDate: isoDate,
-                    createdAt: isoDate,
-                    hasLocalEdits: true,
                     bookNo: payload.bookNo,
                     pageNo: payload.pageNo,
                     siteName: payload.siteName,
-                    site: payload.site,
-                    carrierName: payload.carrierName,
-                    carrierPhone: payload.carrierPhone
-                  };
+                    notes: payload.details
+                  }).catch(() => {});
                 }
-                return b;
-              }));
-
-              const sId = storedBills[billIdx]._id || storedBills[billIdx].id;
-              if (sId && !String(sId).startsWith("bill_")) {
-                api.put(`/api/billing/${sId}`, {
-                  date: isoDate,
-                  finalAmount: amt,
-                  total: amt,
-                  bookNo: payload.bookNo,
-                  pageNo: payload.pageNo,
-                  siteName: payload.siteName,
-                  notes: payload.details
-                }).catch(() => {});
               }
             }
           }
@@ -15487,30 +15563,42 @@ function MobileVyaparAppContent() {
               </div>
             )}
 
-            {/* Direct A4 PDF Download Helper inside WhatsApp Share Modal */}
+            {/* Direct A4 PDF Share & Download Helper inside WhatsApp Share Modal */}
             {waShareConfig.partyId && (
-              <div className="p-3 bg-indigo-50/80 border border-indigo-200 rounded-2xl flex items-center justify-between gap-2 shadow-xs">
+              <div className="p-3 bg-indigo-50/80 border border-indigo-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-xs">
                 <div>
                   <span className="text-xs font-black text-indigo-950 flex items-center gap-1">
-                    📄 क्या सीधे PDF फाइल भेजना चाहते हैं?
+                    📄 सीधे A4 PDF स्टेटमेंट भेजना चाहते हैं?
                   </span>
                   <span className="text-[10px] text-indigo-700 font-bold block">
-                    बटन दबाकर PDF डाउनलोड करें, फिर WhatsApp में अटैच करें।
+                    1-क्लिक में A4 PDF सीधे WhatsApp / अन्य ऐप पर शेयर करें या डाउनलोड करें।
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const matchedP = parties.find(p => (p._id === waShareConfig.partyId || p.id === waShareConfig.partyId)) || selectedPartyDetail;
-                    const matchedTxs = (allPartyTransactions || []).filter(t => t.partyId === waShareConfig.partyId);
-                    downloadOrPrintA4Statement(matchedP, null, matchedTxs, selectedCompany);
-                  }}
-                  className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-[11px] rounded-xl shadow-xs shrink-0 flex items-center gap-1 active:scale-95 transition cursor-pointer"
-                  title="A4 साइज में आधिकारिक खाता विवरण डाउनलोड करें"
-                >
-                  <Download size={13} />
-                  <span>📥 PDF डाउनलोड</span>
-                </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={waBackgroundSending}
+                    onClick={handleSharePwaStatementPdf}
+                    className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[11px] rounded-xl shadow-xs shrink-0 flex items-center gap-1 active:scale-95 transition cursor-pointer disabled:opacity-60"
+                    title="सीधे A4 PDF फाइल शेयर करें / WhatsApp पर भेजें"
+                  >
+                    <Send size={13} />
+                    <span>📤 PDF शेयर</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const matchedP = parties.find(p => (p._id === waShareConfig.partyId || p.id === waShareConfig.partyId)) || selectedPartyDetail;
+                      const matchedTxs = (allPartyTransactions || []).filter(t => t.partyId === waShareConfig.partyId);
+                      downloadOrPrintA4Statement(matchedP, null, matchedTxs, selectedCompany);
+                    }}
+                    className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-[11px] rounded-xl shadow-xs shrink-0 flex items-center gap-1 active:scale-95 transition cursor-pointer"
+                    title="A4 साइज में आधिकारिक खाता विवरण डाउनलोड करें"
+                  >
+                    <Download size={13} />
+                    <span>📥 डाउनलोड</span>
+                  </button>
+                </div>
               </div>
             )}
 
@@ -16229,14 +16317,24 @@ function MobileVyaparAppContent() {
                                     {/* 📷 View or Attach Bill Image & ✏️ Edit Site / Details */}
                                     <div className="flex items-center gap-1.5 flex-wrap">
                                       {!isOpening && (
-                                        <button
-                                          type="button"
-                                          onClick={() => handleOpenEditPartyTx(row)}
-                                          className="px-2 py-0.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer transition active:scale-95 shadow-2xs"
-                                          title="साइट का नाम, विवरण या ले जाने वाले का नाम बदलें"
-                                        >
-                                          <span>✏️ {rowSite ? 'साइट/विवरण बदलें' : '+ साइट/विवरण जोड़ें'}</span>
-                                        </button>
+                                        <>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleOpenEditPartyTx(row)}
+                                            className="px-2 py-0.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer transition active:scale-95 shadow-2xs"
+                                            title="प्रविष्टि संपादित करें (राशि, प्रकार, साइट या विवरण बदलें)"
+                                          >
+                                            <span>✏️ {rowSite ? 'बदलें' : '+ बदलें / साइट'}</span>
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleDeletePartyTransaction(row)}
+                                            className="px-2 py-0.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer transition active:scale-95 shadow-2xs"
+                                            title="प्रविष्टि हटाएं (Delete)"
+                                          >
+                                            <Trash2 size={10} /> <span>हटाएं</span>
+                                          </button>
+                                        </>
                                       )}
                                       {validImgs.length > 0 ? (
                                         <button
