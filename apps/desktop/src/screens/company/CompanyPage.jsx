@@ -114,8 +114,7 @@ const CompanyPage = () => {
     setActiveWaModalChannel(channel);
     setShowWhatsAppQrModal(true);
     if (!waChannels[channel]?.isConnected) {
-      const needsFresh = waChannels[channel]?.status === 'FAILED' || !waChannels[channel]?.qrDataUrl;
-      handleStartWhatsAppSession(channel, needsFresh);
+      handleStartWhatsAppSession(channel, false);
     }
   };
 

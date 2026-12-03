@@ -1229,8 +1229,7 @@ function MobileVyaparAppContent() {
   const handleOpenWhatsAppModal = () => {
     setShowWhatsAppModal(true);
     if (!waStatus.isConnected) {
-      const needsFresh = waStatus.status === 'FAILED' || (!waStatus.qrDataUrl && waStatus.status !== 'PAIRING');
-      handleStartWhatsAppSession(needsFresh);
+      handleStartWhatsAppSession(false);
     }
   };
 

@@ -423,8 +423,7 @@ export default function PartiesPage() {
   const handleOpenWhatsAppModal = () => {
     setShowWhatsAppQrModal(true);
     if (!waStatus.isConnected) {
-      const needsFresh = waStatus.status === 'FAILED' || !waStatus.qrDataUrl;
-      handleStartWhatsAppSession(needsFresh);
+      handleStartWhatsAppSession(false);
     }
   };
 

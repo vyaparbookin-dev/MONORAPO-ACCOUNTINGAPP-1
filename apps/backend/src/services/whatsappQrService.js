@@ -242,13 +242,33 @@ export function formatToWhatsAppJid(phone) {
 /**
  * Initialize or get active WhatsApp session for a company & channel
  */
-export async function initWhatsAppSession(companyId, channel = 'billing', forceNew = false) {
+export async function initWhatsAppSession(companyId, channel = 'billing', forceNew = false, isInternalReconnect = false) {
   const normChan = normalizeChannel(channel);
   const sessKey = getSessionKey(companyId, normChan);
   const existing = sessions.get(sessKey);
+  const nowMs = Date.now();
+  const hasActivePairingLock = Boolean(
+    existing &&
+    (existing.isPairing || existing.status === "PAIRING") &&
+    existing.pairingLockUntil &&
+    nowMs < existing.pairingLockUntil
+  );
+
+  // If phone JUST scanned QR and 515 handshake is actively running, never let an API forceNew call wipe creds!
+  if (forceNew && hasActivePairingLock && !isInternalReconnect) {
+    console.log(`🛡️ [WhatsApp Engine][${normChan}] Ignoring stray forceNew during active 515 pairing handshake for ${sessKey}`);
+    return {
+      channel: normChan,
+      status: "PAIRING",
+      qrDataUrl: null,
+      userPhone: existing.userPhone,
+      userName: existing.userName,
+      isConnected: false
+    };
+  }
 
   // 0. Unified Channel Check: If ANY channel is actively CONNECTED and forceNew is false, reuse it!
-  if (!forceNew) {
+  if (!forceNew && !isInternalReconnect) {
     const coKey = getCompanyKey(companyId);
     for (const ch of ['recovery', 'billing', 'marketing']) {
       const altKey = `${coKey}__${ch}`;
@@ -268,9 +288,8 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
     }
   }
 
-  // 1. If session exists and forceNew is false:
-  // If socket is actively CONNECTED, return current connected state immediately
-  if (existing && !forceNew) {
+  // 1. External API callers should reuse existing active session instead of resetting it
+  if (existing && !forceNew && !isInternalReconnect) {
     if (existing.status === "CONNECTED" && existing.sock) {
       return {
         channel: normChan,
@@ -281,7 +300,7 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
         isConnected: true
       };
     }
-    // If phone already scanned QR and handshake / 515 restart is in progress, DO NOT interrupt or return stale QR!
+    // If phone already scanned QR and handshake / 515 restart is in progress, return PAIRING status without resetting socket
     if (existing.status === "PAIRING" || (existing.isPairing && existing.status === "INITIALIZING")) {
       return {
         channel: normChan,
@@ -375,7 +394,8 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
     userPhone: null,
     userName: null,
     isRegistered: hasRegisteredCreds,
-    isPairing: Boolean(!forceNew && hasPairingCreds && !hasRegisteredCreds),
+    isPairing: Boolean(!forceNew && (hasPairingCreds || hasActivePairingLock) && !hasRegisteredCreds),
+    pairingLockUntil: (!forceNew && existing?.pairingLockUntil) ? existing.pairingLockUntil : 0,
     reconnectTimer: null,
     retryCount: forceNew ? 0 : (existing?.retryCount || 0),
     lastError: null
@@ -512,19 +532,21 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
           safeResolveInitial();
         } else if (isRestartRequired) {
           // 🔄 CRITICAL FIX: Baileys emits 515 (restartRequired) right after the phone scans the QR code!
-          // Save creds first, clear stale QR, mark PAIRING so authDir is NEVER wiped on reconnect!
+          // Save creds, lock PAIRING for 25s against accidental forceNew calls, and open reconnect socket with isInternalReconnect=true!
           console.log(`🔄 [WhatsApp Engine][${normChan}] Code 515 (restartRequired): Phone scanned QR! Finalizing handshake for ${sessKey}...`);
           sessionObj.isPairing = true;
           sessionObj.status = "PAIRING";
+          sessionObj.pairingLockUntil = Date.now() + 25000;
           sessionObj.qr = null;
           sessionObj.qrDataUrl = null;
           try { await saveCreds(); } catch (e) {}
+          syncAuthDirToDb(companyId, normChan, authDir).catch(() => {});
           if (sessionObj.reconnectTimer) clearTimeout(sessionObj.reconnectTimer);
           sessionObj.reconnectTimer = setTimeout(() => {
-            initWhatsAppSession(companyId, normChan, false).catch((err) => {
+            initWhatsAppSession(companyId, normChan, false, true).catch((err) => {
               console.warn(`[WhatsApp Engine][${normChan}] 515 Reconnect notice:`, err.message);
             });
-          }, 900);
+          }, 300);
         } else if (statusCode !== DisconnectReason.connectionReplaced) {
           sessionObj.retryCount = (sessionObj.retryCount || 0) + 1;
 
@@ -559,7 +581,7 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
 
           if (sessionObj.reconnectTimer) clearTimeout(sessionObj.reconnectTimer);
           sessionObj.reconnectTimer = setTimeout(() => {
-            initWhatsAppSession(companyId, normChan, false).catch((err) => {
+            initWhatsAppSession(companyId, normChan, false, true).catch((err) => {
               console.warn(`[WhatsApp Engine][${normChan}] Auto-reconnect notice:`, err.message);
             });
           }, 1500);
