@@ -1179,6 +1179,7 @@ function MobileVyaparAppContent() {
     error: null
   });
   const [loadingWaAction, setLoadingWaAction] = useState(false);
+  const [waJustConnectedMsg, setWaJustConnectedMsg] = useState('');
 
   const fetchWhatsAppStatus = async () => {
     try {
@@ -1199,58 +1200,68 @@ function MobileVyaparAppContent() {
           res.data.channels?.marketing?.qrDataUrl || null;
         const nextStatus = isConn ? 'CONNECTED' : (res.data.status || 'DISCONNECTED');
         const clearStaleQr = nextStatus === 'PAIRING' || nextStatus === 'FAILED' || isConn;
-        setWaStatus(prev => ({
-          isConnected: isConn,
-          status: nextStatus,
-          qrDataUrl: incomingQr || (clearStaleQr ? null : prev.qrDataUrl) || null,
-          userPhone: effPhone || prev.userPhone || null,
-          activeConnectedChannel: res.data.activeConnectedChannel || (res.data.channels?.recovery?.isConnected ? 'recovery' : (res.data.channels?.billing?.isConnected ? 'billing' : (res.data.channels?.marketing?.isConnected ? 'marketing' : null))),
-          error: isConn ? null : (res.data.error || null)
-        }));
+        setWaStatus(prev => {
+          if (!prev.isConnected && isConn) {
+            const p = effPhone || prev.userPhone || '';
+            setWaJustConnectedMsg(`✅ WhatsApp ${p ? `(+91 ${String(p).slice(-10)}) ` : ''}सफलतापूर्वक कनेक्ट हो गया!`);
+          } else if (!isConn) {
+            setWaJustConnectedMsg('');
+          }
+          return {
+            isConnected: isConn,
+            status: nextStatus,
+            qrDataUrl: incomingQr || (clearStaleQr ? null : prev.qrDataUrl) || null,
+            userPhone: effPhone || prev.userPhone || null,
+            activeConnectedChannel: res.data.activeConnectedChannel || (res.data.channels?.recovery?.isConnected ? 'recovery' : (res.data.channels?.billing?.isConnected ? 'billing' : (res.data.channels?.marketing?.isConnected ? 'marketing' : null))),
+            error: isConn ? null : (res.data.error || null)
+          };
+        });
       }
     } catch (e) {}
   };
 
   useEffect(() => {
     fetchWhatsAppStatus();
+    const onFocus = () => fetchWhatsAppStatus();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
   }, [selectedCompany]);
+
+  const isWaPendingInBackground = !waStatus.isConnected && (waStatus.status === 'PAIRING' || waStatus.status === 'INITIALIZING');
 
   useEffect(() => {
     let timer = null;
-    if (showWhatsAppModal && !waStatus.isConnected) {
+    if ((showWhatsAppModal && !waStatus.isConnected) || isWaPendingInBackground) {
       timer = setInterval(fetchWhatsAppStatus, 1500);
     }
     return () => {
       if (timer) clearInterval(timer);
     };
-  }, [showWhatsAppModal, waStatus.isConnected]);
+  }, [showWhatsAppModal, waStatus.isConnected, isWaPendingInBackground]);
 
   const handleOpenWhatsAppModal = () => {
     setShowWhatsAppModal(true);
-    if (!waStatus.isConnected) {
+    fetchWhatsAppStatus();
+    if (!waStatus.isConnected && waStatus.status !== 'PAIRING') {
       handleStartWhatsAppSession(false);
     }
   };
 
   const handleStartWhatsAppSession = async (forceNew = false) => {
     setLoadingWaAction(true);
-    setWaStatus(prev => ({
-      ...prev,
-      error: null,
-      status: 'INITIALIZING',
-      ...(forceNew ? { qrDataUrl: null } : {})
-    }));
+    setWaStatus(prev => {
+      const keepStatus = !forceNew && (prev.status === 'PAIRING' || prev.status === 'CONNECTED' || prev.isConnected);
+      return {
+        ...prev,
+        error: null,
+        status: keepStatus ? prev.status : 'INITIALIZING',
+        ...(forceNew ? { qrDataUrl: null } : {})
+      };
+    });
     try {
       const res = await api.post('/api/whatsapp/start-session', { channel: 'billing', forceNew });
       if (res.data?.success) {
-        setWaStatus(prev => ({
-          ...prev,
-          status: res.data.status || prev.status,
-          qrDataUrl: res.data.qrDataUrl || (forceNew ? null : prev.qrDataUrl),
-          isConnected: Boolean(res.data.isConnected),
-          userPhone: res.data.userPhone || prev.userPhone,
-          error: res.data.error || null
-        }));
+        await fetchWhatsAppStatus();
       }
     } catch (err) {
       console.warn("Start WA session error:", err);
@@ -15042,6 +15053,11 @@ function MobileVyaparAppContent() {
                   <CheckCircle2 size={36} />
                 </div>
                 <div>
+                  {waJustConnectedMsg && (
+                    <div className="mb-2 p-2 bg-emerald-100 border border-emerald-300 text-emerald-900 rounded-xl text-xs font-black">
+                      {waJustConnectedMsg}
+                    </div>
+                  )}
                   <h4 className="font-extrabold text-emerald-800 text-base">WhatsApp सफलतापूर्वक कनेक्टेड है!</h4>
                   <p className="text-xs text-slate-600 mt-0.5">
                     लिंक मोबाइल: <span className="font-bold text-slate-900">{waStatus.userPhone}</span>

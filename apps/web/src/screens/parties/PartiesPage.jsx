@@ -378,74 +378,92 @@ export default function PartiesPage() {
     setQuickShareMessageText(text);
     setShowQuickSharePhoneModal(true);
     setQuickShareToast('');
+    fetchWhatsAppStatus();
   };
+
+  const [waJustConnectedMsg, setWaJustConnectedMsg] = useState('');
 
   const fetchWhatsAppStatus = async () => {
     try {
       const res = await api.get('/api/whatsapp/status?channel=recovery');
-      if (res?.data?.success) {
+      if (res?.data?.success || res?.data?.isConnected !== undefined) {
         const recoveryConn = Boolean(res.data.channels?.recovery?.isConnected);
         const billingConn = Boolean(res.data.channels?.billing?.isConnected);
-        const effectiveConn = recoveryConn || billingConn;
-        const effectivePhone = recoveryConn
-          ? res.data.channels?.recovery?.userPhone
-          : (res.data.channels?.billing?.userPhone || res.data.userPhone);
+        const marketingConn = Boolean(res.data.channels?.marketing?.isConnected);
+        const effectiveConn = Boolean(res.data.isConnected || recoveryConn || billingConn || marketingConn);
+        const effectivePhone = res.data.effectivePhone || res.data.userPhone ||
+          (recoveryConn
+            ? res.data.channels?.recovery?.userPhone
+            : (billingConn ? res.data.channels?.billing?.userPhone : res.data.channels?.marketing?.userPhone));
 
         const nextStatus = effectiveConn ? 'CONNECTED' : (res.data.status || 'DISCONNECTED');
         const clearStale = nextStatus === 'PAIRING' || nextStatus === 'FAILED' || effectiveConn;
-        setWaStatus(prev => ({
-          isConnected: effectiveConn,
-          status: nextStatus,
-          qrDataUrl: res.data.qrDataUrl || res.data.channels?.recovery?.qrDataUrl || res.data.channels?.billing?.qrDataUrl || (clearStale ? null : prev.qrDataUrl) || null,
-          userPhone: effectivePhone || prev.userPhone || null,
-          isDedicated: recoveryConn,
-          isInherited: !recoveryConn && billingConn,
-          activeConnectedChannel: res.data.activeConnectedChannel || (recoveryConn ? 'recovery' : (billingConn ? 'billing' : null)),
-          error: res.data.error || null
-        }));
+        setWaStatus(prev => {
+          if (!prev.isConnected && effectiveConn) {
+            const p = effectivePhone || prev.userPhone || '';
+            const banner = `✅ WhatsApp ${p ? `(+91 ${String(p).slice(-10)}) ` : ''}सफलतापूर्वक कनेक्ट हो गया!`;
+            setWaJustConnectedMsg(banner);
+          } else if (!effectiveConn) {
+            setWaJustConnectedMsg('');
+          }
+          return {
+            isConnected: effectiveConn,
+            status: nextStatus,
+            qrDataUrl: res.data.qrDataUrl || res.data.channels?.recovery?.qrDataUrl || res.data.channels?.billing?.qrDataUrl || res.data.channels?.marketing?.qrDataUrl || (clearStale ? null : prev.qrDataUrl) || null,
+            userPhone: effectivePhone || prev.userPhone || null,
+            isDedicated: recoveryConn,
+            isInherited: !recoveryConn && (billingConn || marketingConn),
+            activeConnectedChannel: res.data.activeConnectedChannel || (recoveryConn ? 'recovery' : (billingConn ? 'billing' : (marketingConn ? 'marketing' : null))),
+            error: effectiveConn ? null : (res.data.error || null)
+          };
+        });
+        return effectiveConn;
       }
     } catch (e) {}
+    return false;
   };
 
   useEffect(() => {
     fetchWhatsAppStatus();
-  }, []);
+    const onFocus = () => fetchWhatsAppStatus();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [selectedCompany?._id]);
+
+  const isWaPendingInBackground = !waStatus.isConnected && (waStatus.status === 'PAIRING' || waStatus.status === 'INITIALIZING');
 
   useEffect(() => {
     let timer = null;
-    if (showWhatsAppQrModal && !waStatus.isConnected) {
+    if ((showWhatsAppQrModal && !waStatus.isConnected) || isWaPendingInBackground) {
       timer = setInterval(fetchWhatsAppStatus, 1500);
     }
     return () => {
       if (timer) clearInterval(timer);
     };
-  }, [showWhatsAppQrModal, waStatus.isConnected]);
+  }, [showWhatsAppQrModal, waStatus.isConnected, isWaPendingInBackground]);
 
   const handleOpenWhatsAppModal = () => {
     setShowWhatsAppQrModal(true);
-    if (!waStatus.isConnected) {
+    fetchWhatsAppStatus();
+    if (!waStatus.isConnected && waStatus.status !== 'PAIRING') {
       handleStartWhatsAppSession(false);
     }
   };
 
   const handleStartWhatsAppSession = async (forceNew = false) => {
     setLoadingWaAction(true);
-    setWaStatus(prev => ({
-      ...prev,
-      error: null,
-      ...(forceNew ? { qrDataUrl: null, status: 'INITIALIZING' } : {})
-    }));
+    setWaStatus(prev => {
+      const keepStatus = !forceNew && (prev.status === 'PAIRING' || prev.status === 'CONNECTED' || prev.isConnected);
+      return {
+        ...prev,
+        error: null,
+        ...(forceNew ? { qrDataUrl: null, status: 'INITIALIZING' } : (!keepStatus ? { status: 'INITIALIZING' } : {}))
+      };
+    });
     try {
       const res = await api.post('/api/whatsapp/start-session', { channel: 'recovery', forceNew });
       if (res?.data?.success) {
-        setWaStatus(prev => ({
-          ...prev,
-          isConnected: Boolean(res.data.isConnected),
-          qrDataUrl: res.data.qrDataUrl || (forceNew ? null : prev.qrDataUrl),
-          status: res.data.status || prev.status,
-          userPhone: res.data.userPhone || prev.userPhone,
-          error: res.data.error || null
-        }));
+        await fetchWhatsAppStatus();
       }
     } catch (err) {
       console.warn("WhatsApp session start warning:", err.message);
@@ -477,7 +495,7 @@ export default function PartiesPage() {
   };
 
   const handleSendDirectWhatsApp = async () => {
-    if (!statementParty) return;
+    if (!statementParty) return false;
     const text = shareCustomText || generateStatementShareText(shareFormat, statementParty, filteredStatementTransactions);
     const targetPhone = (shareRecipientType === 'party' 
       ? (statementParty.mobileNumber || statementParty.phone || '') 
@@ -485,32 +503,44 @@ export default function PartiesPage() {
 
     if (!targetPhone || targetPhone.length < 10) {
       alert("कृपया मान्य 10-अंकों का मोबाइल नंबर दर्ज करें!");
-      return;
-    }
-
-    if (!waStatus.isConnected) {
-      handleOpenWhatsAppModal();
-      return;
+      return false;
     }
 
     setDirectWaSending(true);
     setDirectWaSuccessMsg('');
     try {
+      let isConn = waStatus.isConnected;
+      if (!isConn) {
+        isConn = await fetchWhatsAppStatus();
+      }
+      if (!isConn) {
+        handleOpenWhatsAppModal();
+        return false;
+      }
+
       const res = await api.post('/api/whatsapp/send-direct', {
         toMobile: targetPhone,
         messageText: text,
-        channel: 'recovery',
+        channel: waStatus.activeConnectedChannel || 'recovery',
         recipientName: statementParty?.name || 'ग्राहक',
         messageType: 'recovery'
       });
       if (res?.data?.success) {
-        setDirectWaSuccessMsg(`✅ ${statementParty.name} के WhatsApp (${targetPhone}) पर खाता विवरण सफलतापूर्वक भेज दिया गया!`);
+        setDirectWaSuccessMsg(`✅ ${statementParty.name} के WhatsApp (${targetPhone}) पर खाता विवरण बैकग्राउंड में भेज दिया गया!`);
         setTimeout(() => setDirectWaSuccessMsg(''), 6000);
+        return true;
       } else {
         alert("WhatsApp संदेश भेजने में त्रुटि: " + (res?.data?.message || "कृपया पुनः प्रयास करें"));
+        return false;
       }
     } catch (err) {
-      alert("WhatsApp सेंड विफल: " + (err.response?.data?.message || err.message));
+      if (err.response?.data?.isQrRequired) {
+        await fetchWhatsAppStatus();
+        handleOpenWhatsAppModal();
+      } else {
+        alert("WhatsApp सेंड विफल: " + (err.response?.data?.message || err.message));
+      }
+      return false;
     } finally {
       setDirectWaSending(false);
     }
@@ -2290,7 +2320,7 @@ export default function PartiesPage() {
     }
   };
 
-  const handleExecuteShare = (channel = 'whatsapp') => {
+  const handleExecuteShare = async (channel = 'whatsapp', forceChrome = false) => {
     if (!statementParty) return;
     const text = shareCustomText || generateStatementShareText(shareFormat, statementParty, filteredStatementTransactions);
     const targetPhone = (shareRecipientType === 'party' 
@@ -2298,6 +2328,13 @@ export default function PartiesPage() {
       : shareCustomPhone).replace(/[^0-9]/g, '');
 
     if (channel === 'whatsapp') {
+      if (!forceChrome && targetPhone && targetPhone.length >= 10) {
+        const isConn = waStatus.isConnected || await fetchWhatsAppStatus();
+        if (isConn) {
+          await handleSendDirectWhatsApp();
+          return;
+        }
+      }
       openWhatsAppDirectly(targetPhone, text);
       setDirectWaSuccessMsg(`✅ WhatsApp पर हिसाब भेजा जा रहा है...`);
       setTimeout(() => setDirectWaSuccessMsg(''), 4000);
@@ -5216,7 +5253,7 @@ export default function PartiesPage() {
                 {waStatus.isConnected ? (
                   <button
                     type="button"
-                    onClick={() => handleExecuteShare('whatsapp')}
+                    onClick={() => handleExecuteShare('whatsapp', true)}
                     className="py-2.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl transition cursor-pointer flex items-center justify-center gap-1.5 border border-slate-300"
                     title="यदि आप अपने Chrome ब्राउज़र के WhatsApp Web से भेजना चाहें"
                   >
@@ -5262,6 +5299,11 @@ export default function PartiesPage() {
 
               {waStatus.isConnected ? (
                 <div className="text-center py-3 space-y-3">
+                  {waJustConnectedMsg && (
+                    <div className="p-2.5 bg-emerald-100 border border-emerald-300 text-emerald-900 rounded-xl text-xs font-black">
+                      {waJustConnectedMsg}
+                    </div>
+                  )}
                   <div className="w-16 h-16 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center mx-auto shadow-inner">
                     <CheckCircle2 size={36} />
                   </div>
@@ -5636,7 +5678,35 @@ export default function PartiesPage() {
                   <>
                     <button
                       type="button"
-                      onClick={() => {
+                      onClick={async () => {
+                        const cleanP = String(quickSharePhone || '').replace(/\D/g, '');
+                        if (cleanP.length >= 10) {
+                          const isConn = await fetchWhatsAppStatus();
+                          if (isConn) {
+                            setQuickShareToast(`⚡ बैकग्राउंड WhatsApp से भेजा जा रहा है...`);
+                            try {
+                              const res = await api.post('/api/whatsapp/send-direct', {
+                                toMobile: cleanP,
+                                messageText: quickShareMessageText,
+                                channel: 'recovery',
+                                recipientName: quickShareParty?.name || 'ग्राहक',
+                                messageType: 'recovery'
+                              });
+                              if (res?.data?.success) {
+                                setShowQuickSharePhoneModal(false);
+                                setQuickShareToast(`✅ WhatsApp (${cleanP.slice(-10)}) पर हिसाब बैकग्राउंड में भेज दिया गया!`);
+                                setTimeout(() => setQuickShareToast(''), 4000);
+                                setQuickShareParty(null);
+                                return;
+                              }
+                            } catch (err) {
+                              if (!err.response?.data?.isQrRequired) {
+                                alert(`⚠️ WhatsApp संदेश नहीं जा सका!\n\nकारण: ${err.response?.data?.message || err.message}`);
+                                return;
+                              }
+                            }
+                          }
+                        }
                         openWhatsAppDirectly(quickSharePhone, quickShareMessageText);
                         setShowQuickSharePhoneModal(false);
                         setQuickShareToast(`✅ WhatsApp (${quickSharePhone || 'App/Web'}) पर भेजा जा रहा है!`);
@@ -5644,7 +5714,7 @@ export default function PartiesPage() {
                         setQuickShareParty(null);
                       }}
                       className="flex-1 py-2.5 bg-[#25D366] hover:bg-green-600 text-white font-black text-xs rounded-xl flex items-center justify-center gap-1.5 shadow-md active:scale-95 cursor-pointer"
-                      title="सीधे WhatsApp App / Web में खोलकर भेजें"
+                      title="सीधे WhatsApp पर भेजें"
                     >
                       <Send size={14} />
                       <span>🟢 WhatsApp पर भेजें</span>

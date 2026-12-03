@@ -71,24 +71,42 @@ const CompanyPage = () => {
   const [activeWaModalChannel, setActiveWaModalChannel] = useState('billing');
   const [showWhatsAppQrModal, setShowWhatsAppQrModal] = useState(false);
   const [loadingWaAction, setLoadingWaAction] = useState(false);
+  const [waJustConnectedMsg, setWaJustConnectedMsg] = useState('');
 
   const fetchWhatsAppStatus = async (targetChannel = null) => {
     try {
       const url = targetChannel ? `/api/whatsapp/status?channel=${targetChannel}` : '/api/whatsapp/status';
       const res = await api.get(url);
       if (res?.data?.success && res.data.channels) {
+        const incoming = res.data.channels;
         setWaChannels(prev => {
-          const incoming = res.data.channels;
+          const prevAnyConn = ['billing', 'recovery', 'marketing'].some(
+            c => Boolean(prev[c]?.isConnected || prev[c]?.isInherited)
+          );
+          const nextAnyConn = Boolean(
+            res.data.isConnected ||
+            ['billing', 'recovery', 'marketing'].some(
+              c => Boolean(incoming[c]?.isConnected || incoming[c]?.isInherited)
+            )
+          );
           const updated = { ...prev };
           for (const ch of ['billing', 'recovery', 'marketing']) {
             if (incoming[ch]) {
-              const incStatus = incoming[ch].status;
-              const clearStale = incStatus === 'PAIRING' || incStatus === 'FAILED' || incoming[ch].isConnected;
+              const incConn = Boolean(incoming[ch].isConnected || incoming[ch].isInherited);
+              const incStatus = incConn ? (incoming[ch].isConnected ? 'CONNECTED' : 'INHERITED_ACTIVE') : incoming[ch].status;
+              const clearStale = incStatus === 'PAIRING' || incStatus === 'FAILED' || incConn;
               updated[ch] = {
                 ...incoming[ch],
+                status: incoming[ch].isConnected ? 'CONNECTED' : (incoming[ch].isInherited ? 'CONNECTED' : incoming[ch].status),
                 qrDataUrl: incoming[ch].qrDataUrl || (clearStale ? null : prev[ch]?.qrDataUrl) || null
               };
             }
+          }
+          if (!prevAnyConn && nextAnyConn) {
+            const connPhone = res.data.effectivePhone || res.data.userPhone || '';
+            setWaJustConnectedMsg(`✅ WhatsApp ${connPhone ? `(+91 ${String(connPhone).slice(-10)}) ` : ''}सफलतापूर्वक कनेक्ट हो गया!`);
+          } else if (!nextAnyConn) {
+            setWaJustConnectedMsg('');
           }
           return updated;
         });
@@ -98,52 +116,57 @@ const CompanyPage = () => {
 
   useEffect(() => {
     fetchWhatsAppStatus();
-  }, []);
+    const onFocus = () => fetchWhatsAppStatus();
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [selectedCompany?._id]);
+
+  const anyWaPending = ['billing', 'recovery', 'marketing'].some(
+    ch => !waChannels[ch]?.isConnected && !waChannels[ch]?.isInherited && (waChannels[ch]?.status === 'PAIRING' || waChannels[ch]?.status === 'INITIALIZING')
+  );
 
   useEffect(() => {
     let timer = null;
-    if (showWhatsAppQrModal) {
-      timer = setInterval(() => fetchWhatsAppStatus(activeWaModalChannel), 1500);
+    if (showWhatsAppQrModal || anyWaPending) {
+      timer = setInterval(() => fetchWhatsAppStatus(showWhatsAppQrModal ? activeWaModalChannel : null), 1500);
     }
     return () => {
       if (timer) clearInterval(timer);
     };
-  }, [showWhatsAppQrModal, activeWaModalChannel]);
+  }, [showWhatsAppQrModal, activeWaModalChannel, anyWaPending]);
 
   const handleOpenWhatsAppModal = (channel = 'billing') => {
     setActiveWaModalChannel(channel);
     setShowWhatsAppQrModal(true);
+    fetchWhatsAppStatus(channel);
     const chState = waChannels[channel];
-    if (!chState?.isConnected && !chState?.isInherited) {
+    if (!chState?.isConnected && !chState?.isInherited && chState?.status !== 'PAIRING') {
       handleStartWhatsAppSession(channel, false);
     }
   };
 
   const handleStartWhatsAppSession = async (channel = activeWaModalChannel, forceNew = false) => {
     setLoadingWaAction(true);
-    setWaChannels(prev => ({
-      ...prev,
-      [channel]: {
-        ...prev[channel],
-        error: null,
-        status: 'INITIALIZING',
-        ...(forceNew ? { qrDataUrl: null } : {})
-      }
-    }));
+    setWaChannels(prev => {
+      const currStatus = prev[channel]?.status;
+      const keepStatus = !forceNew && (currStatus === 'PAIRING' || currStatus === 'CONNECTED' || prev[channel]?.isConnected);
+      return {
+        ...prev,
+        [channel]: {
+          ...prev[channel],
+          error: null,
+          status: keepStatus ? currStatus : 'INITIALIZING',
+          ...(forceNew ? { qrDataUrl: null } : {})
+        }
+      };
+    });
     try {
       const res = await api.post('/api/whatsapp/start-session', { channel, forceNew });
       if (res?.data?.success) {
-        setWaChannels(prev => ({
-          ...prev,
-          [channel]: {
-            ...prev[channel],
-            isConnected: Boolean(res.data.isConnected),
-            status: res.data.status || prev[channel]?.status,
-            qrDataUrl: res.data.qrDataUrl || (forceNew ? null : prev[channel]?.qrDataUrl),
-            userPhone: res.data.userPhone || prev[channel]?.userPhone,
-            error: res.data.error || null
-          }
-        }));
+        await fetchWhatsAppStatus(channel);
+        if (res.data.isConnected && res.data.userPhone) {
+          setWaJustConnectedMsg(`✅ WhatsApp (+91 ${String(res.data.userPhone).slice(-10)}) सफलतापूर्वक कनेक्ट हो गया!`);
+        }
       }
     } catch (err) {
       console.warn("WhatsApp session start warning:", err.message);
@@ -1962,6 +1985,11 @@ const CompanyPage = () => {
             {/* Active Channel Details */}
             {waChannels[activeWaModalChannel]?.isConnected || waChannels[activeWaModalChannel]?.isInherited ? (
               <div className="text-center py-3 space-y-3">
+                {waJustConnectedMsg && (
+                  <div className="p-2.5 bg-emerald-100 border border-emerald-300 text-emerald-900 rounded-xl text-xs font-black">
+                    {waJustConnectedMsg}
+                  </div>
+                )}
                 <div className="w-16 h-16 bg-emerald-100 text-emerald-600 rounded-full flex items-center justify-center mx-auto shadow-inner">
                   <Check size={36} />
                 </div>

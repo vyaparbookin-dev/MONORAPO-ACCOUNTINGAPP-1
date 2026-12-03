@@ -85,6 +85,40 @@ const PartyWiseReportPage = () => {
     }
   };
 
+  // Prefer background Baileys sending when shop WhatsApp QR is linked; fall back to wa.me only if unlinked
+  const sendReportWhatsAppMessage = async (phoneNumber, text, partyName = 'ग्राहक') => {
+    const cleanPhone = (phoneNumber || '').toString().replace(/[^0-9]/g, '');
+    if (cleanPhone && cleanPhone !== '9999999999' && cleanPhone.length >= 10) {
+      setQuickShareToast(`⚡ बैकग्राउंड WhatsApp से भेजा जा रहा है...`);
+      try {
+        const res = await api.post('/api/whatsapp/send-direct', {
+          toMobile: cleanPhone,
+          messageText: text,
+          channel: 'recovery',
+          recipientName: partyName,
+          messageType: 'recovery'
+        });
+        if (res?.data?.success) {
+          setQuickShareToast(`✅ ${partyName} (+91 ${cleanPhone.slice(-10)}) को WhatsApp पर बैकग्राउंड में भेज दिया गया!`);
+          setTimeout(() => setQuickShareToast(''), 5000);
+          return true;
+        }
+      } catch (err) {
+        if (!err.response?.data?.isQrRequired) {
+          const reason = err.response?.data?.message || err.message;
+          setQuickShareToast(`⚠️ WhatsApp सेंड त्रुटि: ${reason}`);
+          setTimeout(() => setQuickShareToast(''), 5000);
+          alert(`⚠️ WhatsApp संदेश नहीं जा सका!\n\nकारण: ${reason}`);
+          return false;
+        }
+      }
+    }
+    openWhatsAppDirectly(cleanPhone, text);
+    setQuickShareToast(`✅ WhatsApp (${cleanPhone ? cleanPhone.slice(-10) : 'Web'}) पर हिसाब भेजा जा रहा है!`);
+    setTimeout(() => setQuickShareToast(''), 4000);
+    return true;
+  };
+
   // Generate comprehensive Hindi WhatsApp balance and itemized statement notification
   const generatePartyDetailedWhatsAppText = (party, statementData) => {
     const name = party.partyName || party.name || "सम्मानित ग्राहक";
@@ -217,9 +251,7 @@ const PartyWiseReportPage = () => {
     const text = generatePartyDetailedWhatsAppText(party, stData);
 
     if (hasValidPhone) {
-      openWhatsAppDirectly(phone, text);
-      setQuickShareToast(`✅ WhatsApp (${phone.slice(-10)}) पर हिसाब व विवरण भेजा जा रहा है!`);
-      setTimeout(() => setQuickShareToast(''), 4000);
+      await sendReportWhatsAppMessage(phone, text, party.partyName || party.name || 'पार्टी');
     } else {
       setQuickShareParty({ ...party, statementData: stData });
       setQuickSharePhone('');
@@ -411,14 +443,12 @@ const PartyWiseReportPage = () => {
   const filteredNet = filteredDebit - filteredCredit;
 
   // WhatsApp Share Ledger (incorporates active site and date range)
-  const handleShareWhatsApp = () => {
+  const handleShareWhatsApp = async () => {
     if (!statementParty) return;
     const p = statementParty;
     const text = generatePartyDetailedWhatsAppText(p, statementData);
     const cleanPhone = (p.mobileNumber || p.phone || '').replace(/[^0-9]/g, '');
-    openWhatsAppDirectly(cleanPhone, text);
-    setQuickShareToast("✅ लेजर स्टेटमेंट WhatsApp पर भेजा जा रहा है!");
-    setTimeout(() => setQuickShareToast(''), 4000);
+    await sendReportWhatsAppMessage(cleanPhone, text, p.partyName || p.name || 'पार्टी');
   };
 
   // 📷 Handle Bill Photo Upload (Cloudinary Signed Upload via Backend)
@@ -1357,12 +1387,10 @@ const PartyWiseReportPage = () => {
               <button
                 type="button"
                 disabled={!quickSharePhone || quickSharePhone.length < 10}
-                onClick={() => {
+                onClick={async () => {
                   const text = generatePartyDetailedWhatsAppText(quickShareParty, quickShareParty?.statementData);
-                  openWhatsAppDirectly(quickSharePhone, text);
+                  await sendReportWhatsAppMessage(quickSharePhone, text, quickShareParty?.partyName || quickShareParty?.name || 'पार्टी');
                   setShowQuickSharePhoneModal(false);
-                  setQuickShareToast(`✅ WhatsApp (${quickSharePhone}) पर हिसाब भेजा जा रहा है!`);
-                  setTimeout(() => setQuickShareToast(''), 4000);
                   setQuickShareParty(null);
                 }}
                 className="flex-1 py-2.5 bg-[#25D366] hover:bg-green-600 text-white font-black text-xs rounded-xl flex items-center justify-center gap-1.5 shadow-md disabled:opacity-50 active:scale-95 cursor-pointer"

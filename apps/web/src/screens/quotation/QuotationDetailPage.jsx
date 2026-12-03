@@ -38,7 +38,7 @@ export default function QuotationDetailPage() {
     window.print();
   };
 
-  const handleShareWhatsApp = () => {
+  const handleShareWhatsApp = async () => {
     const phone = quotation.customerPhone || quotation.partyId?.mobileNumber || '';
     const cName = quotation.customerName || quotation.partyId?.name || 'सम्मानित ग्राहक';
     let itemLines = '';
@@ -63,9 +63,30 @@ export default function QuotationDetailPage() {
       `ऑर्डर कन्फर्म करने हेतु कृपया बताएं। धन्यवाद!`;
 
     const cleanPhone = phone.replace(/\D/g, '');
+    if (cleanPhone.length >= 10) {
+      try {
+        const res = await api.post('/api/whatsapp/send-direct', {
+          toMobile: cleanPhone,
+          messageText: msg,
+          channel: 'billing',
+          recipientName: cName,
+          messageType: 'quotation',
+          documentNumber: quotation.quotationNumber || ''
+        });
+        if (res.data?.success) {
+          alert(`✅ कोटेशन #${quotation.quotationNumber} WhatsApp (+91 ${cleanPhone.slice(-10)}) पर बैकग्राउंड में भेज दिया गया!`);
+          return;
+        }
+      } catch (err) {
+        if (!err.response?.data?.isQrRequired) {
+          alert(`⚠️ WhatsApp संदेश नहीं जा सका: ${err.response?.data?.message || err.message}`);
+          return;
+        }
+      }
+    }
     const encoded = encodeURIComponent(msg);
     if (cleanPhone) {
-      window.open(`https://wa.me/91${cleanPhone}?text=${encoded}`, '_blank');
+      window.open(`https://wa.me/91${cleanPhone.slice(-10)}?text=${encoded}`, '_blank');
     } else {
       window.open(`https://wa.me/?text=${encoded}`, '_blank');
     }

@@ -66,16 +66,32 @@ export function normalizeChannel(channel) {
 
 // Active WhatsApp Sessions per company and channel: Map<"${companyId}__${channel}", sessionObj>
 const sessions = new Map();
+// Concurrency & debounced cloud-sync guards so 6000+ ephemeral Baileys files never flood MongoDB or spawn duplicate sockets
+const initInFlight = new Map();
+const syncTimers = new Map();
+const syncInFlight = new Map();
 
 
 /**
  * ☁️ MongoDB Cloud Persistence Helpers for WhatsApp Auth Sessions
  * Ensures credentials survive Render / Cloud container restarts, redeployments & sleep!
  */
-export async function hydrateAuthDirFromDb(companyId, channel, authDir) {
+export async function hydrateAuthDirFromDb(companyId, channel, authDir, forceFromDb = false) {
   try {
     const coKey = getCompanyKey(companyId);
     const normChan = normalizeChannel(channel);
+    const credsPath = path.join(authDir, "creds.json");
+
+    // Fast path: If disk already holds valid session files and forceFromDb isn't set, skip re-writing 1000s of files
+    if (!forceFromDb && fs.existsSync(credsPath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(credsPath, "utf-8"));
+        if (parsed && (parsed.registered || parsed.me?.id || parsed.account)) {
+          return true;
+        }
+      } catch (e) {}
+    }
+
     const records = await WhatsAppSessionAuth.find({ companyId: coKey, channel: normChan }).lean();
     if (records && records.length > 0) {
       if (!fs.existsSync(authDir)) {
@@ -99,29 +115,79 @@ export async function hydrateAuthDirFromDb(companyId, channel, authDir) {
   return false;
 }
 
-export async function syncAuthDirToDb(companyId, channel, authDir) {
-  try {
-    if (!fs.existsSync(authDir)) return;
-    const files = fs.readdirSync(authDir);
-    const coKey = getCompanyKey(companyId);
-    const normChan = normalizeChannel(channel);
+async function performSyncAuthDirToDb(companyId, channel, authDir) {
+  const coKey = getCompanyKey(companyId);
+  const normChan = normalizeChannel(channel);
+  const sessKey = `${coKey}__${normChan}`;
 
-    for (const f of files) {
-      const fullP = path.join(authDir, f);
-      if (!fs.statSync(fullP).isFile()) continue;
-      const buf = fs.readFileSync(fullP);
-      const base64Data = buf.toString('base64');
-
-      await WhatsAppSessionAuth.updateOne(
-        { companyId: coKey, channel: normChan, fileName: f },
-        { $set: { data: base64Data, updatedAt: new Date() } },
-        { upsert: true }
-      );
-    }
-    console.log(`☁️ [WhatsApp Cloud Sync] Synced ${files.length} auth files to MongoDB for ${coKey}__${normChan}`);
-  } catch (err) {
-    console.warn(`[WhatsApp Cloud Sync] Failed to sync auth to DB for ${companyId}__${channel}:`, err.message);
+  if (syncInFlight.has(sessKey)) {
+    return syncInFlight.get(sessKey);
   }
+
+  const job = (async () => {
+    try {
+      if (!fs.existsSync(authDir)) return;
+      const files = fs.readdirSync(authDir);
+      const bulkOps = [];
+      const now = new Date();
+
+      for (const f of files) {
+        const fullP = path.join(authDir, f);
+        try {
+          if (!fs.statSync(fullP).isFile()) continue;
+          const buf = fs.readFileSync(fullP);
+          bulkOps.push({
+            updateOne: {
+              filter: { companyId: coKey, channel: normChan, fileName: f },
+              update: { $set: { data: buf.toString('base64'), updatedAt: now } },
+              upsert: true
+            }
+          });
+        } catch (fileErr) {
+          // Ignore transient ENOENT if Baileys rotated/deleted an ephemeral pre-key mid-scan
+          if (fileErr?.code !== 'ENOENT') {
+            console.warn(`[WhatsApp Cloud Sync] Skipping ${f}:`, fileErr.message);
+          }
+        }
+      }
+
+      const CHUNK_SIZE = 250;
+      for (let i = 0; i < bulkOps.length; i += CHUNK_SIZE) {
+        await WhatsAppSessionAuth.bulkWrite(bulkOps.slice(i, i + CHUNK_SIZE), { ordered: false });
+      }
+      console.log(`☁️ [WhatsApp Cloud Sync] Synced ${bulkOps.length} auth files to MongoDB for ${sessKey}`);
+    } catch (err) {
+      console.warn(`[WhatsApp Cloud Sync] Failed to sync auth to DB for ${sessKey}:`, err.message);
+    } finally {
+      syncInFlight.delete(sessKey);
+    }
+  })();
+
+  syncInFlight.set(sessKey, job);
+  return job;
+}
+
+export async function syncAuthDirToDb(companyId, channel, authDir, immediate = false) {
+  const coKey = getCompanyKey(companyId);
+  const normChan = normalizeChannel(channel);
+  const sessKey = `${coKey}__${normChan}`;
+
+  if (immediate) {
+    if (syncTimers.has(sessKey)) {
+      clearTimeout(syncTimers.get(sessKey));
+      syncTimers.delete(sessKey);
+    }
+    return performSyncAuthDirToDb(companyId, normChan, authDir);
+  }
+
+  if (syncTimers.has(sessKey)) {
+    clearTimeout(syncTimers.get(sessKey));
+  }
+  const timer = setTimeout(() => {
+    syncTimers.delete(sessKey);
+    performSyncAuthDirToDb(companyId, normChan, authDir).catch(() => {});
+  }, 1800);
+  syncTimers.set(sessKey, timer);
 }
 
 export async function wipeAuthDb(companyId, channel) {
@@ -325,6 +391,12 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
     }
   }
 
+  // 1.5 Deduplicate concurrent in-flight session boots for the same channel
+  if (!forceNew && initInFlight.has(sessKey)) {
+    return initInFlight.get(sessKey);
+  }
+
+  const runInit = (async () => {
   const authDir = getAuthDir(companyId, normChan);
 
   // ☁️ Hydrate from MongoDB cloud store if local folder is empty (e.g. Render redeploy/restart)
@@ -497,7 +569,7 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
         console.log(`✅ [WhatsApp Engine][${normChan}] Connected successfully for ${sessKey}! Phone: ${uPhone}`);
         // Force immediate creds save & cloud backup so session survives restarts
         await saveCreds().catch(() => {});
-        syncAuthDirToDb(companyId, normChan, authDir).catch(() => {});
+        syncAuthDirToDb(companyId, normChan, authDir, true).catch(() => {});
         safeResolveInitial();
       }
 
@@ -540,7 +612,7 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
           sessionObj.qr = null;
           sessionObj.qrDataUrl = null;
           try { await saveCreds(); } catch (e) {}
-          syncAuthDirToDb(companyId, normChan, authDir).catch(() => {});
+          syncAuthDirToDb(companyId, normChan, authDir, true).catch(() => {});
           if (sessionObj.reconnectTimer) clearTimeout(sessionObj.reconnectTimer);
           sessionObj.reconnectTimer = setTimeout(() => {
             initWhatsAppSession(companyId, normChan, false, true).catch((err) => {
@@ -617,6 +689,18 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
       isConnected: false,
       error: initErr.message
     };
+  }
+  })();
+
+  if (!forceNew) {
+    initInFlight.set(sessKey, runInit);
+  }
+  try {
+    return await runInit;
+  } finally {
+    if (initInFlight.get(sessKey) === runInit) {
+      initInFlight.delete(sessKey);
+    }
   }
 }
 
@@ -743,6 +827,11 @@ export async function disconnectWhatsApp(companyId, channel = 'billing') {
   }
 
   sessions.delete(sessKey);
+  if (syncTimers.has(sessKey)) {
+    clearTimeout(syncTimers.get(sessKey));
+    syncTimers.delete(sessKey);
+  }
+  initInFlight.delete(sessKey);
 
   const authDir = getAuthDir(companyId, normChan);
   if (fs.existsSync(authDir)) {
@@ -923,6 +1012,8 @@ export async function sendDirectWhatsAppMessage(companyId, toMobile, messageText
  */
 export async function autoRestoreWhatsAppSessions() {
   try {
+    const restoredKeys = new Set();
+
     // 1. ☁️ Discover and hydrate all active sessions from MongoDB Cloud Database!
     try {
       const dbSessions = await WhatsAppSessionAuth.aggregate([
@@ -933,8 +1024,11 @@ export async function autoRestoreWhatsAppSessions() {
         console.log(`☁️ [WhatsApp Cloud Engine] Discovered ${dbSessions.length} active WhatsApp sessions in MongoDB!`);
         for (const s of dbSessions) {
           const { companyId, channel } = s._id;
+          const sKey = getSessionKey(companyId, channel);
+          if (restoredKeys.has(sKey)) continue;
+
           const authDir = getAuthDir(companyId, channel);
-          await hydrateAuthDirFromDb(companyId, channel, authDir);
+          await hydrateAuthDirFromDb(companyId, channel, authDir, true);
           let isReg = false;
           try {
             const cf = path.join(authDir, "creds.json");
@@ -949,6 +1043,7 @@ export async function autoRestoreWhatsAppSessions() {
             wipeAuthDb(companyId, channel).catch(() => {});
             continue;
           }
+          restoredKeys.add(sKey);
           console.log(`🔄 [WhatsApp Engine] Restoring cloud session for ${companyId} [${channel}]...`);
           initWhatsAppSession(companyId, channel, false).catch(e =>
             console.warn(`Failed to restore WA cloud session for ${companyId} [${channel}]:`, e.message)
@@ -973,7 +1068,8 @@ export async function autoRestoreWhatsAppSessions() {
             channel = parts[1] || 'billing';
           }
           const sKey = getSessionKey(companyId, channel);
-          if (!sessions.has(sKey)) {
+          if (!restoredKeys.has(sKey) && !sessions.has(sKey) && !initInFlight.has(sKey)) {
+            restoredKeys.add(sKey);
             initWhatsAppSession(companyId, channel, false).catch(() => {});
           }
         }
