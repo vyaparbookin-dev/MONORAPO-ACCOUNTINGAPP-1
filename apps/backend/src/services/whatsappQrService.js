@@ -68,8 +68,14 @@ export function normalizeChannel(channel) {
 const sessions = new Map();
 // Concurrency & debounced cloud-sync guards so 6000+ ephemeral Baileys files never flood MongoDB or spawn duplicate sockets
 const initInFlight = new Map();
+const hydrateInFlight = new Map();
 const syncTimers = new Map();
 const syncInFlight = new Map();
+const syncedFileSignatures = new Map();
+
+function isValidPairedCreds(parsed) {
+  return Boolean(parsed && (parsed.registered || (parsed.me?.id && parsed.account)));
+}
 
 
 /**
@@ -77,42 +83,61 @@ const syncInFlight = new Map();
  * Ensures credentials survive Render / Cloud container restarts, redeployments & sleep!
  */
 export async function hydrateAuthDirFromDb(companyId, channel, authDir, forceFromDb = false) {
-  try {
-    const coKey = getCompanyKey(companyId);
-    const normChan = normalizeChannel(channel);
-    const credsPath = path.join(authDir, "creds.json");
+  const coKey = getCompanyKey(companyId);
+  const normChan = normalizeChannel(channel);
+  const sessKey = `${coKey}__${normChan}`;
 
-    // Fast path: If disk already holds valid session files and forceFromDb isn't set, skip re-writing 1000s of files
-    if (!forceFromDb && fs.existsSync(credsPath)) {
-      try {
-        const parsed = JSON.parse(fs.readFileSync(credsPath, "utf-8"));
-        if (parsed && (parsed.registered || parsed.me?.id || parsed.account)) {
-          return true;
-        }
-      } catch (e) {}
-    }
-
-    const records = await WhatsAppSessionAuth.find({ companyId: coKey, channel: normChan }).lean();
-    if (records && records.length > 0) {
-      if (!fs.existsSync(authDir)) {
-        fs.mkdirSync(authDir, { recursive: true });
-      }
-      for (const rec of records) {
-        const filePath = path.join(authDir, rec.fileName);
-        try {
-          const buf = Buffer.from(rec.data, 'base64');
-          fs.writeFileSync(filePath, buf);
-        } catch (e) {
-          fs.writeFileSync(filePath, rec.data, 'utf-8');
-        }
-      }
-      console.log(`💾 [WhatsApp Cloud Sync] Hydrated ${records.length} auth files from MongoDB for ${coKey}__${normChan}`);
-      return true;
-    }
-  } catch (err) {
-    console.warn(`[WhatsApp Cloud Sync] Failed to hydrate auth from DB for ${companyId}__${channel}:`, err.message);
+  if (hydrateInFlight.has(sessKey)) {
+    return hydrateInFlight.get(sessKey);
   }
-  return false;
+
+  const job = (async () => {
+    try {
+      const credsPath = path.join(authDir, "creds.json");
+
+      // Fast path: If disk already holds valid session files and forceFromDb isn't set, skip re-writing 1000s of files
+      if (!forceFromDb && fs.existsSync(credsPath)) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(credsPath, "utf-8"));
+          if (parsed && (parsed.registered || parsed.me?.id || parsed.account)) {
+            return true;
+          }
+        } catch (e) {}
+      }
+
+      const records = await WhatsAppSessionAuth.find({ companyId: coKey, channel: normChan }).lean();
+      if (records && records.length > 0) {
+        if (!fs.existsSync(authDir)) {
+          fs.mkdirSync(authDir, { recursive: true });
+        }
+        const sigMap = new Map();
+        for (const rec of records) {
+          const filePath = path.join(authDir, rec.fileName);
+          try {
+            const buf = Buffer.from(rec.data, 'base64');
+            fs.writeFileSync(filePath, buf);
+          } catch (e) {
+            fs.writeFileSync(filePath, rec.data, 'utf-8');
+          }
+          try {
+            const st = fs.statSync(filePath);
+            sigMap.set(rec.fileName, `${st.size}:${Math.floor(st.mtimeMs)}`);
+          } catch (e) {}
+        }
+        syncedFileSignatures.set(sessKey, sigMap);
+        console.log(`💾 [WhatsApp Cloud Sync] Hydrated ${records.length} auth files from MongoDB for ${sessKey}`);
+        return true;
+      }
+    } catch (err) {
+      console.warn(`[WhatsApp Cloud Sync] Failed to hydrate auth from DB for ${sessKey}:`, err.message);
+    } finally {
+      hydrateInFlight.delete(sessKey);
+    }
+    return false;
+  })();
+
+  hydrateInFlight.set(sessKey, job);
+  return job;
 }
 
 async function performSyncAuthDirToDb(companyId, channel, authDir) {
@@ -128,13 +153,25 @@ async function performSyncAuthDirToDb(companyId, channel, authDir) {
     try {
       if (!fs.existsSync(authDir)) return;
       const files = fs.readdirSync(authDir);
+      let prevSigs = syncedFileSignatures.get(sessKey);
+      if (!prevSigs) {
+        prevSigs = new Map();
+        syncedFileSignatures.set(sessKey, prevSigs);
+      }
       const bulkOps = [];
+      const pendingSigs = [];
       const now = new Date();
 
       for (const f of files) {
         const fullP = path.join(authDir, f);
         try {
-          if (!fs.statSync(fullP).isFile()) continue;
+          const st = fs.statSync(fullP);
+          if (!st.isFile()) continue;
+          const sig = `${st.size}:${Math.floor(st.mtimeMs)}`;
+          // Only upload creds.json or files that are new/modified since last cloud sync
+          if (f !== "creds.json" && prevSigs.get(f) === sig) {
+            continue;
+          }
           const buf = fs.readFileSync(fullP);
           bulkOps.push({
             updateOne: {
@@ -143,6 +180,7 @@ async function performSyncAuthDirToDb(companyId, channel, authDir) {
               upsert: true
             }
           });
+          pendingSigs.push([f, sig]);
         } catch (fileErr) {
           // Ignore transient ENOENT if Baileys rotated/deleted an ephemeral pre-key mid-scan
           if (fileErr?.code !== 'ENOENT') {
@@ -151,11 +189,16 @@ async function performSyncAuthDirToDb(companyId, channel, authDir) {
         }
       }
 
+      if (bulkOps.length === 0) return;
+
       const CHUNK_SIZE = 250;
       for (let i = 0; i < bulkOps.length; i += CHUNK_SIZE) {
         await WhatsAppSessionAuth.bulkWrite(bulkOps.slice(i, i + CHUNK_SIZE), { ordered: false });
       }
-      console.log(`☁️ [WhatsApp Cloud Sync] Synced ${bulkOps.length} auth files to MongoDB for ${sessKey}`);
+      for (const [f, sig] of pendingSigs) {
+        prevSigs.set(f, sig);
+      }
+      console.log(`☁️ [WhatsApp Cloud Sync] Synced ${bulkOps.length} changed auth files to MongoDB for ${sessKey} (total disk: ${files.length})`);
     } catch (err) {
       console.warn(`[WhatsApp Cloud Sync] Failed to sync auth to DB for ${sessKey}:`, err.message);
     } finally {
@@ -194,6 +237,7 @@ export async function wipeAuthDb(companyId, channel) {
   try {
     const coKey = getCompanyKey(companyId);
     const normChan = normalizeChannel(channel);
+    syncedFileSignatures.delete(`${coKey}__${normChan}`);
     await WhatsAppSessionAuth.deleteMany({ companyId: coKey, channel: normChan });
     console.log(`🧹 [WhatsApp Cloud Sync] Deleted DB auth records for ${coKey}__${normChan}`);
   } catch (err) {
@@ -410,7 +454,7 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
   if (fs.existsSync(credsFile)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(credsFile, "utf-8"));
-      hasRegisteredCreds = Boolean(parsed && parsed.registered);
+      hasRegisteredCreds = isValidPairedCreds(parsed);
       // During QR-scan -> 515 restart handshake, Baileys saves `me.id` / `account` BEFORE `registered` flips true!
       if (parsed && (parsed.registered || parsed.me?.id || parsed.account || parsed.advSecretKey)) {
         hasPairingCreds = Boolean(parsed.registered || parsed.me?.id || parsed.account || existing?.isPairing);
@@ -510,14 +554,20 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
 
     sock.ev.on("creds.update", async () => {
       await saveCreds();
-      // As soon as phone pairs (me.id / account present), switch out of QR_READY into PAIRING & backup keys!
-      if (state?.creds?.me?.id && !state?.creds?.registered) {
+      // CRITICAL: Baileys QR pairing leaves `state.creds.registered` as false forever (only sets me.id + account).
+      // Never revert a CONNECTED or already-open session back to PAIRING when creds.update fires during sync!
+      if (
+        !sessionObj.isRegistered &&
+        sessionObj.status !== "CONNECTED" &&
+        state?.creds?.me?.id &&
+        !state?.creds?.registered
+      ) {
         sessionObj.isPairing = true;
         sessionObj.status = "PAIRING";
         sessionObj.qr = null;
         sessionObj.qrDataUrl = null;
       }
-      if (state?.creds?.registered || state?.creds?.me?.id) {
+      if (state?.creds?.registered || state?.creds?.me?.id || state?.creds?.account) {
         syncAuthDirToDb(companyId, normChan, authDir).catch(() => {});
       }
     });
@@ -551,6 +601,7 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
       if (connection === "open") {
         sessionObj.status = "CONNECTED";
         sessionObj.isPairing = false;
+        sessionObj.pairingLockUntil = 0;
         sessionObj.qr = null;
         sessionObj.qrDataUrl = null;
         sessionObj.isRegistered = true;
@@ -719,7 +770,7 @@ export function getWhatsAppStatus(companyId, requestedChannel = null) {
       const cf = path.join(authDir, "creds.json");
       if (fs.existsSync(cf)) {
         const parsed = JSON.parse(fs.readFileSync(cf, "utf-8"));
-        hasCreds = Boolean(parsed && parsed.registered);
+        hasCreds = isValidPairedCreds(parsed);
       }
     } catch (e) {}
 

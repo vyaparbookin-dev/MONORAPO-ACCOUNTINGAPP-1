@@ -1200,22 +1200,20 @@ function MobileVyaparAppContent() {
           res.data.channels?.marketing?.qrDataUrl || null;
         const nextStatus = isConn ? 'CONNECTED' : (res.data.status || 'DISCONNECTED');
         const clearStaleQr = nextStatus === 'PAIRING' || nextStatus === 'FAILED' || isConn;
-        setWaStatus(prev => {
-          if (!prev.isConnected && isConn) {
-            const p = effPhone || prev.userPhone || '';
-            setWaJustConnectedMsg(`✅ WhatsApp ${p ? `(+91 ${String(p).slice(-10)}) ` : ''}सफलतापूर्वक कनेक्ट हो गया!`);
-          } else if (!isConn) {
-            setWaJustConnectedMsg('');
-          }
-          return {
-            isConnected: isConn,
-            status: nextStatus,
-            qrDataUrl: incomingQr || (clearStaleQr ? null : prev.qrDataUrl) || null,
-            userPhone: effPhone || prev.userPhone || null,
-            activeConnectedChannel: res.data.activeConnectedChannel || (res.data.channels?.recovery?.isConnected ? 'recovery' : (res.data.channels?.billing?.isConnected ? 'billing' : (res.data.channels?.marketing?.isConnected ? 'marketing' : null))),
-            error: isConn ? null : (res.data.error || null)
-          };
-        });
+        if (!waStatus.isConnected && isConn) {
+          const p = effPhone || waStatus.userPhone || '';
+          setWaJustConnectedMsg(`✅ WhatsApp ${p ? `(+91 ${String(p).slice(-10)}) ` : ''}सफलतापूर्वक कनेक्ट हो गया!`);
+        } else if (!isConn) {
+          setWaJustConnectedMsg('');
+        }
+        setWaStatus(prev => ({
+          isConnected: isConn,
+          status: nextStatus,
+          qrDataUrl: incomingQr || (clearStaleQr ? null : prev.qrDataUrl) || null,
+          userPhone: effPhone || prev.userPhone || null,
+          activeConnectedChannel: res.data.activeConnectedChannel || (res.data.channels?.recovery?.isConnected ? 'recovery' : (res.data.channels?.billing?.isConnected ? 'billing' : (res.data.channels?.marketing?.isConnected ? 'marketing' : null))),
+          error: isConn ? null : (res.data.error || null)
+        }));
       }
     } catch (e) {}
   };

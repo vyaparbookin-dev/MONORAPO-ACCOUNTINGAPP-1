@@ -398,25 +398,22 @@ export default function PartiesPage() {
 
         const nextStatus = effectiveConn ? 'CONNECTED' : (res.data.status || 'DISCONNECTED');
         const clearStale = nextStatus === 'PAIRING' || nextStatus === 'FAILED' || effectiveConn;
-        setWaStatus(prev => {
-          if (!prev.isConnected && effectiveConn) {
-            const p = effectivePhone || prev.userPhone || '';
-            const banner = `✅ WhatsApp ${p ? `(+91 ${String(p).slice(-10)}) ` : ''}सफलतापूर्वक कनेक्ट हो गया!`;
-            setWaJustConnectedMsg(banner);
-          } else if (!effectiveConn) {
-            setWaJustConnectedMsg('');
-          }
-          return {
-            isConnected: effectiveConn,
-            status: nextStatus,
-            qrDataUrl: res.data.qrDataUrl || res.data.channels?.recovery?.qrDataUrl || res.data.channels?.billing?.qrDataUrl || res.data.channels?.marketing?.qrDataUrl || (clearStale ? null : prev.qrDataUrl) || null,
-            userPhone: effectivePhone || prev.userPhone || null,
-            isDedicated: recoveryConn,
-            isInherited: !recoveryConn && (billingConn || marketingConn),
-            activeConnectedChannel: res.data.activeConnectedChannel || (recoveryConn ? 'recovery' : (billingConn ? 'billing' : (marketingConn ? 'marketing' : null))),
-            error: effectiveConn ? null : (res.data.error || null)
-          };
-        });
+        if (!waStatus.isConnected && effectiveConn) {
+          const p = effectivePhone || waStatus.userPhone || '';
+          setWaJustConnectedMsg(`✅ WhatsApp ${p ? `(+91 ${String(p).slice(-10)}) ` : ''}सफलतापूर्वक कनेक्ट हो गया!`);
+        } else if (!effectiveConn) {
+          setWaJustConnectedMsg('');
+        }
+        setWaStatus(prev => ({
+          isConnected: effectiveConn,
+          status: nextStatus,
+          qrDataUrl: res.data.qrDataUrl || res.data.channels?.recovery?.qrDataUrl || res.data.channels?.billing?.qrDataUrl || res.data.channels?.marketing?.qrDataUrl || (clearStale ? null : prev.qrDataUrl) || null,
+          userPhone: effectivePhone || prev.userPhone || null,
+          isDedicated: recoveryConn,
+          isInherited: !recoveryConn && (billingConn || marketingConn),
+          activeConnectedChannel: res.data.activeConnectedChannel || (recoveryConn ? 'recovery' : (billingConn ? 'billing' : (marketingConn ? 'marketing' : null))),
+          error: effectiveConn ? null : (res.data.error || null)
+        }));
         return effectiveConn;
       }
     } catch (e) {}

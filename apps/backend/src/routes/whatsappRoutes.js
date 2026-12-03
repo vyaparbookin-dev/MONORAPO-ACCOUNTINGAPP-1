@@ -23,6 +23,11 @@ router.use(protect, requireCompany);
  */
 router.get("/status", async (req, res) => {
   try {
+    res.set({
+      "Cache-Control": "no-store, no-cache, must-revalidate, proxy-revalidate",
+      "Pragma": "no-cache",
+      "Expires": "0"
+    });
     const channel = req.query.channel || null;
     const status = getWhatsAppStatus(req.companyId, channel);
     res.json({ success: true, ...status });

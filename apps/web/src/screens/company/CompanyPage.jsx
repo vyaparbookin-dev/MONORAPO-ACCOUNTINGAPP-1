@@ -79,34 +79,34 @@ const CompanyPage = () => {
       const res = await api.get(url);
       if (res?.data?.success && res.data.channels) {
         const incoming = res.data.channels;
+        const prevAnyConn = ['billing', 'recovery', 'marketing'].some(
+          c => Boolean(waChannels[c]?.isConnected || waChannels[c]?.isInherited)
+        );
+        const nextAnyConn = Boolean(
+          res.data.isConnected ||
+          ['billing', 'recovery', 'marketing'].some(
+            c => Boolean(incoming[c]?.isConnected || incoming[c]?.isInherited)
+          )
+        );
+        if (!prevAnyConn && nextAnyConn) {
+          const connPhone = res.data.effectivePhone || res.data.userPhone || '';
+          setWaJustConnectedMsg(`✅ WhatsApp ${connPhone ? `(+91 ${String(connPhone).slice(-10)}) ` : ''}सफलतापूर्वक कनेक्ट हो गया!`);
+        } else if (!nextAnyConn) {
+          setWaJustConnectedMsg('');
+        }
         setWaChannels(prev => {
-          const prevAnyConn = ['billing', 'recovery', 'marketing'].some(
-            c => Boolean(prev[c]?.isConnected || prev[c]?.isInherited)
-          );
-          const nextAnyConn = Boolean(
-            res.data.isConnected ||
-            ['billing', 'recovery', 'marketing'].some(
-              c => Boolean(incoming[c]?.isConnected || incoming[c]?.isInherited)
-            )
-          );
           const updated = { ...prev };
           for (const ch of ['billing', 'recovery', 'marketing']) {
             if (incoming[ch]) {
               const incConn = Boolean(incoming[ch].isConnected || incoming[ch].isInherited);
-              const incStatus = incConn ? (incoming[ch].isConnected ? 'CONNECTED' : 'INHERITED_ACTIVE') : incoming[ch].status;
+              const incStatus = incConn ? 'CONNECTED' : incoming[ch].status;
               const clearStale = incStatus === 'PAIRING' || incStatus === 'FAILED' || incConn;
               updated[ch] = {
                 ...incoming[ch],
-                status: incoming[ch].isConnected ? 'CONNECTED' : (incoming[ch].isInherited ? 'CONNECTED' : incoming[ch].status),
+                status: incConn ? 'CONNECTED' : incoming[ch].status,
                 qrDataUrl: incoming[ch].qrDataUrl || (clearStale ? null : prev[ch]?.qrDataUrl) || null
               };
             }
-          }
-          if (!prevAnyConn && nextAnyConn) {
-            const connPhone = res.data.effectivePhone || res.data.userPhone || '';
-            setWaJustConnectedMsg(`✅ WhatsApp ${connPhone ? `(+91 ${String(connPhone).slice(-10)}) ` : ''}सफलतापूर्वक कनेक्ट हो गया!`);
-          } else if (!nextAnyConn) {
-            setWaJustConnectedMsg('');
           }
           return updated;
         });
