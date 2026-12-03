@@ -233,6 +233,33 @@ export default function PartiesPage() {
   const [quickShareParty, setQuickShareParty] = useState(null);
   const [quickSharePhone, setQuickSharePhone] = useState('');
   const [quickShareMessageText, setQuickShareMessageText] = useState('');
+  const [waShareMode, setWaShareMode] = useState(() => {
+    try {
+      return localStorage.getItem('vb_wa_share_mode') === 'pdf' ? 'pdf' : 'text';
+    } catch (e) {
+      return 'text';
+    }
+  });
+
+  const updateWaShareMode = (mode) => {
+    const normalized = mode === 'pdf' ? 'pdf' : 'text';
+    setWaShareMode(normalized);
+    try { localStorage.setItem('vb_wa_share_mode', normalized); } catch (e) {}
+  };
+
+  const resolveValidPartyPhone = (...partyObjs) => {
+    for (const obj of partyObjs) {
+      if (!obj) continue;
+      const candidates = [obj.mobileNumber, obj.phone, obj.alternatePhone];
+      for (const c of candidates) {
+        const clean = String(c || '').replace(/[^0-9]/g, '');
+        if (clean.length >= 10 && clean !== '9999999999') {
+          return clean;
+        }
+      }
+    }
+    return '';
+  };
 
   // Top & Bottom synced table scrollbars + sticky action column
   const topTableScrollRef = useRef(null);
@@ -353,8 +380,8 @@ export default function PartiesPage() {
 
   const handleDirectShareParty = async (party) => {
     if (!party) return;
-    const phone = (party.mobileNumber || party.phone || '').replace(/[^0-9]/g, '');
-    const hasValidPhone = phone && phone !== '9999999999' && phone.length >= 10;
+    const phone = resolveValidPartyPhone(party);
+    const hasValidPhone = Boolean(phone);
     
     setQuickShareToast(`⏳ ${party.name || 'पार्टी'} का खाता विवरण व बिल लोड हो रहे हैं...`);
     let stData = null;
@@ -372,9 +399,10 @@ export default function PartiesPage() {
       } catch (e2) {}
     }
 
+    const finalPhone = phone || resolveValidPartyPhone(stData?.party);
     const text = generatePartyDetailedWhatsAppText(party, stData, quickShareOptions);
     setQuickShareParty({ ...party, statementData: stData });
-    setQuickSharePhone(hasValidPhone ? phone.slice(-10) : (phone || ''));
+    setQuickSharePhone(finalPhone ? finalPhone.slice(-10) : '');
     setQuickShareMessageText(text);
     setShowQuickSharePhoneModal(true);
     setQuickShareToast('');
@@ -494,12 +522,12 @@ export default function PartiesPage() {
   const handleSendDirectWhatsApp = async () => {
     if (!statementParty) return false;
     const text = shareCustomText || generateStatementShareText(shareFormat, statementParty, filteredStatementTransactions);
-    const targetPhone = (shareRecipientType === 'party' 
-      ? (statementParty.mobileNumber || statementParty.phone || '') 
-      : shareCustomPhone).replace(/[^0-9]/g, '');
+    const targetPhone = (shareRecipientType === 'party'
+      ? resolveValidPartyPhone(statementParty, statementData?.party)
+      : String(shareCustomPhone || '').replace(/[^0-9]/g, ''));
 
     if (!targetPhone || targetPhone.length < 10) {
-      alert("कृपया मान्य 10-अंकों का मोबाइल नंबर दर्ज करें!");
+      alert("⚠️ इस पार्टी का वैध 10-अंकों का मोबाइल नंबर नहीं है! कृपया 'अन्य नंबर चुनें' से नंबर दर्ज करें या '+ नंबर जोड़ें' से सेव करें।");
       return false;
     }
 
@@ -523,7 +551,7 @@ export default function PartiesPage() {
         messageType: 'recovery'
       });
       if (res?.data?.success) {
-        setDirectWaSuccessMsg(`✅ ${statementParty.name} के WhatsApp (${targetPhone}) पर खाता विवरण बैकग्राउंड में भेज दिया गया!`);
+        setDirectWaSuccessMsg(`✅ ${statementParty.name} के WhatsApp (${targetPhone.slice(-10)}) पर खाता विवरण बैकग्राउंड में भेज दिया गया!`);
         setTimeout(() => setDirectWaSuccessMsg(''), 6000);
         return true;
       } else {
@@ -549,8 +577,8 @@ export default function PartiesPage() {
     if (!statementParty) return;
     const text = shareCustomText || generateStatementShareText('pdf_attach', statementParty, filteredStatementTransactions);
     const targetPhone = (shareRecipientType === 'party'
-      ? (statementParty.mobileNumber || statementParty.phone || '')
-      : shareCustomPhone).replace(/[^0-9]/g, '');
+      ? resolveValidPartyPhone(statementParty, statementData?.party)
+      : String(shareCustomPhone || '').replace(/[^0-9]/g, ''));
 
     const pdfBody = {
       toMobile: targetPhone,
@@ -577,6 +605,9 @@ export default function PartiesPage() {
           setTimeout(() => setDirectWaSuccessMsg(''), 6000);
           return;
         }
+      } else if (mode === 'whatsapp' && isConn && (!targetPhone || targetPhone.length < 10)) {
+        alert("⚠️ WhatsApp पर PDF भेजने के लिए कृपया मान्य 10-अंकों का मोबाइल नंबर दर्ज करें या 'अन्य नंबर चुनें' चुनें!");
+        return;
       }
 
       const blobRes = await api.post('/api/whatsapp/statement-pdf', pdfBody, { responseType: 'blob' });
@@ -608,7 +639,89 @@ export default function PartiesPage() {
       setTimeout(() => setDirectWaSuccessMsg(''), 6000);
     } catch (err) {
       if (err?.name === 'AbortError') return;
-      alert("A4 PDF शेयर करने में त्रुटि: " + (err.response?.data?.message || err.message));
+      if (err.response?.data?.isQrRequired) {
+        await fetchWhatsAppStatus();
+        handleOpenWhatsAppModal();
+      } else {
+        alert("A4 PDF शेयर करने में त्रुटि: " + (err.response?.data?.message || err.message));
+      }
+    } finally {
+      setPdfSharing(false);
+    }
+  };
+
+  const handleQuickShareA4Pdf = async (actionMode = 'auto') => {
+    if (!quickShareParty) return;
+    const cleanP = String(quickSharePhone || '').replace(/[^0-9]/g, '');
+    const stData = quickShareParty.statementData || {};
+    const txs = Array.isArray(stData.transactions) ? stData.transactions : [];
+    const pdfBody = {
+      toMobile: cleanP,
+      channel: waStatus.activeConnectedChannel || 'recovery',
+      caption: quickShareMessageText,
+      recipientName: quickShareParty?.name || 'ग्राहक',
+      party: quickShareParty,
+      company: stData?.company || selectedCompany,
+      transactions: txs,
+      openingBalance: stData?.openingBalance ?? quickShareParty?.openingBalance ?? 0,
+      currentBalance: stData?.currentBalance ?? quickShareParty?.currentBalance ?? quickShareParty?.balance ?? 0
+    };
+
+    setPdfSharing(true);
+    if (actionMode !== 'download') {
+      setQuickShareToast('⏳ A4 Statement PDF तैयार होकर भेजा जा रहा है...');
+    }
+    try {
+      const isConn = waStatus.isConnected || await fetchWhatsAppStatus();
+      if (actionMode !== 'download' && isConn && cleanP.length >= 10) {
+        const res = await api.post('/api/whatsapp/send-statement-pdf', pdfBody);
+        if (res?.data?.success) {
+          setShowQuickSharePhoneModal(false);
+          setQuickShareToast(`✅ ${quickShareParty.name} (+91 ${cleanP.slice(-10)}) को A4 PDF स्टेटमेंट WhatsApp पर भेज दिया गया!`);
+          setTimeout(() => setQuickShareToast(''), 5000);
+          setQuickShareParty(null);
+          return;
+        }
+      }
+
+      const blobRes = await api.post('/api/whatsapp/statement-pdf', pdfBody, { responseType: 'blob' });
+      const pdfBlob = blobRes instanceof Blob ? blobRes : new Blob([blobRes?.data || blobRes], { type: 'application/pdf' });
+      const safeName = String(quickShareParty?.name || 'Statement').replace(/[^a-zA-Z0-9_-]+/g, '_').slice(0, 40) || 'Statement';
+      const fileName = `${safeName}_Statement_${new Date().toISOString().slice(0, 10)}.pdf`;
+      const pdfFile = new File([pdfBlob], fileName, { type: 'application/pdf' });
+
+      if (actionMode !== 'download' && typeof navigator !== 'undefined' && navigator.share && navigator.canShare?.({ files: [pdfFile] })) {
+        await navigator.share({
+          files: [pdfFile],
+          title: `खाता विवरण (A4 PDF) - ${quickShareParty.name}`,
+          text: quickShareMessageText
+        });
+        setShowQuickSharePhoneModal(false);
+        setQuickShareToast('✅ A4 Statement PDF शेयर किया गया!');
+        setTimeout(() => setQuickShareToast(''), 4000);
+        setQuickShareParty(null);
+        return;
+      }
+
+      const blobUrl = URL.createObjectURL(pdfBlob);
+      const a = document.createElement('a');
+      a.href = blobUrl;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 3000);
+      setQuickShareToast(`📥 ${fileName} डाउनलोड हो गया — अब आप इसे WhatsApp पर अटैच करके भेज सकते हैं!`);
+      setTimeout(() => setQuickShareToast(''), 6000);
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
+      if (err.response?.data?.isQrRequired) {
+        await fetchWhatsAppStatus();
+        handleOpenWhatsAppModal();
+      } else {
+        alert('A4 PDF शेयर करने में त्रुटि: ' + (err.response?.data?.message || err.message));
+        setQuickShareToast('');
+      }
     } finally {
       setPdfSharing(false);
     }
@@ -2335,15 +2448,17 @@ export default function PartiesPage() {
 
   const handleOpenShareModal = () => {
     if (!statementParty) return;
-    const cleanPhone = (statementParty.mobileNumber || statementParty.phone || '').replace(/[^0-9]/g, '');
-    const hasValidPhone = cleanPhone && cleanPhone !== '9999999999' && cleanPhone.length >= 10;
+    const cleanPhone = resolveValidPartyPhone(statementParty, statementData?.party);
+    const hasValidPhone = Boolean(cleanPhone);
     setShareRecipientType(hasValidPhone ? 'party' : 'custom');
     setShareCustomPhone(hasValidPhone ? cleanPhone.slice(-10) : '');
     setCopiedShareText(false);
     fetchWhatsAppStatus();
     setQuickUpiInput(statementData?.company?.upiId || selectedCompany?.upiId || '');
     setQuickGpsInput(statementData?.company?.mapLocationUrl || selectedCompany?.mapLocationUrl || '');
-    const initialText = generateStatementShareText(shareFormat, statementParty, filteredStatementTransactions, statementShareOptions);
+    const initialFormat = waShareMode === 'pdf' ? 'pdf_attach' : shareFormat;
+    if (waShareMode === 'pdf') setShareFormat('pdf_attach');
+    const initialText = generateStatementShareText(initialFormat, statementParty, filteredStatementTransactions, statementShareOptions);
     setShareCustomText(initialText);
     setShowShareModal(true);
   };
@@ -2391,15 +2506,19 @@ export default function PartiesPage() {
   const handleExecuteShare = async (channel = 'whatsapp', forceChrome = false) => {
     if (!statementParty) return;
     const text = shareCustomText || generateStatementShareText(shareFormat, statementParty, filteredStatementTransactions);
-    const targetPhone = (shareRecipientType === 'party' 
-      ? (statementParty.mobileNumber || statementParty.phone || '') 
-      : shareCustomPhone).replace(/[^0-9]/g, '');
+    const targetPhone = (shareRecipientType === 'party'
+      ? resolveValidPartyPhone(statementParty, statementData?.party)
+      : String(shareCustomPhone || '').replace(/[^0-9]/g, ''));
 
     if (channel === 'whatsapp') {
       if (!forceChrome && targetPhone && targetPhone.length >= 10) {
         const isConn = waStatus.isConnected || await fetchWhatsAppStatus();
         if (isConn) {
-          await handleSendDirectWhatsApp();
+          if (waShareMode === 'pdf') {
+            await handleShareStatementA4Pdf('whatsapp');
+          } else {
+            await handleSendDirectWhatsApp();
+          }
           return;
         }
       }
@@ -2442,7 +2561,7 @@ export default function PartiesPage() {
     const compName = comp?.name || "";
     const compPhone = comp?.whatsappBusinessNumber || comp?.phone || "";
     const compGps = comp?.mapLocationUrl || "";
-    const cleanPhone = (p.mobileNumber || p.phone || '').replace(/[^0-9]/g, '');
+    const cleanPhone = resolveValidPartyPhone(p, statementData?.party);
 
     let text = "";
     if (!isDeb) {
@@ -2483,27 +2602,46 @@ export default function PartiesPage() {
         `धन्यवाद! ${compName ? `- ${compName}` : ""}`;
     }
 
-    if (waStatus.isConnected && cleanPhone && cleanPhone.length >= 10) {
+    if (!cleanPhone || cleanPhone.length < 10) {
+      setQuickShareParty({ ...p, statementData });
+      setQuickSharePhone('');
+      setQuickShareMessageText(text);
+      setShowQuickSharePhoneModal(true);
+      fetchWhatsAppStatus();
+      return;
+    }
+
+    const isConn = waStatus.isConnected || await fetchWhatsAppStatus();
+    if (isConn) {
       try {
         const res = await api.post('/api/whatsapp/send-direct', { 
           toMobile: cleanPhone, 
           messageText: text, 
-          channel: 'recovery',
+          channel: waStatus.activeConnectedChannel || 'recovery',
           recipientName: p.name || 'ग्राहक',
           messageType: !isDeb ? 'receipt' : 'recovery'
         });
         if (res?.data?.success) {
-          alert(`✅ ${p.name} को WhatsApp पर ${!isDeb ? 'भुगतान पावती (Receipt)' : 'बिल विवरण'} 1-क्लिक बैकग्राउंड में भेज दिया गया!`);
+          setQuickShareToast(`✅ ${p.name} (+91 ${cleanPhone.slice(-10)}) को WhatsApp पर ${!isDeb ? 'भुगतान पावती (Receipt)' : 'बिल विवरण'} 1-क्लिक बैकग्राउंड में भेज दिया गया!`);
+          setTimeout(() => setQuickShareToast(''), 4500);
+          return;
+        } else {
+          alert(`⚠️ WhatsApp संदेश नहीं जा सका: ${res?.data?.message || 'कृपया पुनः प्रयास करें'}`);
           return;
         }
       } catch (e) {
         const errData = e.response?.data;
+        if (errData?.isQrRequired) {
+          await fetchWhatsAppStatus();
+          handleOpenWhatsAppModal();
+          return;
+        }
         const msg = errData?.message || e.message;
         alert(`⚠️ WhatsApp संदेश नहीं जा सका!\n\nकारण: ${msg}\n\n💡 सलाह: यदि ग्राहक का यह WhatsApp नंबर बंद है या बदल गया है, तो पार्टी विवरण में जाकर नया नंबर दर्ज करें।`);
         return;
       }
     } else {
-      if (window.confirm("⚠️ दुकान का WhatsApp QR अभी कनेक्ट नहीं है!\n\nसीधे दुकान के नंबर से बिना Chrome खोले भेजने के लिए पहले बिज़नेस प्रोफाइल से QR स्कैन करें।\n\nक्या आप अभी Chrome ब्राउज़र में खोलना चाहते हैं? (ध्यान दें: Chrome में जो भी WhatsApp लॉगिन होगा उससे संदेश जाएगा)")) {
+      if (window.confirm("⚠️ दुकान का ऑटोमैटिक WhatsApp अभी लिंक नहीं है!\n\nसीधे दुकान के नंबर से बिना Chrome खोले भेजने के लिए QR लिंक करें।\n\nक्या आप अभी Chrome / WhatsApp App में यह संदेश खोलना चाहते हैं?")) {
         openWhatsAppDirectly(cleanPhone, text);
       }
       return;
@@ -2620,13 +2758,34 @@ export default function PartiesPage() {
     return () => window.removeEventListener('resize', updateWidth);
   }, [filteredParties.length, loading, statementParty]);
 
-  // 📄 If viewing statement for a specific party, render dedicated full-page Ledger Statement View
-  if (statementParty) {
-    const isFilterActive = statementSiteFilter !== 'all' || statementPeriodFilter !== 'all' || Boolean(statementStartDate) || Boolean(statementEndDate) || Boolean(statementSearch.trim());
-    const overallBal = Number(statementParty.currentBalance ?? statementData?.currentBalance ?? 0);
-    const displayedNet = isFilterActive ? filteredNet : overallBal;
+  // Close open modals cleanly on Escape key press
+  useEffect(() => {
+    const onKeyDown = (e) => {
+      if (e.key !== 'Escape') return;
+      if (editingTx) setEditingTx(null);
+      else if (showEditModal) setShowEditModal(false);
+      else if (showModal) setShowModal(false);
+      else if (showQuickSharePhoneModal) {
+        setShowQuickSharePhoneModal(false);
+        setQuickShareParty(null);
+      } else if (showShareModal) setShowShareModal(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [editingTx, showEditModal, showModal, showQuickSharePhoneModal, showShareModal]);
 
-    return (
+  const isStatementFilterActive = Boolean(statementParty) && (statementSiteFilter !== 'all' || statementPeriodFilter !== 'all' || Boolean(statementStartDate) || Boolean(statementEndDate) || Boolean(statementSearch.trim()));
+  const statementOverallBal = Number(statementParty?.currentBalance ?? statementData?.currentBalance ?? 0);
+  const statementDisplayedNet = isStatementFilterActive ? filteredNet : statementOverallBal;
+
+  // Unified root return ensures Edit Party, Statement Share Modal, WhatsApp QR, Quick Share & Toast stay mounted inside BOTH views!
+  return (
+    <>
+      {statementParty ? (() => {
+        const isFilterActive = isStatementFilterActive;
+        const overallBal = statementOverallBal;
+        const displayedNet = statementDisplayedNet;
+        return (
       <div className="p-3 sm:p-6 bg-slate-100 min-h-screen flex flex-col space-y-4">
         {/* Top Navigation & Action Header */}
         <div className="bg-white p-4 rounded-2xl shadow-sm border border-slate-200 flex flex-col lg:flex-row items-start lg:items-center justify-between gap-4">
@@ -3472,17 +3631,26 @@ export default function PartiesPage() {
 
         {/* ✏️ EDIT TRANSACTION MODAL (Date, Site, Amount, Notes) */}
         {editingTx && (
-          <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex justify-center items-center z-[60] p-4 animate-in fade-in">
-            <div className="bg-white rounded-2xl max-w-md w-full p-5 shadow-2xl border border-slate-200 space-y-4">
-              <div className="flex justify-between items-center pb-2 border-b">
+          <div
+            onClick={(e) => { if (e.target === e.currentTarget) setEditingTx(null); }}
+            className="fixed inset-0 bg-black/60 backdrop-blur-xs flex justify-center items-center z-[120] p-3 sm:p-4 animate-in fade-in"
+          >
+            <div className="bg-white rounded-2xl max-w-md w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl border border-slate-200">
+              <div className="flex justify-between items-center px-5 py-3.5 border-b border-slate-200 bg-white shrink-0">
                 <h3 className="font-black text-slate-800 text-sm flex items-center gap-2">
                   <Edit size={16} className="text-indigo-600" /> लेन-देन संपादित करें (Edit Entry)
                 </h3>
-                <button type="button" onClick={() => setEditingTx(null)} className="text-slate-400 hover:text-slate-600 p-1 rounded-lg cursor-pointer">
+                <button
+                  type="button"
+                  onClick={() => setEditingTx(null)}
+                  className="text-slate-600 hover:text-rose-700 bg-slate-100 hover:bg-rose-100 border border-slate-200 p-1.5 rounded-xl cursor-pointer transition"
+                  title="बंद करें (Close)"
+                >
                   <X size={18} />
                 </button>
               </div>
 
+              <div className="overflow-y-auto flex-1 px-5 py-4 space-y-3">
               {Number(editingTx.debit || 0) > 0 && Number(editingTx.credit || 0) > 0 && (
                 <div className="p-2.5 bg-amber-50 border border-amber-300 rounded-xl text-[11px] font-bold text-amber-900">
                   ⚠️ इस प्रविष्टि में दोनों &quot;दिया&quot; (₹{Number(editingTx.debit).toLocaleString('en-IN')}) और &quot;मिला&quot; (₹{Number(editingTx.credit).toLocaleString('en-IN')}) जुड़ गए हैं। नीचे सही राशि व प्रकार चुनकर सेव करें — दूसरी साइड अपने आप हट जाएगी!
@@ -3578,6 +3746,7 @@ export default function PartiesPage() {
                   </button>
                 </div>
               </form>
+              </div>
             </div>
           </div>
         )}
@@ -3759,13 +3928,9 @@ export default function PartiesPage() {
           </div>
         )}
 
-        {/* 🖼️ High-Res Bill Image Preview Modal */}
-        {renderPhotoModal()}
-      </div>
-    );
-  }
-
-  return (
+        </div>
+      );
+    })() : (
     <div className="p-6 bg-gray-50 min-h-screen">
       <div className="max-w-6xl mx-auto space-y-6">
         {/* Top Header */}
@@ -4144,18 +4309,29 @@ export default function PartiesPage() {
             </table>
           </div>
         </div>
+      </div>
+    </div>
+    )}
 
         {/* ADD PARTY MODAL */}
         {showModal && (
-          <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex justify-center items-center z-50 p-4 animate-in fade-in">
-            <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6">
-              <div className="flex justify-between items-center border-b pb-3 mb-4">
-                <h2 className="text-lg font-black text-gray-900">+ नया खाता जोड़ें (Add Party)</h2>
-                <button onClick={() => setShowModal(false)} className="text-gray-400 hover:text-gray-600 cursor-pointer">
-                  <X size={20} />
+          <div
+            onClick={(e) => { if (e.target === e.currentTarget) setShowModal(false); }}
+            className="fixed inset-0 bg-black/60 backdrop-blur-xs flex justify-center items-center z-[120] p-3 sm:p-4 animate-in fade-in"
+          >
+            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md max-h-[90vh] flex flex-col overflow-hidden border border-slate-200">
+              <div className="flex justify-between items-center border-b border-slate-200 px-5 py-3.5 bg-white shrink-0">
+                <h2 className="text-base sm:text-lg font-black text-gray-900">+ नया खाता जोड़ें (Add Party)</h2>
+                <button
+                  type="button"
+                  onClick={() => setShowModal(false)}
+                  className="text-slate-600 hover:text-rose-700 bg-slate-100 hover:bg-rose-100 border border-slate-200 p-1.5 rounded-xl cursor-pointer transition"
+                  title="बंद करें (Close)"
+                >
+                  <X size={18} />
                 </button>
               </div>
-              <form onSubmit={handleSubmit} className="space-y-3.5">
+              <form onSubmit={handleSubmit} className="overflow-y-auto flex-1 px-5 py-4 space-y-3.5">
                 <div>
                   <label className="block text-xs font-bold text-gray-700 mb-1">पार्टी का नाम *</label>
                   <input required type="text" placeholder="नाम दर्ज करें" className="w-full border rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-500 font-bold" value={formData.name} onChange={e => setFormData({...formData, name: e.target.value})} />
@@ -4267,15 +4443,23 @@ export default function PartiesPage() {
 
         {/* EDIT PARTY MODAL */}
         {showEditModal && (
-          <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex justify-center items-center z-50 p-4 animate-in fade-in">
-            <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6">
-              <div className="flex justify-between items-center border-b pb-3 mb-4">
-                <h2 className="text-lg font-black text-gray-900">✏️ पार्टी विवरण संपादित करें (Edit Party)</h2>
-                <button onClick={() => setShowEditModal(false)} className="text-gray-400 hover:text-gray-600 cursor-pointer">
-                  <X size={20} />
+          <div
+            onClick={(e) => { if (e.target === e.currentTarget) setShowEditModal(false); }}
+            className="fixed inset-0 bg-black/60 backdrop-blur-xs flex justify-center items-center z-[120] p-3 sm:p-4 animate-in fade-in"
+          >
+            <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md max-h-[90vh] flex flex-col overflow-hidden border border-slate-200">
+              <div className="flex justify-between items-center border-b border-slate-200 px-5 py-3.5 bg-white shrink-0">
+                <h2 className="text-base sm:text-lg font-black text-gray-900">✏️ पार्टी विवरण संपादित करें (Edit Party)</h2>
+                <button
+                  type="button"
+                  onClick={() => setShowEditModal(false)}
+                  className="text-slate-600 hover:text-rose-700 bg-slate-100 hover:bg-rose-100 border border-slate-200 p-1.5 rounded-xl cursor-pointer transition"
+                  title="बंद करें (Close)"
+                >
+                  <X size={18} />
                 </button>
               </div>
-              <form onSubmit={handleEditSubmit} className="space-y-3.5">
+              <form onSubmit={handleEditSubmit} className="overflow-y-auto flex-1 px-5 py-4 space-y-3.5">
                 <div>
                   <label className="block text-xs font-bold text-gray-700 mb-1">पार्टी का नाम *</label>
                   <input required type="text" className="w-full border rounded-xl px-3 py-2 text-sm font-bold" value={editFormData.name} onChange={e => setEditFormData({...editFormData, name: e.target.value})} />
@@ -4432,7 +4616,7 @@ export default function PartiesPage() {
         )}
 
         {/* PAYMENT / INSTALLMENT ENTRY MODAL */}
-        {showPaymentModal && paymentParty && (
+        {!statementParty && showPaymentModal && paymentParty && (
           <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex justify-center items-center z-50 p-4 animate-in fade-in">
             <div className="bg-white rounded-2xl shadow-xl w-full max-w-md p-6 space-y-4">
               <div className="flex justify-between items-center border-b pb-3">
@@ -4817,8 +5001,11 @@ export default function PartiesPage() {
 
         {/* 📤 DEDICATED STATEMENT SHARE MODAL */}
         {showShareModal && statementParty && (
-          <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex justify-center items-center z-50 p-4 animate-in fade-in">
-            <div className="bg-white rounded-3xl shadow-2xl w-full max-w-lg p-6 space-y-4 max-h-[92vh] flex flex-col">
+          <div
+            onClick={(e) => { if (e.target === e.currentTarget) setShowShareModal(false); }}
+            className="fixed inset-0 bg-black/60 backdrop-blur-xs flex justify-center items-center z-[90] p-4 animate-in fade-in"
+          >
+            <div className="bg-white rounded-3xl shadow-2xl w-full max-w-lg p-6 space-y-4 max-h-[92vh] flex flex-col overflow-hidden">
               <div className="flex justify-between items-center border-b pb-3 shrink-0">
                 <div className="flex items-center gap-2.5">
                   <div className="w-10 h-10 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center font-bold text-lg shadow-2xs">
@@ -4987,8 +5174,8 @@ export default function PartiesPage() {
                       }`}
                     >
                       <span>👤 पार्टी का नंबर</span>
-                      {statementParty.mobileNumber && statementParty.mobileNumber !== '9999999999' && (
-                        <span className="text-[10px] text-slate-400 font-mono">({statementParty.mobileNumber})</span>
+                      {resolveValidPartyPhone(statementParty, statementData?.party) && (
+                        <span className="text-[10px] text-slate-400 font-mono">({resolveValidPartyPhone(statementParty, statementData?.party).slice(-10)})</span>
                       )}
                     </button>
                     <button
@@ -5024,7 +5211,7 @@ export default function PartiesPage() {
                     </div>
                   )}
 
-                  {shareRecipientType === 'party' && (!statementParty.mobileNumber || statementParty.mobileNumber === '9999999999') && (
+                  {shareRecipientType === 'party' && !resolveValidPartyPhone(statementParty, statementData?.party) && (
                     <div className="p-2.5 bg-amber-50 border border-amber-200 rounded-xl text-xs text-amber-900 font-medium flex items-center justify-between gap-2 animate-in fade-in">
                       <span>⚠️ इस पार्टी का कोई मोबाइल नंबर दर्ज नहीं है।</span>
                       <button
@@ -5092,31 +5279,56 @@ export default function PartiesPage() {
                   </div>
                 </div>
 
-                {/* Direct A4 PDF Share & Download Action Card inside Share Modal */}
-                <div className="p-3 bg-indigo-50/90 border border-indigo-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 shadow-xs">
-                  <div className="text-xs">
-                    <span className="font-black text-indigo-950 flex items-center gap-1">📄 A4 PDF स्टेटमेंट सीधे शेयर करें</span>
-                    <span className="text-[10px] text-indigo-700 font-bold block">1-क्लिक में A4 PDF सीधे WhatsApp / अन्य ऐप पर भेजें या डाउनलोड करें।</span>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      disabled={pdfSharing}
-                      onClick={() => handleShareStatementA4Pdf('auto')}
-                      className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs rounded-xl shadow-md flex items-center gap-1.5 shrink-0 transition active:scale-95 cursor-pointer disabled:opacity-60"
-                      title="सीधे A4 Statement PDF WhatsApp / शेयर करें"
-                    >
-                      <Share2 size={13} />
-                      <span>{pdfSharing ? 'भेजा जा रहा है...' : '📤 A4 PDF भेजें'}</span>
-                    </button>
+                {/* Sticky Preference Mode + Direct A4 PDF Card inside Share Modal */}
+                <div className="p-3 bg-indigo-50/90 border border-indigo-200 rounded-2xl space-y-2.5 shadow-xs">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="text-xs">
+                      <span className="font-black text-indigo-950 flex items-center gap-1">⚡ भेजने का डिफ़ॉल्ट तरीका (Send Mode)</span>
+                      <span className="text-[10px] text-indigo-700 font-bold block">एक बार चुनें — जब तक बदलेंगे नहीं, हर बार यही चलेगा!</span>
+                    </div>
                     <button
                       type="button"
                       onClick={() => downloadOrPrintA4Statement(statementParty, statementData, filteredStatementTransactions, selectedCompany)}
-                      className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-black text-xs rounded-xl shadow-md flex items-center gap-1.5 shrink-0 transition active:scale-95 cursor-pointer"
+                      className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-black text-[11px] rounded-xl shadow-xs flex items-center gap-1.5 shrink-0 transition active:scale-95 cursor-pointer self-start sm:self-auto"
                       title="A4 साइज में आधिकारिक खाता विवरण डाउनलोड / प्रिंट करें"
                     >
                       <Download size={13} />
-                      <span>📥 डाउनलोड</span>
+                      <span>📥 A4 डाउनलोड / प्रिंट</span>
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2 bg-white/80 p-1 rounded-xl border border-indigo-200">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updateWaShareMode('text');
+                        if (shareFormat === 'pdf_attach') {
+                          setShareFormat('detailed');
+                          setShareCustomText(generateStatementShareText('detailed', statementParty, filteredStatementTransactions, statementShareOptions));
+                        }
+                      }}
+                      className={`py-2 px-2.5 rounded-lg text-xs font-black transition cursor-pointer flex items-center justify-center gap-1.5 ${
+                        waShareMode === 'text'
+                          ? 'bg-slate-900 text-white shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900 hover:bg-indigo-50'
+                      }`}
+                    >
+                      <span>📝 केवल टेक्स्ट संदेश</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updateWaShareMode('pdf');
+                        setShareFormat('pdf_attach');
+                        setShareCustomText(generateStatementShareText('pdf_attach', statementParty, filteredStatementTransactions, statementShareOptions));
+                      }}
+                      className={`py-2 px-2.5 rounded-lg text-xs font-black transition cursor-pointer flex items-center justify-center gap-1.5 ${
+                        waShareMode === 'pdf'
+                          ? 'bg-emerald-600 text-white shadow-sm'
+                          : 'text-slate-600 hover:text-slate-900 hover:bg-emerald-50'
+                      }`}
+                    >
+                      <span>📄 A4 PDF पेज + संदेश</span>
                     </button>
                   </div>
                 </div>
@@ -5309,33 +5521,61 @@ export default function PartiesPage() {
                   )}
                 </div>
 
-                {/* 1. PRIMARY BUTTON: If Background QR connected, THIS IS THE BIG HERO BUTTON! */}
+                {/* 1. PRIMARY HERO BUTTON: Respects saved waShareMode ('pdf' vs 'text')! */}
                 {waStatus.isConnected ? (
                   <button
                     type="button"
-                    onClick={handleSendDirectWhatsApp}
-                    disabled={directWaSending}
+                    onClick={() => waShareMode === 'pdf' ? handleShareStatementA4Pdf('whatsapp') : handleSendDirectWhatsApp()}
+                    disabled={directWaSending || pdfSharing}
                     className="flex-1 py-3 px-4 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs sm:text-sm rounded-xl transition cursor-pointer flex items-center justify-center gap-2 shadow-lg active:scale-95 disabled:opacity-60"
-                    title="सीधे सर्वर से 1-क्लिक में ग्राहक को भेजें (बिना WhatsApp खोले, कोई Enter नहीं दबाना)"
+                    title="सीधे सर्वर से 1-क्लिक में चुने गए मोड (A4 PDF / टेक्स्ट) में भेजें"
                   >
                     <MessageSquare size={16} />
                     <span>
-                      {directWaSending ? 'भेजा जा रहा है...' : `⚡ 1-क्लिक ऑटो-सेंड (+${waStatus.userPhone || 'सक्रिय'})`}
+                      {(directWaSending || pdfSharing)
+                        ? 'भेजा जा रहा है...'
+                        : waShareMode === 'pdf'
+                        ? `📄⚡ 1-क्लिक A4 PDF भेजें (+${waStatus.userPhone || 'सक्रिय'})`
+                        : `📝⚡ 1-क्लिक टेक्स्ट भेजें (+${waStatus.userPhone || 'सक्रिय'})`}
                     </span>
                   </button>
                 ) : (
                   <button
                     type="button"
-                    onClick={() => handleExecuteShare('whatsapp')}
-                    className="flex-1 py-3 px-4 bg-[#25D366] hover:bg-green-600 text-white font-black text-xs sm:text-sm rounded-xl transition cursor-pointer flex items-center justify-center gap-2 shadow-lg active:scale-95"
-                    title="WhatsApp Web या Desktop App में खोलें"
+                    onClick={() => waShareMode === 'pdf' ? handleShareStatementA4Pdf('auto') : handleExecuteShare('whatsapp')}
+                    disabled={pdfSharing}
+                    className="flex-1 py-3 px-4 bg-[#25D366] hover:bg-green-600 text-white font-black text-xs sm:text-sm rounded-xl transition cursor-pointer flex items-center justify-center gap-2 shadow-lg active:scale-95 disabled:opacity-60"
+                    title="WhatsApp / अन्य ऐप पर भेजें"
                   >
                     <MessageSquare size={16} />
-                    <span>🟢 WhatsApp पर खोलें (मैन्युअल भेजें)</span>
+                    <span>
+                      {pdfSharing
+                        ? 'PDF तैयार हो रहा...'
+                        : waShareMode === 'pdf'
+                        ? '📄 A4 PDF शेयर करें'
+                        : '🟢 WhatsApp पर खोलें (टेक्स्ट)'}
+                    </span>
                   </button>
                 )}
 
-                {/* 2. SECONDARY / ALTERNATIVE BUTTON */}
+                {/* 2. QUICK ALTERNATE FORMAT BUTTON (Opposite of saved mode) */}
+                <button
+                  type="button"
+                  disabled={directWaSending || pdfSharing}
+                  onClick={() => {
+                    if (waShareMode === 'pdf') {
+                      waStatus.isConnected ? handleSendDirectWhatsApp() : handleExecuteShare('whatsapp');
+                    } else {
+                      handleShareStatementA4Pdf('auto');
+                    }
+                  }}
+                  className="py-2.5 px-3 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 font-extrabold text-xs rounded-xl transition cursor-pointer flex items-center justify-center gap-1 border border-indigo-200 disabled:opacity-60"
+                  title={waShareMode === 'pdf' ? 'केवल टेक्स्ट भेजें' : 'सीधे A4 Statement PDF भेजें'}
+                >
+                  <span>{waShareMode === 'pdf' ? '📝 टेक्स्ट' : '📄 A4 PDF'}</span>
+                </button>
+
+                {/* 3. CHROME / QR SCAN BUTTON */}
                 {waStatus.isConnected ? (
                   <button
                     type="button"
@@ -5343,7 +5583,7 @@ export default function PartiesPage() {
                     className="py-2.5 px-3 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl transition cursor-pointer flex items-center justify-center gap-1.5 border border-slate-300"
                     title="यदि आप अपने Chrome ब्राउज़र के WhatsApp Web से भेजना चाहें"
                   >
-                    <span>🌐 Web में खोलें</span>
+                    <span>🌐 Chrome</span>
                   </button>
                 ) : (
                   <button
@@ -5352,7 +5592,7 @@ export default function PartiesPage() {
                     className="py-2.5 px-3 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-bold text-xs rounded-xl transition cursor-pointer flex items-center justify-center gap-1.5 border border-emerald-200"
                     title="बिना WhatsApp खोले 1-क्लिक सेंड चालू करने हेतु QR स्कैन करें"
                   >
-                    <span>📲 ऑटो-सेंड QR</span>
+                    <span>📲 QR</span>
                   </button>
                 )}
               </div>
@@ -5362,7 +5602,7 @@ export default function PartiesPage() {
 
         {/* 📲 WHATSAPP BACKGROUND QR ENGINE MODAL */}
         {showWhatsAppQrModal && (
-          <div className="fixed inset-0 z-[100] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in">
+          <div className="fixed inset-0 z-[140] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in">
             <div className="bg-white rounded-3xl max-w-sm w-full p-5 space-y-4 shadow-2xl">
               <div className="flex justify-between items-center border-b border-slate-100 pb-2">
                 <div className="flex items-center gap-2">
@@ -5493,8 +5733,16 @@ export default function PartiesPage() {
 
         {/* 📱 WHATSAPP SHARE & EDIT MESSAGE MODAL */}
         {showQuickSharePhoneModal && quickShareParty && (
-          <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex justify-center items-center z-[110] p-4 animate-in fade-in">
-            <div className="bg-white rounded-3xl shadow-2xl w-full max-w-lg p-5 border border-slate-200 space-y-3.5 max-h-[92vh] flex flex-col">
+          <div
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setShowQuickSharePhoneModal(false);
+                setQuickShareParty(null);
+              }
+            }}
+            className="fixed inset-0 bg-black/60 backdrop-blur-xs flex justify-center items-center z-[110] p-4 animate-in fade-in"
+          >
+            <div className="bg-white rounded-3xl shadow-2xl w-full max-w-lg p-5 border border-slate-200 space-y-3.5 max-h-[92vh] flex flex-col overflow-hidden">
               <div className="flex justify-between items-center border-b pb-2 shrink-0">
                 <div className="flex items-center gap-2">
                   <div className="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center font-bold">
@@ -5671,6 +5919,48 @@ export default function PartiesPage() {
                 />
               </div>
 
+              {/* Saved Send Mode Selector (Text vs A4 PDF Page) */}
+              <div className="p-2.5 bg-indigo-50/90 border border-indigo-200 rounded-2xl space-y-2 shrink-0">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-black text-indigo-950">
+                    ⚡ क्या भेजना है? <span className="font-bold text-indigo-700">(एक बार चुनें — यही डिफ़ॉल्ट रहेगा)</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => downloadOrPrintA4Statement(quickShareParty, quickShareParty?.statementData, quickShareParty?.statementData?.transactions || [], selectedCompany)}
+                    className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white text-[10px] font-black rounded-lg flex items-center gap-1 cursor-pointer shrink-0 shadow-xs"
+                    title="A4 साइज में स्टेटमेंट डाउनलोड / प्रिंट करें"
+                  >
+                    <Download size={11} />
+                    <span>📥 A4 डाउनलोड</span>
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5 bg-white p-1 rounded-xl border border-indigo-200">
+                  <button
+                    type="button"
+                    onClick={() => updateWaShareMode('text')}
+                    className={`py-1.5 px-2 rounded-lg text-[11px] font-black transition cursor-pointer ${
+                      waShareMode === 'text'
+                        ? 'bg-slate-900 text-white shadow-xs'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    📝 केवल टेक्स्ट संदेश
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateWaShareMode('pdf')}
+                    className={`py-1.5 px-2 rounded-lg text-[11px] font-black transition cursor-pointer ${
+                      waShareMode === 'pdf'
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:bg-emerald-50'
+                    }`}
+                  >
+                    📄 A4 PDF पेज + संदेश
+                  </button>
+                </div>
+              </div>
+
               {/* Status info */}
               <div className="text-[10px] text-slate-500 flex flex-wrap items-center justify-between gap-1 px-1 shrink-0">
                 <span>
@@ -5689,7 +5979,7 @@ export default function PartiesPage() {
                 </a>
               </div>
 
-              <div className="flex items-center gap-2 pt-2 border-t shrink-0">
+              <div className="flex flex-wrap items-center gap-2 pt-2 border-t shrink-0">
                 <button
                   type="button"
                   onClick={() => {
@@ -5697,7 +5987,7 @@ export default function PartiesPage() {
                     setQuickShareToast("📋 हिसाब टेक्स्ट कॉपी हो गया!");
                     setTimeout(() => setQuickShareToast(''), 3000);
                   }}
-                  className="px-3 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl flex items-center gap-1 cursor-pointer"
+                  className="px-2.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs rounded-xl flex items-center gap-1 cursor-pointer"
                   title="टेक्स्ट कॉपी करें"
                 >
                   <Copy size={13} />
@@ -5708,14 +5998,18 @@ export default function PartiesPage() {
                   <>
                     <button
                       type="button"
-                      disabled={!quickSharePhone || quickSharePhone.length < 10}
+                      disabled={pdfSharing || !quickSharePhone || quickSharePhone.length < 10}
                       onClick={async () => {
+                        if (waShareMode === 'pdf') {
+                          await handleQuickShareA4Pdf('auto');
+                          return;
+                        }
                         setQuickShareToast(`⚡ बैकग्राउंड WhatsApp से भेजा जा रहा है...`);
                         try {
                           const res = await api.post('/api/whatsapp/send-direct', {
                             toMobile: quickSharePhone,
                             messageText: quickShareMessageText,
-                            channel: 'recovery',
+                            channel: waStatus.activeConnectedChannel || 'recovery',
                             recipientName: quickShareParty?.name || 'ग्राहक',
                             messageType: 'recovery'
                           });
@@ -5729,17 +6023,63 @@ export default function PartiesPage() {
                         } catch (err) {
                           console.warn("Background WA error:", err);
                           const errData = err.response?.data;
+                          if (errData?.isQrRequired) {
+                            await fetchWhatsAppStatus();
+                            handleOpenWhatsAppModal();
+                            return;
+                          }
                           const reasonMsg = errData?.message || err.message;
                           alert(`⚠️ WhatsApp संदेश नहीं जा सका!\n\nकारण: ${reasonMsg}\n\n💡 सलाह: यदि ग्राहक का WhatsApp नंबर बदल चुका है या बंद है, तो नंबर जांचें या नीचे 'Chrome में खोलें' दबाकर भेजें।`);
                           setQuickShareToast(`⚠️ सेंड विफल: ${reasonMsg}`);
                           setTimeout(() => setQuickShareToast(''), 6000);
                         }
                       }}
-                      className="flex-1 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs rounded-xl flex items-center justify-center gap-1.5 shadow-md disabled:opacity-50 active:scale-95 cursor-pointer"
-                      title="बिना WhatsApp चैट खोले सीधे बैकग्राउंड में भेजें"
+                      className="flex-1 py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs rounded-xl flex items-center justify-center gap-1.5 shadow-md disabled:opacity-50 active:scale-95 cursor-pointer"
+                      title="बिना WhatsApp चैट खोले चुने गए मोड (A4 PDF / टेक्स्ट) में सीधे भेजें"
                     >
                       <Send size={14} />
-                      <span>⚡ 1-क्लिक ऑटो-सेंड (+{waStatus.userPhone})</span>
+                      <span>
+                        {pdfSharing
+                          ? 'PDF भेजा जा रहा...'
+                          : waShareMode === 'pdf'
+                          ? `📄⚡ 1-क्लिक A4 PDF भेजें (+${waStatus.userPhone})`
+                          : `📝⚡ 1-क्लिक टेक्स्ट भेजें (+${waStatus.userPhone})`}
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={pdfSharing || !quickSharePhone || quickSharePhone.length < 10}
+                      onClick={async () => {
+                        if (waShareMode === 'pdf') {
+                          setQuickShareToast(`⚡ बैकग्राउंड WhatsApp से भेजा जा रहा है...`);
+                          try {
+                            const res = await api.post('/api/whatsapp/send-direct', {
+                              toMobile: quickSharePhone,
+                              messageText: quickShareMessageText,
+                              channel: waStatus.activeConnectedChannel || 'recovery',
+                              recipientName: quickShareParty?.name || 'ग्राहक',
+                              messageType: 'recovery'
+                            });
+                            if (res?.data?.success) {
+                              setShowQuickSharePhoneModal(false);
+                              setQuickShareToast(`✅ WhatsApp (${quickSharePhone}) पर टेक्स्ट बैकग्राउंड में भेज दिया गया!`);
+                              setTimeout(() => setQuickShareToast(''), 4000);
+                              setQuickShareParty(null);
+                              return;
+                            }
+                          } catch (err) {
+                            alert(`⚠️ WhatsApp संदेश नहीं जा सका!\n\nकारण: ${err.response?.data?.message || err.message}`);
+                            setQuickShareToast('');
+                          }
+                        } else {
+                          await handleQuickShareA4Pdf('auto');
+                        }
+                      }}
+                      className="py-2.5 px-2.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 font-extrabold text-xs rounded-xl border border-indigo-200 transition cursor-pointer disabled:opacity-50"
+                      title={waShareMode === 'pdf' ? 'केवल टेक्स्ट संदेश भेजें' : 'सीधे A4 Statement PDF भेजें'}
+                    >
+                      <span>{waShareMode === 'pdf' ? '📝 टेक्स्ट' : '📄 PDF'}</span>
                     </button>
 
                     <button
@@ -5764,7 +6104,12 @@ export default function PartiesPage() {
                   <>
                     <button
                       type="button"
+                      disabled={pdfSharing}
                       onClick={async () => {
+                        if (waShareMode === 'pdf') {
+                          await handleQuickShareA4Pdf('auto');
+                          return;
+                        }
                         const cleanP = String(quickSharePhone || '').replace(/\D/g, '');
                         if (cleanP.length >= 10) {
                           const isConn = await fetchWhatsAppStatus();
@@ -5774,7 +6119,7 @@ export default function PartiesPage() {
                               const res = await api.post('/api/whatsapp/send-direct', {
                                 toMobile: cleanP,
                                 messageText: quickShareMessageText,
-                                channel: 'recovery',
+                                channel: waStatus.activeConnectedChannel || 'recovery',
                                 recipientName: quickShareParty?.name || 'ग्राहक',
                                 messageType: 'recovery'
                               });
@@ -5799,11 +6144,29 @@ export default function PartiesPage() {
                         setTimeout(() => setQuickShareToast(''), 4000);
                         setQuickShareParty(null);
                       }}
-                      className="flex-1 py-2.5 bg-[#25D366] hover:bg-green-600 text-white font-black text-xs rounded-xl flex items-center justify-center gap-1.5 shadow-md active:scale-95 cursor-pointer"
-                      title="सीधे WhatsApp पर भेजें"
+                      className="flex-1 py-2.5 px-3 bg-[#25D366] hover:bg-green-600 text-white font-black text-xs rounded-xl flex items-center justify-center gap-1.5 shadow-md active:scale-95 cursor-pointer disabled:opacity-50"
+                      title="सीधे WhatsApp / शेयर करें"
                     >
                       <Send size={14} />
-                      <span>🟢 WhatsApp पर भेजें</span>
+                      <span>{pdfSharing ? 'PDF तैयार हो रहा...' : waShareMode === 'pdf' ? '📄 A4 PDF भेजें' : '🟢 WhatsApp पर भेजें'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={pdfSharing}
+                      onClick={() => {
+                        if (waShareMode === 'pdf') {
+                          openWhatsAppDirectly(quickSharePhone, quickShareMessageText);
+                          setShowQuickSharePhoneModal(false);
+                          setQuickShareParty(null);
+                        } else {
+                          handleQuickShareA4Pdf('auto');
+                        }
+                      }}
+                      className="py-2.5 px-2.5 bg-indigo-50 border border-indigo-200 text-indigo-800 hover:bg-indigo-100 font-bold text-xs rounded-xl transition cursor-pointer disabled:opacity-50"
+                      title={waShareMode === 'pdf' ? 'केवल टेक्स्ट संदेश भेजें' : 'A4 PDF डाउनलोड / शेयर करें'}
+                    >
+                      <span>{waShareMode === 'pdf' ? '📝 टेक्स्ट' : '📄 PDF'}</span>
                     </button>
 
                     <button
@@ -5812,11 +6175,11 @@ export default function PartiesPage() {
                         setShowQuickSharePhoneModal(false);
                         handleOpenWhatsAppModal();
                       }}
-                      className="py-2.5 px-3 bg-emerald-50 border border-emerald-200 text-emerald-800 hover:bg-emerald-100 font-bold text-xs rounded-xl transition cursor-pointer flex items-center gap-1"
+                      className="py-2.5 px-2.5 bg-emerald-50 border border-emerald-200 text-emerald-800 hover:bg-emerald-100 font-bold text-xs rounded-xl transition cursor-pointer flex items-center gap-1"
                       title="ऑटोमैटिक बैकग्राउंड सेंडिंग चालू करने हेतु QR स्कैन करें"
                     >
                       <QrCode size={14} />
-                      <span>QR लिंक</span>
+                      <span>QR</span>
                     </button>
                   </>
                 )}
@@ -5932,7 +6295,6 @@ export default function PartiesPage() {
             </div>
           </div>
         )}
-      </div>
-    </div>
+    </>
   );
 }

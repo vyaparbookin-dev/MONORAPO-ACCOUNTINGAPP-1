@@ -1289,6 +1289,18 @@ function MobileVyaparAppContent() {
   const [waSavePhoneToParty, setWaSavePhoneToParty] = useState(true);
   const [waBackgroundSending, setWaBackgroundSending] = useState(false);
   const [waSendResult, setWaSendResult] = useState(null);
+  const [waShareMode, setWaShareMode] = useState(() => {
+    try {
+      return localStorage.getItem('vb_wa_share_mode') === 'pdf' ? 'pdf' : 'text';
+    } catch (e) {
+      return 'text';
+    }
+  });
+  const updateWaShareMode = (mode) => {
+    const normalized = mode === 'pdf' ? 'pdf' : 'text';
+    setWaShareMode(normalized);
+    try { localStorage.setItem('vb_wa_share_mode', normalized); } catch (e) {}
+  };
 
   // 📜 WhatsApp Sent History / Audit Log Modal
   const [showWaHistoryModal, setShowWaHistoryModal] = useState(false);
@@ -1396,7 +1408,7 @@ function MobileVyaparAppContent() {
       const res = await api.post('/api/whatsapp/send-direct', {
         toMobile: phoneToSend.slice(-10),
         messageText: waShareConfig.messageText,
-        channel: 'recovery',
+        channel: waStatus.activeConnectedChannel || 'recovery',
         recipientName: waShareConfig.recipientName || 'ग्राहक',
         messageType: waShareConfig.billId ? 'invoice' : 'recovery',
         documentId: waShareConfig.billId || ''
@@ -15565,40 +15577,66 @@ function MobileVyaparAppContent() {
               </div>
             )}
 
-            {/* Direct A4 PDF Share & Download Helper inside WhatsApp Share Modal */}
+            {/* Direct A4 PDF Share, Saved Send Mode & Download Helper inside WhatsApp Share Modal */}
             {waShareConfig.partyId && (
-              <div className="p-3 bg-indigo-50/80 border border-indigo-200 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-xs">
-                <div>
-                  <span className="text-xs font-black text-indigo-950 flex items-center gap-1">
-                    📄 सीधे A4 PDF स्टेटमेंट भेजना चाहते हैं?
-                  </span>
-                  <span className="text-[10px] text-indigo-700 font-bold block">
-                    1-क्लिक में A4 PDF सीधे WhatsApp / अन्य ऐप पर शेयर करें या डाउनलोड करें।
-                  </span>
+              <div className="p-3 bg-indigo-50/90 border border-indigo-200 rounded-2xl space-y-2 shadow-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <span className="text-xs font-black text-indigo-950 flex items-center gap-1">
+                      ⚡ डिफ़ॉल्ट भेजने का तरीका (एक बार चुनें)
+                    </span>
+                    <span className="text-[10px] text-indigo-700 font-bold block">
+                      जब तक बदलेंगे नहीं, 1-क्लिक सेंड पर यही चलेगा।
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={waBackgroundSending}
+                      onClick={handleSharePwaStatementPdf}
+                      className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[10px] rounded-xl shadow-xs flex items-center gap-1 active:scale-95 transition cursor-pointer disabled:opacity-60"
+                      title="सीधे A4 PDF फाइल शेयर करें / WhatsApp पर भेजें"
+                    >
+                      <Send size={12} />
+                      <span>📤 PDF</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const matchedP = parties.find(p => (p._id === waShareConfig.partyId || p.id === waShareConfig.partyId)) || selectedPartyDetail;
+                        const matchedTxs = (allPartyTransactions || []).filter(t => String(t.partyId?._id || t.partyId || '') === String(waShareConfig.partyId));
+                        downloadOrPrintA4Statement(matchedP, null, matchedTxs, selectedCompany);
+                      }}
+                      className="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-[10px] rounded-xl shadow-xs flex items-center gap-1 active:scale-95 transition cursor-pointer"
+                      title="A4 साइज में आधिकारिक खाता विवरण डाउनलोड करें"
+                    >
+                      <Download size={12} />
+                      <span>📥 डाउनलोड</span>
+                    </button>
+                  </div>
                 </div>
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="grid grid-cols-2 gap-1.5 bg-white p-1 rounded-xl border border-indigo-200">
                   <button
                     type="button"
-                    disabled={waBackgroundSending}
-                    onClick={handleSharePwaStatementPdf}
-                    className="px-3 py-2 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[11px] rounded-xl shadow-xs shrink-0 flex items-center gap-1 active:scale-95 transition cursor-pointer disabled:opacity-60"
-                    title="सीधे A4 PDF फाइल शेयर करें / WhatsApp पर भेजें"
+                    onClick={() => updateWaShareMode('text')}
+                    className={`py-1.5 px-2 rounded-lg text-[11px] font-black transition cursor-pointer ${
+                      waShareMode === 'text'
+                        ? 'bg-slate-900 text-white shadow-xs'
+                        : 'text-slate-600 hover:bg-slate-100'
+                    }`}
                   >
-                    <Send size={13} />
-                    <span>📤 PDF शेयर</span>
+                    📝 केवल टेक्स्ट
                   </button>
                   <button
                     type="button"
-                    onClick={() => {
-                      const matchedP = parties.find(p => (p._id === waShareConfig.partyId || p.id === waShareConfig.partyId)) || selectedPartyDetail;
-                      const matchedTxs = (allPartyTransactions || []).filter(t => t.partyId === waShareConfig.partyId);
-                      downloadOrPrintA4Statement(matchedP, null, matchedTxs, selectedCompany);
-                    }}
-                    className="px-3 py-2 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-[11px] rounded-xl shadow-xs shrink-0 flex items-center gap-1 active:scale-95 transition cursor-pointer"
-                    title="A4 साइज में आधिकारिक खाता विवरण डाउनलोड करें"
+                    onClick={() => updateWaShareMode('pdf')}
+                    className={`py-1.5 px-2 rounded-lg text-[11px] font-black transition cursor-pointer ${
+                      waShareMode === 'pdf'
+                        ? 'bg-emerald-600 text-white shadow-xs'
+                        : 'text-slate-600 hover:bg-emerald-50'
+                    }`}
                   >
-                    <Download size={13} />
-                    <span>📥 डाउनलोड</span>
+                    📄 A4 PDF + संदेश
                   </button>
                 </div>
               </div>
@@ -15611,7 +15649,7 @@ function MobileVyaparAppContent() {
                 <>
                   <button
                     type="button"
-                    onClick={handleSendViaBackgroundWa}
+                    onClick={() => (waShareConfig.partyId && waShareMode === 'pdf') ? handleSharePwaStatementPdf() : handleSendViaBackgroundWa()}
                     disabled={waBackgroundSending || waInputPhone.length < 10}
                     className={`w-full py-3.5 rounded-2xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 shadow-lg transition active:scale-95 ${
                       waInputPhone.length >= 10 && !waBackgroundSending
@@ -15622,8 +15660,10 @@ function MobileVyaparAppContent() {
                     {waBackgroundSending ? <RefreshCw size={16} className="animate-spin" /> : <Sparkles size={16} />}
                     <span>
                       {waBackgroundSending
-                        ? "⚡ बैकग्राउंड में संदेश भेजा जा रहा है..."
-                        : "⚡ लिंक्ड पर्सनल WhatsApp से तुरंत भेजें (Auto 1-Click)"}
+                        ? "⚡ बैकग्राउंड में भेजा जा रहा है..."
+                        : (waShareConfig.partyId && waShareMode === 'pdf')
+                        ? "📄⚡ 1-क्लिक में A4 PDF स्टेटमेंट भेजें (Auto)"
+                        : "📝⚡ लिंक्ड पर्सनल WhatsApp से तुरंत भेजें (Auto 1-Click)"}
                     </span>
                   </button>
 
@@ -16678,9 +16718,12 @@ function MobileVyaparAppContent() {
 
       {/* 📱 EDIT PARTY TRANSACTION MODAL */}
       {editingPartyTx && (
-        <div className="fixed inset-0 z-[90] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in">
-          <div className="bg-white rounded-3xl max-w-sm w-full p-5 space-y-3.5 shadow-2xl max-h-[90vh] overflow-y-auto">
-            <div className="flex justify-between items-center border-b border-slate-100 pb-2">
+        <div
+          onClick={(e) => { if (e.target === e.currentTarget) setEditingPartyTx(null); }}
+          className="fixed inset-0 z-[120] bg-black/75 backdrop-blur-sm flex items-center justify-center p-3 sm:p-4 animate-in fade-in"
+        >
+          <div className="bg-white rounded-3xl max-w-sm w-full shadow-2xl max-h-[90vh] flex flex-col overflow-hidden">
+            <div className="flex justify-between items-center border-b border-slate-200 px-5 py-3.5 bg-white shrink-0">
               <div className="flex items-center gap-2">
                 <div className="w-8 h-8 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center font-bold">
                   ✏️
@@ -16693,13 +16736,14 @@ function MobileVyaparAppContent() {
               <button
                 type="button"
                 onClick={() => setEditingPartyTx(null)}
-                className="text-slate-400 hover:text-slate-600 cursor-pointer p-1"
+                className="text-slate-600 hover:text-rose-700 bg-slate-100 hover:bg-rose-100 border border-slate-200 cursor-pointer p-1.5 rounded-xl transition"
+                title="बंद करें (Close)"
               >
                 <X size={18} />
               </button>
             </div>
 
-            <form onSubmit={handleSaveEditPartyTx} className="space-y-3">
+            <form onSubmit={handleSaveEditPartyTx} className="overflow-y-auto flex-1 px-5 py-4 space-y-3">
               {/* Type Switch: मैंने दिए vs मुझे मिले */}
               <div>
                 <label className="text-[11px] font-bold text-slate-600 block mb-1">प्रकार (Type):</label>
