@@ -144,7 +144,7 @@ public class MainActivity extends AppCompatActivity {
         settings.setEnableSmoothTransition(true);
         settings.setMediaPlaybackRequiresUserGesture(false);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE);
         }
 
         // Modern User Agent
@@ -165,8 +165,8 @@ public class MainActivity extends AppCompatActivity {
 
             @Override
             public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
-                // Prevent blank white screen caused by intermediate SSL certificates
-                handler.proceed();
+                // Respect standard Android TLS verification (Play Protect flags handler.proceed() as unsafe)
+                handler.cancel();
             }
 
             @Override

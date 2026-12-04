@@ -94,12 +94,12 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-apk
-          name: "VyaparBook Mobile Release v1.3.3 (APK & AAB for Indus Appstore)"
+          name: "VyaparBook Mobile Release v1.3.4 (APK & AAB for Indus Appstore)"
           body: |
-            ### 📱 VyaparBook Android App (Official Release v1.3.3)
-            - **App Version:** 1.3.3 (Version Code: 105)
+            ### 📱 VyaparBook Android App (Official Release v1.3.4)
+            - **App Version:** 1.3.4 (Version Code: 106)
             - **Package:** `in.vyaparbook.app`
-            - **Indus Appstore Ready:** Signed with v1+v2+v3 APK schemes, includes both universal `.apk` and modern `.aab` bundle.
+            - **Security & Store Hardened:** Strict TLS verification (removed unsafe SSL proceed), HTTPS-only cleartext restriction, v1+v2+v3 APK signing.
             - **Features:** High-speed WebView, Camera & Gallery Bill Scanner, Swipe-to-refresh, Offline Cache, Instant Live Sync with Desktop & Web.
           files: |
             VyaparBook.apk
