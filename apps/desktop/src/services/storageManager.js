@@ -36,7 +36,93 @@ class StorageManager {
   constructor() {
     this.migratedCompanies = new Set();
     this.memoryCache = new Map();
+    this._idbPromise = null;
     this.purgeBloatedLocalStorage();
+  }
+
+  // ==========================================
+  // 0. INDEXEDDB PERSISTENT LOCAL DB (Large Capacity Mirror)
+  // ==========================================
+
+  _openIdb() {
+    if (typeof indexedDB === "undefined") return Promise.resolve(null);
+    if (this._idbPromise) return this._idbPromise;
+    this._idbPromise = new Promise((resolve) => {
+      try {
+        const req = indexedDB.open("vyaparbook_ledger_db", 1);
+        req.onupgradeneeded = (ev) => {
+          const db = ev.target.result;
+          if (!db.objectStoreNames.contains("kv_store")) {
+            db.createObjectStore("kv_store");
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+        req.onblocked = () => resolve(null);
+      } catch (e) {
+        resolve(null);
+      }
+    });
+    return this._idbPromise;
+  }
+
+  async idbSet(key, data) {
+    try {
+      const db = await this._openIdb();
+      if (!db || !key) return false;
+      return await new Promise((resolve) => {
+        try {
+          const tx = db.transaction("kv_store", "readwrite");
+          tx.objectStore("kv_store").put({ data, ts: Date.now() }, key);
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+        } catch (e) {
+          resolve(false);
+        }
+      });
+    } catch (e) {
+      return false;
+    }
+  }
+
+  async idbGet(key) {
+    try {
+      const db = await this._openIdb();
+      if (!db || !key) return null;
+      return await new Promise((resolve) => {
+        try {
+          const tx = db.transaction("kv_store", "readonly");
+          const req = tx.objectStore("kv_store").get(key);
+          req.onsuccess = () => resolve(req.result || null);
+          req.onerror = () => resolve(null);
+        } catch (e) {
+          resolve(null);
+        }
+      });
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async hydrateCompanyFromIdb(companyId) {
+    if (typeof localStorage === "undefined") return {};
+    const result = {};
+    const entities = ["parties", "bills", "products", "expenses", "bankAccounts"];
+    for (const entity of entities) {
+      const primaryKey = this.getKey(entity, companyId);
+      const idbRec = await this.idbGet(primaryKey);
+      if (idbRec && Array.isArray(idbRec.data)) {
+        const lsTs = Number(localStorage.getItem(`${primaryKey}_ts`) || 0);
+        const lsRaw = localStorage.getItem(primaryKey);
+        if (!lsRaw || lsRaw === "[]" || Number(idbRec.ts || 0) > lsTs) {
+          this.memoryCache.set(primaryKey, { ts: Date.now(), data: idbRec.data });
+          this.safeSetItem(primaryKey, JSON.stringify(idbRec.data));
+          this.safeSetItem(`${primaryKey}_ts`, String(idbRec.ts || Date.now()));
+          result[entity] = idbRec.data;
+        }
+      }
+    }
+    return result;
   }
 
   /**
@@ -48,8 +134,8 @@ class StorageManager {
       localStorage.setItem(key, val);
       return true;
     } catch (quotaErr) {
-      console.warn(`[StorageManager] Quota exceeded on key "${key}", auto-purging bloated keys...`);
-      this.purgeBloatedLocalStorage();
+      console.warn(`[StorageManager] Quota exceeded on key "${key}", aggressively reclaiming space...`);
+      this.purgeBloatedLocalStorage(true);
       try {
         localStorage.setItem(key, val);
         return true;
@@ -61,9 +147,9 @@ class StorageManager {
   }
 
   /**
-   * Cleans bloated base64 strings and redundant debug keys to guarantee 100% free quota
+   * Cleans bloated base64 strings, duplicate legacy copies, and old caches to guarantee free quota
    */
-  purgeBloatedLocalStorage() {
+  purgeBloatedLocalStorage(aggressive = false) {
     if (typeof localStorage === "undefined") return;
     try {
       // 1. Prune vb_tx_photos_cache of any raw base64 strings (full photos are safely in IndexedDB)
@@ -83,9 +169,37 @@ class StorageManager {
         }
       }
 
-      // 2. Remove redundant debug or heavy log keys
-      const bloatKeys = ["vb_debug_logs", "vb_last_sync_error", "vb_render_trace", "vb_tx_photos_cache_legacy"];
+      // 2. Remove redundant debug or legacy duplicate mirror keys that exhaust 5MB quota
+      const bloatKeys = [
+        "vb_debug_logs",
+        "vb_last_sync_error",
+        "vb_render_trace",
+        "vb_tx_photos_cache_legacy"
+      ];
       bloatKeys.forEach(k => { try { localStorage.removeItem(k); } catch (e) {} });
+
+      // 3. Cap old statement caches in localStorage to latest 15 keys (prevent endless growth)
+      const stmtKeys = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && (k.startsWith("vb_stmt_cache_") || k.startsWith("vb_party_stmt_"))) {
+          stmtKeys.push(k);
+        }
+      }
+      if (aggressive || stmtKeys.length > 15) {
+        const dropCount = aggressive ? stmtKeys.length : stmtKeys.length - 15;
+        stmtKeys.slice(0, dropCount).forEach(k => { try { localStorage.removeItem(k); } catch (e) {} });
+      }
+
+      // 4. On aggressive quota pressure, purge redundant legacy duplicate keys & bulky tx dump
+      if (aggressive) {
+        const dupKeys = ["parties", "bills", "manual_bills", "vb_bills", "sales", "expenses", "gharKharchList", "staff", "products", "inventory", "items", "vb_local_parties", "vb_local_manual_bills", "vb_local_expenses", "vb_local_staff"];
+        dupKeys.forEach(k => { try { localStorage.removeItem(k); } catch (e) {} });
+        const rawTxs = localStorage.getItem("vb_local_party_txs");
+        if (rawTxs && rawTxs.length > 250000) {
+          try { localStorage.removeItem("vb_local_party_txs"); } catch (e) {}
+        }
+      }
     } catch (e) {}
   }
 
@@ -95,7 +209,20 @@ class StorageManager {
   getKey(entity, companyId) {
     const lsToken = typeof localStorage !== "undefined" ? (localStorage.getItem("authToken") || localStorage.getItem("token") || "") : "";
     const isGuest = (typeof localStorage !== "undefined" && localStorage.getItem("isGuestMode") === "true") || lsToken.includes("demo_guest");
-    let cid = String(companyId || (typeof localStorage !== "undefined" ? (localStorage.getItem("selectedCompany") || localStorage.getItem("companyId")) : "") || "default").trim();
+    let rawCid = companyId;
+    if (!rawCid && typeof localStorage !== "undefined") {
+      const selCo = localStorage.getItem("selectedCompany");
+      if (selCo && selCo.trim().startsWith("{")) {
+        try {
+          const parsedCo = JSON.parse(selCo);
+          rawCid = parsedCo?._id || parsedCo?.id || "";
+        } catch (e) {}
+      } else {
+        rawCid = selCo;
+      }
+      if (!rawCid) rawCid = localStorage.getItem("companyId");
+    }
+    let cid = String(rawCid || "default").trim();
     if (!cid || cid === "default" || cid === "demo_company_guest" || cid === "my_primary_company" || cid.startsWith("demo_") || cid.startsWith("custom_co_")) {
       cid = isGuest ? "6a8314470d93e58ad0920950" : "isolated_pending";
     }
@@ -230,17 +357,18 @@ class StorageManager {
     });
     const normList = Array.from(map.values());
 
-    // Save to primary v2 key
+    // Save ONLY to canonical primary v2 key in localStorage (stops 4x quota exhaustion!) & mirror to IndexedDB
     const primaryKey = this.getKey("parties", cid);
     const serialized = JSON.stringify(normList);
-    this.safeSetItem(primaryKey, serialized);
-
-    // Mirror to legacy keys for 100% backwards compatibility
-    if (cid && cid !== "default") {
-      this.safeSetItem(`vb_local_parties_${cid}`, serialized);
+    if (this.safeSetItem(primaryKey, serialized)) {
+      this.safeSetItem(`${primaryKey}_ts`, String(Date.now()));
+      try {
+        if (cid && cid !== "default") localStorage.removeItem(`vb_local_parties_${cid}`);
+        localStorage.removeItem("vb_local_parties");
+        localStorage.removeItem("parties");
+      } catch (e) {}
     }
-    this.safeSetItem("vb_local_parties", serialized);
-    this.safeSetItem("parties", serialized);
+    this.idbSet(primaryKey, normList);
     this.memoryCache.set(primaryKey, { ts: Date.now(), data: normList });
     return normList;
   }
@@ -614,14 +742,15 @@ class StorageManager {
       };
     });
     const serialized = JSON.stringify(leanBills);
-    this.safeSetItem(primaryKey, serialized);
-
-    // Mirror to legacy keys
-    if (cid && cid !== "default") {
-      this.safeSetItem(`vb_local_manual_bills_${cid}`, serialized);
+    if (this.safeSetItem(primaryKey, serialized)) {
+      this.safeSetItem(`${primaryKey}_ts`, String(Date.now()));
+      try {
+        if (cid && cid !== "default") localStorage.removeItem(`vb_local_manual_bills_${cid}`);
+        localStorage.removeItem("vb_local_manual_bills");
+        localStorage.removeItem("bills");
+      } catch (e) {}
     }
-    this.safeSetItem("vb_local_manual_bills", serialized);
-    this.safeSetItem("bills", serialized);
+    this.idbSet(primaryKey, deduped);
     this.memoryCache.set(primaryKey, { ts: Date.now(), data: deduped });
     return deduped;
   }
@@ -765,11 +894,14 @@ class StorageManager {
 
     const primaryKey = this.getKey("expenses", cid);
     const serialized = JSON.stringify(deduped);
-    this.safeSetItem(primaryKey, serialized);
-    if (cid && cid !== "default") {
-      this.safeSetItem(`vb_local_expenses_${cid}`, serialized);
+    if (this.safeSetItem(primaryKey, serialized)) {
+      this.safeSetItem(`${primaryKey}_ts`, String(Date.now()));
+      try {
+        if (cid && cid !== "default") localStorage.removeItem(`vb_local_expenses_${cid}`);
+        localStorage.removeItem("vb_local_expenses");
+      } catch (e) {}
     }
-    this.safeSetItem("vb_local_expenses", serialized);
+    this.idbSet(primaryKey, deduped);
     return deduped;
   }
 
@@ -832,11 +964,14 @@ class StorageManager {
     }));
 
     const serialized = JSON.stringify(pruned);
-    this.safeSetItem(primaryKey, serialized);
-    if (cid && cid !== "default") {
-      this.safeSetItem(`vb_local_products_${cid}`, serialized);
+    if (this.safeSetItem(primaryKey, serialized)) {
+      this.safeSetItem(`${primaryKey}_ts`, String(Date.now()));
+      try {
+        if (cid && cid !== "default") localStorage.removeItem(`vb_local_products_${cid}`);
+        localStorage.removeItem("products");
+      } catch (e) {}
     }
-    this.safeSetItem("vb_local_products", serialized);
+    this.idbSet(primaryKey, pruned);
     this.memoryCache.set(primaryKey, { data: pruned, ts: Date.now() });
     return pruned;
   }
@@ -924,11 +1059,13 @@ class StorageManager {
     const cid = String(companyId || localStorage.getItem("companyId") || "default").trim();
     const primaryKey = this.getKey("staff", cid);
     const serialized = JSON.stringify(staffList);
-    this.safeSetItem(primaryKey, serialized);
-    if (cid && cid !== "default") {
-      this.safeSetItem(`vb_local_staff_${cid}`, serialized);
+    if (this.safeSetItem(primaryKey, serialized)) {
+      try {
+        if (cid && cid !== "default") localStorage.removeItem(`vb_local_staff_${cid}`);
+        localStorage.removeItem("vb_local_staff");
+      } catch (e) {}
     }
-    this.safeSetItem("vb_local_staff", serialized);
+    this.idbSet(primaryKey, staffList);
     return staffList;
   }
 
@@ -977,7 +1114,7 @@ class StorageManager {
     const cid = String(companyId || localStorage.getItem("companyId") || "default").trim();
     const key = `vb_party_stmt_${cid}_${partyId}`;
     this.safeSetItem(key, JSON.stringify(statementData));
-    this.safeSetItem(`vb_party_stmt_${partyId}`, JSON.stringify(statementData));
+    this.idbSet(key, statementData);
     return statementData;
   }
 

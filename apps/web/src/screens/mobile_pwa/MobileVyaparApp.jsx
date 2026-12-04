@@ -394,20 +394,8 @@ function MobileVyaparAppContent() {
   const [items, setItems] = useState(() => {
     try {
       const coId = localStorage.getItem("companyId");
-      const iKeys = [
-        coId ? `vb_local_products_${coId}` : null,
-        "vb_local_products",
-        "products",
-        "inventory",
-        "items"
-      ].filter(Boolean);
-      for (const k of iKeys) {
-        const raw = localStorage.getItem(k);
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-        }
-      }
+      const list = storageManager.getProducts(coId);
+      if (Array.isArray(list) && list.length > 0) return list;
     } catch (e) {}
     return [];
   });
@@ -2051,6 +2039,8 @@ function MobileVyaparAppContent() {
   const [newItemUnit, setNewItemUnit] = useState("Pcs");
   const [savingItem, setSavingItem] = useState(false);
 
+  const lastResumeSyncRef = useRef(0);
+
   useEffect(() => {
     if (typeof window !== "undefined") {
       const isStandalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone;
@@ -2065,7 +2055,21 @@ function MobileVyaparAppContent() {
       sessionStorage.removeItem("mobile_show_bank_cc");
       sessionStorage.removeItem("mobile_show_quotations");
     }
+    const activeCoId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
+    if (activeCoId) {
+      // Immediately switch React state to this company's latest local snapshot & hydrate from IndexedDB if localStorage was evicted
+      const lsParties = storageManager.getParties(activeCoId);
+      if (Array.isArray(lsParties) && lsParties.length > 0) setParties(lsParties);
+      const lsBills = storageManager.getBills(activeCoId);
+      if (Array.isArray(lsBills) && lsBills.length > 0) setBills(deduplicateBills(lsBills));
+      storageManager.hydrateCompanyFromIdb(activeCoId).then((hydrated) => {
+        if (Array.isArray(hydrated?.parties) && hydrated.parties.length > 0) setParties(hydrated.parties);
+        if (Array.isArray(hydrated?.bills) && hydrated.bills.length > 0) setBills(deduplicateBills(hydrated.bills));
+        if (Array.isArray(hydrated?.products) && hydrated.products.length > 0) setItems(hydrated.products);
+      }).catch(() => {});
+    }
     processOfflineSyncQueue();
+    lastResumeSyncRef.current = Date.now();
     fetchLiveDashboardData();
     fetchGharKharchData();
 
@@ -2113,11 +2117,31 @@ function MobileVyaparAppContent() {
         fetchGharKharchData();
       }
     };
+    const handleAppResume = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      const now = Date.now();
+      if (now - lastResumeSyncRef.current < 5000) return;
+      lastResumeSyncRef.current = now;
+      fetchLiveDashboardData(true);
+      fetchBankAccounts();
+    };
     window.addEventListener("beforeinstallprompt", handleBeforeInstall);
     window.addEventListener("vb-expense-updated", handleExpenseUpdated);
+    window.addEventListener("focus", handleAppResume);
+    window.addEventListener("pageshow", handleAppResume);
+    window.addEventListener("online", handleAppResume);
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleAppResume);
+    }
     return () => {
       window.removeEventListener("beforeinstallprompt", handleBeforeInstall);
       window.removeEventListener("vb-expense-updated", handleExpenseUpdated);
+      window.removeEventListener("focus", handleAppResume);
+      window.removeEventListener("pageshow", handleAppResume);
+      window.removeEventListener("online", handleAppResume);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleAppResume);
+      }
     };
   }, [selectedCompany]);
 
@@ -3041,7 +3065,29 @@ function MobileVyaparAppContent() {
           mergedLocalTxs = mergedLocalTxs.filter(t => !t.isDeleted);
           setAllPartyTransactions(mergedLocalTxs);
           try {
-            localStorage.setItem("vb_local_party_txs", JSON.stringify(mergedLocalTxs));
+            const coIdForTx = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
+            const leanTxs = mergedLocalTxs.slice(0, 350).map(t => ({
+              _id: t._id,
+              id: t.id,
+              partyId: typeof t.partyId === 'object' ? (t.partyId?._id || t.partyId?.id || '') : (t.partyId || ''),
+              partyName: t.partyName || (typeof t.partyId === 'object' ? t.partyId?.name : '') || '',
+              date: t.date,
+              createdAt: t.createdAt,
+              amount: t.amount,
+              debit: t.debit,
+              credit: t.credit,
+              type: t.type,
+              source: t.source,
+              refNo: t.refNo,
+              billNumber: t.billNumber,
+              details: t.details,
+              siteName: t.siteName,
+              paymentMethod: t.paymentMethod,
+              isSynced: t.isSynced,
+              isOfflineCreated: t.isOfflineCreated
+            }));
+            storageManager.safeSetItem("vb_local_party_txs", JSON.stringify(leanTxs));
+            storageManager.idbSet(storageManager.getKey("partyTxs", coIdForTx), mergedLocalTxs);
           } catch (e) {}
         }
         let dbBills = dv?.data?.bills || dv?.bills || [];
@@ -3234,8 +3280,7 @@ function MobileVyaparAppContent() {
       const mergedItems = Array.from(itemMap.values());
       setItems(mergedItems);
       try {
-        localStorage.setItem("vb_local_products", JSON.stringify(mergedItems));
-        localStorage.setItem("products", JSON.stringify(mergedItems));
+        storageManager.saveProducts(currentCoId, mergedItems);
       } catch (e) {}
     } catch (e) {
       console.error("Dashboard fetch error:", e);
@@ -3862,7 +3907,6 @@ function MobileVyaparAppContent() {
         });
         try {
           storageManager.saveParties(currentCoId, next);
-          localStorage.setItem("vb_local_parties", JSON.stringify(next));
         } catch (e) {}
         return next;
       });
@@ -4914,13 +4958,17 @@ function MobileVyaparAppContent() {
         return updated;
       });
 
-      // 🚀 STEP 2: PERSIST COMPLETE STATEMENT TO LOCAL CACHE (instant offline passbook)
+      // 🚀 STEP 2: PERSIST COMPLETE STATEMENT TO LOCAL CACHE (instant offline passbook) + sync to IndexedDB
       try {
         const leanTxs = combinedTxs.map(t => ({
           ...t,
           billImageUrls: (t.billImageUrls || []).filter(u => typeof u === "string" && (u.startsWith("http") || u.length < 500))
         }));
-        localStorage.setItem(`vb_stmt_cache_${partyId}`, JSON.stringify(leanTxs));
+        const currentCoIdForStmt = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
+        storageManager.safeSetItem(`vb_stmt_cache_${partyId}`, JSON.stringify(leanTxs));
+        if (currentCoIdForStmt) {
+          storageManager.idbSet(`vb_stmt_cache_${currentCoIdForStmt}_${partyId}`, leanTxs);
+        }
       } catch (cacheErr) {}
     } catch (e) {
       console.error("fetchPartyStatement error:", e);
@@ -5513,9 +5561,19 @@ function MobileVyaparAppContent() {
       }));
 
       alert("🗑️ प्रविष्टि सफलतापूर्वक हटा दी गई!");
-      const pId = selectedPartyDetail?._id || selectedPartyDetail?.id;
+      const pId = selectedPartyDetail?._id || selectedPartyDetail?.id || targetPartyId;
       if (pId) {
-        fetchPartyStatement(pId);
+        try {
+          const cachedStmt = JSON.parse(localStorage.getItem(`vb_stmt_cache_${pId}`) || "[]");
+          if (Array.isArray(cachedStmt)) {
+            const cleanStmt = cachedStmt.filter(t => String(t._id || t.id || '') !== String(txId));
+            storageManager.safeSetItem(`vb_stmt_cache_${pId}`, JSON.stringify(cleanStmt));
+          }
+        } catch (e) {}
+        await fetchPartyStatement(pId);
+      }
+      if (typeof fetchLiveDashboardData === 'function') {
+        fetchLiveDashboardData(true);
       }
     } catch (err) {
       console.error("Delete transaction error:", err);
@@ -5627,7 +5685,6 @@ function MobileVyaparAppContent() {
           if (currentCoId) {
             try {
               storageManager.saveParties(currentCoId, up);
-              localStorage.setItem("vb_local_parties", JSON.stringify(up));
             } catch (e) {}
           }
           return up;
