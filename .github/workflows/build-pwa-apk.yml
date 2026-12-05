@@ -49,7 +49,7 @@ jobs:
 
       - name: 🔐 Setup Release Keystore
         env:
-          KEYSTORE_B64: ${{ secrets.VYAPARBOOK_KEYSTORE_BASE64 }}
+          KEYSTORE_B64: ${{ secrets.VYAPARBOOK_KEYSTORE_BASE64 || secrets.SIGNING_KEY }}
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
             echo "Restoring persistent release keystore from GitHub secret..."
@@ -64,6 +64,10 @@ jobs:
 
       - name: 🏗️ Build Native APK & AAB
         working-directory: apps/pwa-android
+        env:
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS || 'vyaparbook' }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || 'vyaparbook2026' }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || 'vyaparbook2026' }}
         run: |
           echo "sdk.dir=$ANDROID_HOME" > local.properties
           ./gradlew assembleRelease bundleRelease --no-daemon --stacktrace
@@ -117,6 +121,25 @@ jobs:
             VyaparBook.aab
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 📲 Auto-Upload AAB to Indus Appstore
+        if: ${{ secrets.INDUS_API_KEY != '' }}
+        id: upload_indus
+        continue-on-error: true
+        uses: yogeshpaliyal/upload-indus-appstore@v0.0.7
+        with:
+          type: "UPLOAD_AAB"
+          apiKey: ${{ secrets.INDUS_API_KEY }}
+          packageName: "in.vyaparbook.app"
+          aabFile: "./VyaparBook.aab"
+          signingKeyBase64: ${{ secrets.VYAPARBOOK_KEYSTORE_BASE64 || secrets.SIGNING_KEY }}
+          keystoreAlias: ${{ secrets.KEY_ALIAS || 'vyaparbook' }}
+          keystorePassword: ${{ secrets.KEYSTORE_PASSWORD || 'vyaparbook2026' }}
+          keyPassword: ${{ secrets.KEY_PASSWORD || 'vyaparbook2026' }}
+
+      - name: 📋 Print Indus Upload Result
+        if: ${{ secrets.INDUS_API_KEY != '' }}
+        run: echo "Indus upload result: ${{ steps.upload_indus.outputs.result }}"
 
   test-install:
     name: 🧪 Test Real Android Install & Launch

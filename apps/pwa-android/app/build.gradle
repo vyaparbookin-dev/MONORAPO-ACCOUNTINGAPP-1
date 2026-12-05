@@ -30,9 +30,9 @@ android {
             def keystoreFile = file('vyaparbook-release.keystore')
             if (keystoreFile.exists()) {
                 storeFile keystoreFile
-                storePassword 'vyaparbook2026'
-                keyAlias 'vyaparbook'
-                keyPassword 'vyaparbook2026'
+                storePassword System.getenv('KEYSTORE_PASSWORD') ?: 'vyaparbook2026'
+                keyAlias System.getenv('KEY_ALIAS') ?: 'vyaparbook'
+                keyPassword System.getenv('KEY_PASSWORD') ?: 'vyaparbook2026'
             } else {
                 storeFile file('debug.keystore')
                 storePassword 'android'
