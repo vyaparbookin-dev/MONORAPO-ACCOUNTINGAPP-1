@@ -122,8 +122,19 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: 🔍 Check Indus API Secret
+        id: check_indus
+        env:
+          INDUS_KEY: ${{ secrets.INDUS_API_KEY }}
+        run: |
+          if [ -n "$INDUS_KEY" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: 📲 Auto-Upload AAB to Indus Appstore
-        if: ${{ secrets.INDUS_API_KEY != '' }}
+        if: steps.check_indus.outputs.enabled == 'true'
         id: upload_indus
         continue-on-error: true
         uses: yogeshpaliyal/upload-indus-appstore@v0.0.7
@@ -138,7 +149,7 @@ jobs:
           keyPassword: ${{ secrets.KEY_PASSWORD || 'vyaparbook2026' }}
 
       - name: 📋 Print Indus Upload Result
-        if: ${{ secrets.INDUS_API_KEY != '' }}
+        if: steps.check_indus.outputs.enabled == 'true'
         run: echo "Indus upload result: ${{ steps.upload_indus.outputs.result }}"
 
   test-install:
