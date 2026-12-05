@@ -108,10 +108,10 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-apk
-          name: "VyaparBook Mobile Release v1.3.8 (Indus Store Ready APK & AAB)"
+          name: "VyaparBook Mobile Release v1.3.9 (Permanent Key + Indus Auto-Upload)"
           body: |
-            ### 📱 VyaparBook Android App (Official Release v1.3.8)
-            - **App Version:** 1.3.8 (Version Code: 110)
+            ### 📱 VyaparBook Android App (Official Release v1.3.9)
+            - **App Version:** 1.3.9 (Version Code: 111)
             - **Package:** `in.vyaparbook.app`
             - **Indus Appstore Fixes:** Unified app icon matching store listing 512px PNG, Google Sign-In popup WebView (`onCreateWindow`) + clean Chrome UA support, JS Alert/Confirm dialogs, instant Sign-Up flow.
             - **Minimal Permissions Only:** Strictly `INTERNET` + `ACCESS_NETWORK_STATE` (zero Camera/Storage/Location runtime permissions).
