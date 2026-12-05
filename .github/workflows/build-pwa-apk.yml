@@ -142,12 +142,25 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || 'vyaparbook2026' }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || 'vyaparbook2026' }}
         run: |
+          echo "Converting keystore to JKS format required by Indus Appstore..."
+          rm -f vyaparbook-release.jks
+          keytool -importkeystore \
+            -srckeystore apps/pwa-android/app/vyaparbook-release.keystore \
+            -srcstorepass "$KEYSTORE_PASSWORD" \
+            -srcalias "$KEY_ALIAS" \
+            -destkeystore vyaparbook-release.jks \
+            -deststoretype JKS \
+            -deststorepass "$KEYSTORE_PASSWORD" \
+            -destkeypass "$KEY_PASSWORD" \
+            -destalias "$KEY_ALIAS" \
+            -noprompt || cp apps/pwa-android/app/vyaparbook-release.keystore vyaparbook-release.jks
+
           echo "Uploading VyaparBook.aab to Indus Appstore for in.vyaparbook.app..."
           RESP=$(curl -sS -w "\nHTTP_STATUS:%{http_code}" \
             -X POST "https://developer-api.indusappstore.com/devtools/aab/upgrade/in.vyaparbook.app" \
             -H "Authorization: O-Bearer $INDUS_KEY" \
             -F "file=@./VyaparBook.aab" \
-            -F "file=@./apps/pwa-android/app/vyaparbook-release.keystore" \
+            -F "file=@./vyaparbook-release.jks" \
             -F "keyPassword=$KEY_PASSWORD" \
             -F "keystoreAlias=$KEY_ALIAS" \
             -F "keystorePassword=$KEYSTORE_PASSWORD")
