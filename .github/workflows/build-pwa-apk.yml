@@ -143,44 +143,58 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || 'vyaparbook2026' }}
         run: |
           echo "Uploading VyaparBook.aab to Indus Appstore for in.vyaparbook.app..."
-          curl -sS -w "\nHTTP_STATUS:%{http_code}\n" \
+          RESP=$(curl -sS -w "\nHTTP_STATUS:%{http_code}" \
             -X POST "https://developer-api.indusappstore.com/devtools/aab/upgrade/in.vyaparbook.app" \
             -H "Authorization: O-Bearer $INDUS_KEY" \
             -F "file=@./VyaparBook.aab" \
             -F "file=@./apps/pwa-android/app/vyaparbook-release.keystore" \
             -F "keyPassword=$KEY_PASSWORD" \
             -F "keystoreAlias=$KEY_ALIAS" \
-            -F "keystorePassword=$KEYSTORE_PASSWORD"
+            -F "keystorePassword=$KEYSTORE_PASSWORD")
+          echo "$RESP"
 
   test-install:
     name: 🧪 Test Real Android Install & Launch
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: ⬇️ Download Built APK
         uses: actions/download-artifact@v4
         with:
           name: VyaparBook-Release-Packages
 
-      - name: 🔍 Check KVM Support
+      - name: 🧹 Free Disk Space & Check KVM Support
         id: kvm
         run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android/sdk/ndk || true
+          df -h /
           if [ -e /dev/kvm ]; then
+            echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+            sudo udevadm control --reload-rules
+            sudo udevadm trigger --name-match=kvm
+            sudo chmod 666 /dev/kvm || true
+            ls -la /dev/kvm
             echo "has_kvm=true" >> "$GITHUB_OUTPUT"
-            echo "✅ KVM hardware acceleration available!"
+            echo "✅ KVM hardware acceleration enabled!"
           else
             echo "has_kvm=false" >> "$GITHUB_OUTPUT"
             echo "ℹ️ No /dev/kvm on runner; skipping emulator boot"
           fi
 
-      - name: 🤖 Install & Launch VyaparBook.apk on Real Android 14
+      - name: 🤖 Install & Launch VyaparBook.apk on Real Android 13 (ATD)
         if: steps.kvm.outputs.has_kvm == 'true'
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 34
-          target: default
+          api-level: 33
+          target: aosp_atd
           arch: x86_64
-          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+          ram-size: 2048M
+          heap-size: 512M
+          disk-size: 2048M
+          disable-animations: true
+          emulator-boot-timeout: 900
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
           script: |
             adb install -r VyaparBook.apk
             adb shell pm list packages | grep in.vyaparbook.app
