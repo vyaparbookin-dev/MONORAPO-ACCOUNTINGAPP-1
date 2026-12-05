@@ -324,6 +324,8 @@ const App = () => {
                   <Route path="/approve-udhar/:token" element={<PublicUdharApprovalPage />} />
                   <Route path="/welcome" element={<LandingPage />} />
                   <Route path="/login" element={<LoginScreen />} />
+                  <Route path="/auth/google/callback" element={<LoginScreen />} />
+                  <Route path="/auth/google/callback/*" element={<LoginScreen />} />
                   <Route path="/register" element={<RegisterScreen />} />
                   <Route path="/forgot-password" element={<ForgotPasswordScreen />} />
                   <Route path="/key-recovery" element={<KeyreCoveryPage />} />
