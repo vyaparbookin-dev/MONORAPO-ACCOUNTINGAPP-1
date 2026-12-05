@@ -48,8 +48,13 @@ jobs:
           echo -e "\n84831b9409646a918e30573bab4c9c91346d8abd" > "$ANDROID_HOME/licenses/android-sdk-preview-license"
 
       - name: 🔐 Setup Release Keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.VYAPARBOOK_KEYSTORE_BASE64 }}
         run: |
-          if [ ! -f apps/pwa-android/app/vyaparbook-release.keystore ]; then
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "Restoring persistent release keystore from GitHub secret..."
+            echo "$KEYSTORE_B64" | base64 -d > apps/pwa-android/app/vyaparbook-release.keystore
+          elif [ ! -f apps/pwa-android/app/vyaparbook-release.keystore ]; then
             echo "Generating production release keystore..."
             keytool -genkeypair -v -keystore apps/pwa-android/app/vyaparbook-release.keystore \
               -alias vyaparbook -keyalg RSA -keysize 2048 -validity 10000 \
@@ -99,13 +104,14 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-apk
-          name: "VyaparBook Mobile Release v1.3.6 (APK & AAB for Indus Appstore)"
+          name: "VyaparBook Mobile Release v1.3.7 (Minimal Permissions APK & AAB)"
           body: |
-            ### 📱 VyaparBook Android App (Official Release v1.3.6)
-            - **App Version:** 1.3.6 (Version Code: 108)
+            ### 📱 VyaparBook Android App (Official Release v1.3.7)
+            - **App Version:** 1.3.7 (Version Code: 109)
             - **Package:** `in.vyaparbook.app`
-            - **Play Protect & Store Hardened:** Strict HTTPS-only, `setAllowFileAccess(false)`, minimal permissions (`CAMERA` + `INTERNET`), v1+v2+v3 APK signing.
-            - **Features:** High-speed WebView, Camera & Gallery Bill Scanner, Swipe-to-refresh, Offline Cache, Instant Live Sync with Desktop & Web.
+            - **Minimal Permissions Only:** Strictly `INTERNET` + `ACCESS_NETWORK_STATE` (zero Camera/Storage/Location runtime permissions).
+            - **Play Protect & Store Hardened:** Strict HTTPS-only, `allowBackup="false"`, `setAllowFileAccess(false)`, `setAllowContentAccess(false)`, scoped FileProvider cache/pictures only, v1+v2+v3 APK signing.
+            - **Features:** High-speed WebView, System Camera/Gallery Bill Picker, Swipe-to-refresh, Offline Cache, Instant Live Sync with Desktop & Web.
           files: |
             VyaparBook.apk
             VyaparBook.aab
