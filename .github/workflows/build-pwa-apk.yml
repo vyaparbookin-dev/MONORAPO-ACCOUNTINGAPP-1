@@ -104,14 +104,14 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-apk
-          name: "VyaparBook Mobile Release v1.3.7 (Minimal Permissions APK & AAB)"
+          name: "VyaparBook Mobile Release v1.3.8 (Indus Store Ready APK & AAB)"
           body: |
-            ### 📱 VyaparBook Android App (Official Release v1.3.7)
-            - **App Version:** 1.3.7 (Version Code: 109)
+            ### 📱 VyaparBook Android App (Official Release v1.3.8)
+            - **App Version:** 1.3.8 (Version Code: 110)
             - **Package:** `in.vyaparbook.app`
+            - **Indus Appstore Fixes:** Unified app icon matching store listing 512px PNG, Google Sign-In popup WebView (`onCreateWindow`) + clean Chrome UA support, JS Alert/Confirm dialogs, instant Sign-Up flow.
             - **Minimal Permissions Only:** Strictly `INTERNET` + `ACCESS_NETWORK_STATE` (zero Camera/Storage/Location runtime permissions).
-            - **Play Protect & Store Hardened:** Strict HTTPS-only, `allowBackup="false"`, `setAllowFileAccess(false)`, `setAllowContentAccess(false)`, scoped FileProvider cache/pictures only, v1+v2+v3 APK signing.
-            - **Features:** High-speed WebView, System Camera/Gallery Bill Picker, Swipe-to-refresh, Offline Cache, Instant Live Sync with Desktop & Web.
+            - **Security Hardened:** Strict HTTPS-only, `allowBackup="false"`, `setAllowFileAccess(false)`, `setAllowContentAccess(false)`, scoped FileProvider cache/pictures only, v1+v2+v3 APK signing.
           files: |
             VyaparBook.apk
             VyaparBook.aab

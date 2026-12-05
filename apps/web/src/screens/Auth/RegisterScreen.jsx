@@ -84,7 +84,8 @@ export default function RegisterScreen() {
       persistAuthSession({ token });
     }
 
-    const isMobile = window.innerWidth < 768 || localStorage.getItem("preferred_app_mode") === "mobile";
+    const isInAppWebView = typeof navigator !== "undefined" && /VyaparBookApp/i.test(navigator.userAgent || "");
+    const isMobile = window.innerWidth < 768 || isInAppWebView || localStorage.getItem("preferred_app_mode") === "mobile";
     navigate(isMobile ? "/m" : "/dashboard");
     return true;
   };
@@ -107,11 +108,17 @@ export default function RegisterScreen() {
 
     setLoading(true);
     try {
-      const res = await api.post("/api/auth/register", form);
+      const res = await api.post("/api/auth/register", { ...form, skipOtp: true });
       const data = res.data || res;
 
       if (data?.instantLogin && data?.token) {
-        alert(data?.message || "नया बिज़नेस खाता सफलतापूर्वक बन गया! 🎉");
+        setIsError(false);
+        setMsg(data?.message || "नया बिज़नेस खाता सफलतापूर्वक बन गया! लॉगिन हो रहा है...");
+        finishInstantLogin(data);
+        return;
+      }
+
+      if (data?.token) {
         finishInstantLogin(data);
         return;
       }
@@ -121,9 +128,8 @@ export default function RegisterScreen() {
         setOtpSent(true);
         setStep(2);
         setTimer(60);
-        alert("OTP आपके ईमेल पर भेज दिया गया है!");
       } else if (data?.success) {
-        alert("रजिस्ट्रेशन सफल रहा! कृपया लॉगिन करें।");
+        setMsg("रजिस्ट्रेशन सफल रहा! लॉगिन हो रहा है...");
         navigate("/login");
       } else {
         setIsError(true);
@@ -329,9 +335,7 @@ export default function RegisterScreen() {
             >
               {loading && step === 1
                 ? "खाता बन रहा है..."
-                : form.email.trim()
-                ? "रजिस्टर करें व OTP पाएँ"
-                : "⚡ तुरंत बिज़नेस ID बनाएँ (बिना Gmail के)"}
+                : "⚡ नया खाता बनाएँ व तुरंत लॉगिन हों"}
             </button>
 
             {step === 1 && msg && (

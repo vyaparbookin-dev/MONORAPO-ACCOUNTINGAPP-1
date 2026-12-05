@@ -2,6 +2,8 @@ package in.vyaparbook.app;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.Dialog;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.net.Uri;
@@ -9,9 +11,12 @@ import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Message;
 import android.provider.MediaStore;
 import android.view.View;
+import android.view.ViewGroup;
 import android.webkit.CookieManager;
+import android.webkit.JsResult;
 import android.webkit.SslErrorHandler;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -94,7 +99,7 @@ public class MainActivity extends AppCompatActivity {
         CookieManager cookieManager = CookieManager.getInstance();
         cookieManager.setAcceptCookie(true);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            cookieManager.setAcceptThirdPartyCookies(webView, false);
+            cookieManager.setAcceptThirdPartyCookies(webView, true);
         }
 
         // Hardware acceleration for high-speed 60fps rendering
@@ -104,6 +109,8 @@ public class MainActivity extends AppCompatActivity {
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
         settings.setDatabaseEnabled(true);
+        settings.setSupportMultipleWindows(true);
+        settings.setJavaScriptCanOpenWindowsAutomatically(true);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
@@ -121,9 +128,10 @@ public class MainActivity extends AppCompatActivity {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         }
 
-        // Modern User Agent
-        String userAgent = settings.getUserAgentString();
-        settings.setUserAgentString(userAgent + " VyaparBookApp/1.0");
+        // Clean Chrome-compatible User Agent (avoids Google OAuth 403 disallowed_useragent on "; wv")
+        String rawUa = settings.getUserAgentString();
+        String cleanUa = (rawUa != null ? rawUa.replace("; wv)", ")").replace("; wv", "") : "Mozilla/5.0");
+        settings.setUserAgentString(cleanUa + " VyaparBookApp/1.0");
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
@@ -164,7 +172,12 @@ public class MainActivity extends AppCompatActivity {
                 }
                 if ("https".equals(scheme) && request.isForMainFrame()) {
                     String host = uri.getHost() != null ? uri.getHost().toLowerCase(Locale.US) : "";
-                    if (!host.endsWith("vercel.app")) {
+                    boolean isInAppAuthOrWeb = host.endsWith("vercel.app")
+                            || host.equals("accounts.google.com")
+                            || host.endsWith(".google.com")
+                            || host.endsWith(".gstatic.com")
+                            || host.endsWith(".googleapis.com");
+                    if (!isInAppAuthOrWeb) {
                         try {
                             startActivity(new Intent(Intent.ACTION_VIEW, uri));
                             return true;
@@ -178,6 +191,72 @@ public class MainActivity extends AppCompatActivity {
         });
 
         webView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onJsAlert(WebView view, String url, String message, JsResult result) {
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("VyaparBook")
+                        .setMessage(message)
+                        .setPositiveButton(android.R.string.ok, (d, w) -> result.confirm())
+                        .setOnCancelListener(d -> result.cancel())
+                        .show();
+                return true;
+            }
+
+            @Override
+            public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
+                new AlertDialog.Builder(MainActivity.this)
+                        .setTitle("VyaparBook")
+                        .setMessage(message)
+                        .setPositiveButton(android.R.string.ok, (d, w) -> result.confirm())
+                        .setNegativeButton(android.R.string.cancel, (d, w) -> result.cancel())
+                        .setOnCancelListener(d -> result.cancel())
+                        .show();
+                return true;
+            }
+
+            @Override
+            @SuppressLint("SetJavaScriptEnabled")
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
+                Dialog oauthDialog = new Dialog(MainActivity.this, android.R.style.Theme_DeviceDefault_Light_NoActionBar);
+                WebView popupWebView = new WebView(MainActivity.this);
+                WebSettings pSettings = popupWebView.getSettings();
+                pSettings.setJavaScriptEnabled(true);
+                pSettings.setDomStorageEnabled(true);
+                pSettings.setAllowFileAccess(false);
+                pSettings.setAllowContentAccess(false);
+                String rawUa = pSettings.getUserAgentString();
+                pSettings.setUserAgentString(rawUa != null ? rawUa.replace("; wv)", ")").replace("; wv", "") : "Mozilla/5.0");
+                CookieManager.getInstance().setAcceptThirdPartyCookies(popupWebView, true);
+
+                oauthDialog.setContentView(popupWebView, new ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+                popupWebView.setWebViewClient(new WebViewClient() {
+                    @Override
+                    public void onReceivedSslError(WebView v, SslErrorHandler handler, SslError err) {
+                        handler.cancel();
+                    }
+                });
+                popupWebView.setWebChromeClient(new WebChromeClient() {
+                    @Override
+                    public void onCloseWindow(WebView window) {
+                        try {
+                            if (oauthDialog.isShowing()) oauthDialog.dismiss();
+                        } catch (Exception ignored) {}
+                        try { window.destroy(); } catch (Exception ignored) {}
+                    }
+                });
+                oauthDialog.setOnDismissListener(d -> {
+                    try { popupWebView.destroy(); } catch (Exception ignored) {}
+                });
+                oauthDialog.show();
+
+                WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
+                transport.setWebView(popupWebView);
+                resultMsg.sendToTarget();
+                return true;
+            }
+
             @Override
             public boolean onShowFileChooser(WebView webView, ValueCallback<Uri[]> filePathCallback, FileChooserParams fileChooserParams) {
                 if (uploadMessage != null) {

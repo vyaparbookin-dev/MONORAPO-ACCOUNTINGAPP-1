@@ -133,8 +133,8 @@ export const register = async (req, res) => {
         });
       }
 
-      // If mobile-only registration (or skipOtp) for an unverified stub, verify and log in immediately
-      if (!hasRealEmail || skipOtp) {
+      // Verify & log in immediately unless requireOtp was explicitly requested
+      if (!req.body.requireOtp || !hasRealEmail || skipOtp) {
         user.password = await bcryptjs.hash(cleanPassword, 10);
         user.isVerified = true;
         user.otp = undefined;
@@ -189,7 +189,7 @@ export const register = async (req, res) => {
     const hashedPassword = await bcryptjs.hash(cleanPassword, 10);
     const userId = new mongoose.Types.ObjectId();
     const companyId = new mongoose.Types.ObjectId();
-    const needsOtp = hasRealEmail && !skipOtp;
+    const needsOtp = Boolean(req.body.requireOtp) && hasRealEmail && !skipOtp;
     const otp = needsOtp ? generateOtp() : undefined;
 
     user = new User({

@@ -63,10 +63,11 @@ export default function LoginScreen() {
       persistAuthSession({ token });
     }
 
-    // Check if mobile device or user preferred mobile PWA mode
+    // Check if mobile device, in-app WebView, or user preferred mobile PWA mode
     const isStandalone = typeof window !== "undefined" && window.matchMedia && window.matchMedia('(display-mode: standalone)').matches;
+    const isInAppWebView = typeof navigator !== "undefined" && /VyaparBookApp/i.test(navigator.userAgent || "");
     const preferredMode = typeof localStorage !== "undefined" ? localStorage.getItem("preferred_app_mode") : null;
-    const isMobile = window.innerWidth < 768 || isStandalone || preferredMode === "mobile";
+    const isMobile = window.innerWidth < 768 || isStandalone || isInAppWebView || preferredMode === "mobile";
     if (isMobile) {
       navigate("/m");
     } else {
