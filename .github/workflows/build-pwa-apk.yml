@@ -108,11 +108,11 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-apk
-          name: "VyaparBook Mobile Release v1.3.9 (Permanent Key + Indus Auto-Upload)"
+          name: "VyaparBook Mobile Release v1.4.0 (in.vyaparbook.billing)"
           body: |
-            ### 📱 VyaparBook Android App (Official Release v1.3.9)
-            - **App Version:** 1.3.9 (Version Code: 111)
-            - **Package:** `in.vyaparbook.app`
+            ### 📱 VyaparBook Android App (Official Release v1.4.0)
+            - **App Version:** 1.4.0 (Version Code: 112)
+            - **Package:** `in.vyaparbook.billing`
             - **Indus Appstore Fixes:** Unified app icon matching store listing 512px PNG, Google Sign-In popup WebView (`onCreateWindow`) + clean Chrome UA support, JS Alert/Confirm dialogs, instant Sign-Up flow.
             - **Minimal Permissions Only:** Strictly `INTERNET` + `ACCESS_NETWORK_STATE` (zero Camera/Storage/Location runtime permissions).
             - **Security Hardened:** Strict HTTPS-only, `allowBackup="false"`, `setAllowFileAccess(false)`, `setAllowContentAccess(false)`, scoped FileProvider cache/pictures only, v1+v2+v3 APK signing.
@@ -155,9 +155,9 @@ jobs:
             -destalias "$KEY_ALIAS" \
             -noprompt || cp apps/pwa-android/app/vyaparbook-release.keystore vyaparbook-release.jks
 
-          echo "Uploading VyaparBook.aab to Indus Appstore for in.vyaparbook.app..."
+          echo "Uploading VyaparBook.aab to Indus Appstore for in.vyaparbook.billing..."
           RESP=$(curl -sS -w "\nHTTP_STATUS:%{http_code}" \
-            -X POST "https://developer-api.indusappstore.com/devtools/aab/upgrade/in.vyaparbook.app" \
+            -X POST "https://developer-api.indusappstore.com/devtools/aab/upgrade/in.vyaparbook.billing" \
             -H "Authorization: O-Bearer $INDUS_KEY" \
             -F "file=@./VyaparBook.aab" \
             -F "file=@./vyaparbook-release.jks" \
@@ -210,6 +210,6 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none -camera-front none
           script: |
             adb install -r VyaparBook.apk
-            adb shell pm list packages | grep in.vyaparbook.app
-            adb shell cmd package resolve-activity --brief in.vyaparbook.app
-            adb shell am start -W -n in.vyaparbook.app/.MainActivity
+            adb shell pm list packages | grep in.vyaparbook.billing
+            adb shell cmd package resolve-activity --brief in.vyaparbook.billing
+            adb shell am start -W -n in.vyaparbook.billing/.MainActivity

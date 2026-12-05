@@ -1,4 +1,4 @@
-package in.vyaparbook.app;
+package in.vyaparbook.billing;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
