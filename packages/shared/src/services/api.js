@@ -718,19 +718,27 @@ api.interceptors.response.use(
       return rejectWithStatus(err, status);
     }
 
-    // Only use mock data for guest/demo scenarios or true network outages.
-    // Real backend 500s should surface so the app can alert or recover intentionally.
+    // Only use mock data for confirmed Guest / Demo sessions.
+    // Real authenticated users must receive genuine network/server errors so
+    // offline queues, local persistence, and error alerts trigger accurately.
     const isNetworkFailure = !err.response || err.code === 'ERR_NETWORK' || err.code === 'ECONNABORTED';
     const guestOrDemoFallback = isGuestOrDemo && (status === 500 || status === 502 || status === 503 || status === 504 || status === 404 || isNetworkFailure);
-    const isRecoverableError = isNetworkFailure || guestOrDemoFallback;
 
-    if (isRecoverableError) {
-      if (!isGuestOrDemo && !isNetworkFailure) {
-        return rejectWithStatus(err, status);
-      }
-      console.info("[API Resilience] Serving instant mock payload for URL:", url);
+    if (isNetworkFailure && err && typeof err === 'object') {
+      try {
+        err.isNetworkFailure = true;
+        err.isOfflineError = true;
+      } catch (e) {}
+    }
+
+    if (guestOrDemoFallback) {
+      console.info("[API Resilience] Serving instant mock payload for Guest/Demo URL:", url);
       const mockPayload = getGuestMockData(url, err.config?.method?.toUpperCase());
       return Promise.resolve(mockPayload);
+    }
+
+    if (isNetworkFailure) {
+      return rejectWithStatus(err, status || 0);
     }
 
     // --- Universal 401 Handler for Real Users ---

@@ -43,41 +43,114 @@ const saveQueue = async (queue) => {
   }
 };
 
-const enqueue = async (request) => {
-  const isOnline = typeof navigator === 'undefined' || navigator.onLine;
+const isOfflineOrNetworkError = (err) => {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+  if (!err) return false;
+  if (err.isNetworkFailure || err.isOfflineError) return true;
+  if (!err.response && !err.status) return true;
+  const code = String(err.code || '').toUpperCase();
+  if (code === 'ERR_NETWORK' || code === 'ECONNABORTED' || code === 'ETIMEDOUT') return true;
+  const msg = String(err.message || err.error || '').toLowerCase();
+  return msg.includes('network error') || msg.includes('failed to fetch') || msg.includes('timeout') || msg.includes('err_internet_disconnected');
+};
 
-  if (!isOnline) {
-    const queue = await getQueue();
-    // Simple deduplication: if an item with the same ID is already in the queue for update/delete, replace it.
-    const existingIndex = queue.findIndex(item => item.entityId === request.entityId && item.entity === request.entity);
-    if (existingIndex > -1) {
-      // If a 'create' is followed by a 'delete', remove both.
-      if (queue[existingIndex].method === 'POST' && request.method === 'DELETE') {
-        queue.splice(existingIndex, 1);
-      } else {
-        queue[existingIndex] = request; // Replace with the latest action
-      }
+const pushToQueue = async (rawRequest) => {
+  const request = {
+    ...rawRequest,
+    id: rawRequest.id || `sq_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    queuedAt: rawRequest.queuedAt || new Date().toISOString()
+  };
+  const queue = await getQueue();
+
+  // Only deduplicate when BOTH items carry an explicit non-empty entityId
+  const existingIndex = (request.entityId && request.entity)
+    ? queue.findIndex(item =>
+        item &&
+        item.entityId &&
+        String(item.entityId) === String(request.entityId) &&
+        item.entity === request.entity
+      )
+    : -1;
+
+  if (existingIndex > -1) {
+    const existing = queue[existingIndex];
+    if (existing.method === 'POST' && request.method === 'DELETE') {
+      queue.splice(existingIndex, 1);
+    } else if (existing.method === 'POST' && (request.method === 'PUT' || request.method === 'PATCH')) {
+      // Keep original POST create URL while merging latest edited fields
+      queue[existingIndex] = {
+        ...existing,
+        data: { ...(existing.data || {}), ...(request.data || {}) },
+        queuedAt: request.queuedAt
+      };
+    } else if (request.method === existing.method) {
+      queue[existingIndex] = request;
     } else {
       queue.push(request);
     }
-    await saveQueue(queue);
-    console.log(`Offline: Queued ${request.method} request for ${request.url}`);
-    return { success: true, queued: true };
   } else {
-    // If online, just make the call directly
-    return api({ method: request.method, url: request.url, data: request.data });
+    queue.push(request);
+  }
+
+  await saveQueue(queue);
+  console.log(`Offline: Queued ${request.method || 'POST'} request for ${request.url}`);
+  return { success: true, queued: true, queueLength: queue.length, item: request };
+};
+
+const enqueue = async (request) => {
+  const isOnline = typeof navigator === 'undefined' || navigator.onLine;
+
+  if (!isOnline || request?.forceQueue) {
+    return pushToQueue(request);
+  }
+
+  try {
+    return await api({ method: request.method, url: request.url, data: request.data });
+  } catch (err) {
+    if (isOfflineOrNetworkError(err)) {
+      return pushToQueue(request);
+    }
+    throw err;
+  }
+};
+
+const isTempOfflineId = (id) => {
+  const s = String(id || '');
+  return s.startsWith('pty_') || s.startsWith('temp_') || s.startsWith('party_') || s.startsWith('tx_');
+};
+
+const remapQueuedTempId = (queue, tempId, serverId) => {
+  if (!tempId || !serverId || String(tempId) === String(serverId)) return;
+  for (let i = 0; i < queue.length; i++) {
+    const item = queue[i];
+    if (!item) continue;
+    if (item.url && String(item.url).includes(tempId)) {
+      item.url = String(item.url).replaceAll(tempId, serverId);
+    }
+    if (item.entityId && String(item.entityId) === String(tempId)) {
+      item.entityId = serverId;
+    }
+    if (item.data && typeof item.data === 'object') {
+      if (item.data.partyId && String(item.data.partyId) === String(tempId)) {
+        item.data = { ...item.data, partyId: serverId };
+      }
+      if (item.data.customerId && String(item.data.customerId) === String(tempId)) {
+        item.data = { ...item.data, customerId: serverId };
+      }
+    }
   }
 };
 
 const processQueue = async () => {
   const isOnline = typeof navigator === 'undefined' || navigator.onLine;
-  if (isProcessing || !isOnline) return;
+  if (isProcessing || !isOnline) return { syncedCount: 0 };
   isProcessing = true;
 
+  let syncedCount = 0;
   let queue = await getQueue();
   if (queue.length === 0) {
     isProcessing = false;
-    return;
+    return { syncedCount: 0 };
   }
 
   console.log(`Connection restored. Processing ${queue.length} items from sync queue...`);
@@ -93,7 +166,13 @@ const processQueue = async () => {
       continue;
     }
     try {
-      await api({ method: request.method || 'POST', url: request.url, data: request.data });
+      const res = await api({ method: request.method || 'POST', url: request.url, data: request.data });
+      const createdEntity = res?.data?.party || res?.party || res?.data || res;
+      const serverId = createdEntity?._id || createdEntity?.id;
+      if (request.entityId && isTempOfflineId(request.entityId) && serverId) {
+        remapQueuedTempId(queue, request.entityId, serverId);
+      }
+      syncedCount++;
       console.log(`Successfully synced: ${request.method} ${request.url}`);
       await saveQueue([...deferredCustomItems, ...queue]); // Save after each successful request
     } catch (error) {
@@ -108,12 +187,23 @@ const processQueue = async () => {
       queue.unshift(request); // Add it back to the front
       await saveQueue([...deferredCustomItems, ...queue]);
       isProcessing = false;
-      return; // Stop processing on network/server failure to avoid data loss
+      if (syncedCount > 0 && typeof window !== 'undefined') {
+        try {
+          window.dispatchEvent(new CustomEvent('vb-sync-complete', { detail: { syncedCount } }));
+        } catch (e) {}
+      }
+      return { syncedCount }; // Stop processing on network/server failure to avoid data loss
     }
   }
 
   isProcessing = false;
   console.log("Sync queue processed.");
+  if (syncedCount > 0 && typeof window !== 'undefined') {
+    try {
+      window.dispatchEvent(new CustomEvent('vb-sync-complete', { detail: { syncedCount } }));
+    } catch (e) {}
+  }
+  return { syncedCount };
 };
 
 // Listen for online/offline status changes and run periodic background retry

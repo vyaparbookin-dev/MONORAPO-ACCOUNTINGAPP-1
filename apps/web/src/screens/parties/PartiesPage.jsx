@@ -1225,6 +1225,17 @@ export default function PartiesPage() {
     }
   };
 
+  const isNetworkRequestError = (err) => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+    if (!err) return false;
+    if (err.isNetworkFailure || err.isOfflineError) return true;
+    if (!err.response && !err.status) return true;
+    const code = String(err.code || '').toUpperCase();
+    if (code === 'ERR_NETWORK' || code === 'ECONNABORTED' || code === 'ETIMEDOUT') return true;
+    const msg = String(err.message || err.error || '').toLowerCase();
+    return msg.includes('network error') || msg.includes('failed to fetch') || msg.includes('timeout') || msg.includes('err_internet_disconnected');
+  };
+
   const fetchParties = async (isSilent = false) => {
     try {
       const currentCoId = String(localStorage.getItem("companyId") || "").trim();
@@ -1263,6 +1274,9 @@ export default function PartiesPage() {
 
       if (!partiesLoaded) {
         const res = await api.get('/api/party').catch(() => api.get('/api/parties'));
+        if (res && res.offline === true) {
+          throw Object.assign(new Error('Offline fallback payload'), { isOfflineError: true, isNetworkFailure: true });
+        }
         const rawList = res?.data?.parties || res?.parties || (Array.isArray(res) ? res : []);
         const currentCoId = String(localStorage.getItem("companyId") || "").trim();
         const sanitized = rawList.map(p => {
@@ -1304,7 +1318,13 @@ export default function PartiesPage() {
       }
     } catch (error) {
       console.error("Error fetching parties", error);
-      if (!window.electron && !isSilent) setParties([]);
+      const currentCoId = String(localStorage.getItem("companyId") || "").trim();
+      const fallbackCached = currentCoId ? storageManager.getParties(currentCoId) : [];
+      if (fallbackCached && fallbackCached.length > 0) {
+        setParties(fallbackCached);
+      } else if (!window.electron && !isSilent && (!parties || parties.length === 0)) {
+        setParties([]);
+      }
     } finally {
       if (!isSilent) setLoading(false);
     }
@@ -1319,10 +1339,22 @@ export default function PartiesPage() {
         fetchParties(true);
       }
     };
+    const handleOnlineSync = () => {
+      try {
+        Promise.resolve(syncQueue.processQueue()).finally(() => fetchParties(true));
+      } catch (e) {
+        fetchParties(true);
+      }
+    };
+    const handleSyncComplete = () => {
+      fetchParties(true);
+    };
     if (typeof document !== 'undefined') {
       document.addEventListener("visibilitychange", handleFocus);
     }
     window.addEventListener("focus", handleFocus);
+    window.addEventListener("online", handleOnlineSync);
+    window.addEventListener("vb-sync-complete", handleSyncComplete);
 
     const interval = setInterval(() => {
       if (typeof navigator === 'undefined' || navigator.onLine) {
@@ -1335,6 +1367,8 @@ export default function PartiesPage() {
         document.removeEventListener("visibilitychange", handleFocus);
       }
       window.removeEventListener("focus", handleFocus);
+      window.removeEventListener("online", handleOnlineSync);
+      window.removeEventListener("vb-sync-complete", handleSyncComplete);
       clearInterval(interval);
     };
   }, []);
@@ -1398,18 +1432,50 @@ export default function PartiesPage() {
         });
       }
 
+      const currentCoId = String(localStorage.getItem("companyId") || "").trim();
+      let savedOffline = false;
       try {
-        await api.post('/api/party', payload);
+        const res = await api.post('/api/party', payload);
+        const createdParty = res?.data?.party || res?.party || res?.data || res;
+        if (currentCoId && createdParty && (createdParty._id || createdParty.id)) {
+          try {
+            storageManager.saveParty(currentCoId, { ...payload, ...createdParty, isSynced: true, isOfflineCreated: false });
+          } catch (e) {}
+        }
         alert(`✅ पार्टी '${payload.name}' सफलतापूर्वक जुड़ गई!`);
       } catch (apiErr) {
-        if (!navigator.onLine || apiErr.message === "Network Error") {
-          syncQueue.enqueue({ method: "POST", url: "/api/party", data: payload });
-          alert("You are offline. Party saved safely locally and will sync automatically!");
-        } else throw apiErr;
+        if (isNetworkRequestError(apiErr)) {
+          savedOffline = true;
+          const localTempId = `pty_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+          const localOfflineParty = {
+            ...payload,
+            _id: localTempId,
+            id: localTempId,
+            isOfflineCreated: true,
+            isSynced: false,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString()
+          };
+          if (currentCoId) {
+            try { storageManager.saveParty(currentCoId, localOfflineParty); } catch (e) {}
+          }
+          setParties(prev => [localOfflineParty, ...prev]);
+          await syncQueue.enqueue({
+            method: "POST",
+            url: "/api/party",
+            data: payload,
+            entity: "party",
+            entityId: localTempId,
+            forceQueue: true
+          });
+          alert(`📡 इंटरनेट कनेक्शन नहीं मिला — पार्टी '${payload.name}' (${payload.village || payload.address}) आपके डिवाइस में सुरक्षित सेव हो गई है और नेट आते ही ऑटोमैटिक सर्वर पर सिंक हो जाएगी!`);
+        } else {
+          throw apiErr;
+        }
       }
 
       setShowModal(false);
-      setFormData({ name: '', mobileNumber: '', alternatePhone: '', address: '', partyType: 'customer', contactCategory: 'customer', profession: '', dailyWageRate: '', priceLevel: 'retail', openingBalance: '', openingBalanceDate: '', creditLimit: '' });
+      setFormData({ name: '', mobileNumber: '', alternatePhone: '', village: '', address: '', partyType: 'customer', contactCategory: 'customer', profession: '', dailyWageRate: '', priceLevel: 'retail', openingBalance: '', openingBalanceDate: '', creditLimit: '' });
       // Keep user's active filter tab so view is never disrupted, and ensure newly added party is visible:
       if (signedBal > 0) {
         if (filterType !== 'to_collect' && filterType !== 'customer' && filterType !== 'all') {
@@ -1425,7 +1491,9 @@ export default function PartiesPage() {
           setFilterType(formData.partyType === 'supplier' ? 'supplier' : 'customer');
         }
       }
-      fetchParties();
+      if (!savedOffline) {
+        fetchParties();
+      }
     } catch (error) {
       const errMsg = error?.response?.data?.error || error?.response?.data?.message || error?.error || error?.message || (typeof error === "string" ? error : "अज्ञात त्रुटि");
       if (String(errMsg).includes("पहले से सक्रिय") || String(errMsg).includes("पहले से मौजूद")) {
@@ -1534,14 +1602,70 @@ export default function PartiesPage() {
         currentBalance: newCurrentBal
       };
 
-      await api.put(`/api/party/${pId}`, payload).catch(() => api.put(`/api/parties/${pId}`, payload));
-
       const oldOpDateRaw = editingParty.openingBalanceDate || editingParty.asOfDate || editingParty.openingDate;
       const oldOpYmd = oldOpDateRaw && !isNaN(new Date(oldOpDateRaw).getTime())
         ? `${new Date(oldOpDateRaw).getFullYear()}-${String(new Date(oldOpDateRaw).getMonth() + 1).padStart(2, '0')}-${String(new Date(oldOpDateRaw).getDate()).padStart(2, '0')}`
         : '';
 
-      if (Math.abs(rawBal) !== oldOpeningRaw || (editFormData.openingBalanceDate && editFormData.openingBalanceDate !== oldOpYmd)) {
+      const openingChanged = Math.abs(rawBal) !== oldOpeningRaw || (editFormData.openingBalanceDate && editFormData.openingBalanceDate !== oldOpYmd);
+
+      try {
+        await api.put(`/api/party/${pId}`, payload).catch((err) => {
+          if (isNetworkRequestError(err)) throw err;
+          return api.put(`/api/parties/${pId}`, payload);
+        });
+      } catch (editErr) {
+        if (isNetworkRequestError(editErr)) {
+          const currentCoId = String(localStorage.getItem("companyId") || "").trim();
+          const updatedLocal = {
+            ...editingParty,
+            ...payload,
+            _id: pId,
+            id: pId,
+            currentBalance: newCurrentBal,
+            balance: newCurrentBal,
+            isSynced: false,
+            updatedAt: new Date().toISOString()
+          };
+          if (currentCoId) {
+            try { storageManager.saveParty(currentCoId, updatedLocal); } catch (e) {}
+          }
+          setParties(prev => prev.map(p => ((p._id || p.id) === pId ? updatedLocal : p)));
+          await syncQueue.enqueue({
+            method: 'PUT',
+            url: `/api/party/${pId}`,
+            data: payload,
+            entity: 'party',
+            entityId: pId,
+            forceQueue: true
+          });
+          if (openingChanged) {
+            await syncQueue.enqueue({
+              method: 'POST',
+              url: `/api/party/${pId}/opening-balance`,
+              data: {
+                amount: Math.abs(rawBal),
+                direction: balanceDir,
+                date: editFormData.openingBalanceDate || oldOpYmd || undefined,
+                notes: "Updated from Edit Party"
+              },
+              entity: 'party_opening',
+              entityId: pId,
+              forceQueue: true
+            });
+          }
+          alert(`📡 इंटरनेट नहीं है — पार्टी '${payload.name}' के बदलाव लोकल सेव हो गए हैं और नेट आते ही सिंक हो जाएंगे!`);
+          setShowEditModal(false);
+          setEditingParty(null);
+          if (statementParty && ((statementParty._id || statementParty.id) === pId)) {
+            handleOpenStatement(updatedLocal);
+          }
+          return;
+        }
+        throw editErr;
+      }
+
+      if (openingChanged) {
         await api.post(`/api/party/${pId}/opening-balance`, {
           amount: Math.abs(rawBal),
           direction: balanceDir,
@@ -1571,14 +1695,26 @@ export default function PartiesPage() {
     if (!pId) return;
     if (!window.confirm(`क्या आप वाकई पार्टी '${party.name}' को हटाना चाहते हैं?`)) return;
     try {
-      await api.delete(`/api/party/${pId}`).catch(() => api.delete(`/api/parties/${pId}`));
+      await api.delete(`/api/party/${pId}`).catch((err) => {
+        if (isNetworkRequestError(err)) throw err;
+        return api.delete(`/api/parties/${pId}`);
+      });
       try { storageManager.deleteParty(localStorage.getItem('companyId'), party); } catch(e) {}
       setParties(prev => prev.filter(p => (p._id || p.id) !== pId && p.name !== party.name));
       alert(`🗑️ पार्टी '${party.name}' सफलतापूर्वक हटा दी गई!`);
     } catch (error) {
+      if (isNetworkRequestError(error)) {
+        await syncQueue.enqueue({
+          method: 'DELETE',
+          url: `/api/party/${pId}`,
+          entity: 'party',
+          entityId: pId,
+          forceQueue: true
+        });
+      }
       try { storageManager.deleteParty(localStorage.getItem('companyId'), party); } catch(e) {}
       setParties(prev => prev.filter(p => (p._id || p.id) !== pId && p.name !== party.name));
-      alert(`🗑️ पार्टी '${party.name}' हटा दी गई।`);
+      alert(isNetworkRequestError(error) ? `📡 इंटरनेट नहीं है — पार्टी '${party.name}' लोकल से हटा दी गई है और नेट आते ही सर्वर से भी हट जाएगी।` : `🗑️ पार्टी '${party.name}' हटा दी गई।`);
     }
   };
 
@@ -1611,21 +1747,37 @@ export default function PartiesPage() {
       const defaultNotes = paymentType === 'paid' ? 'किस्त भुगतान (Payment Given)' : 'किस्त वसूली (Payment Received)';
       const notes = paymentNotes.trim() || defaultNotes;
 
+      const paymentPayload = {
+        partyId,
+        amount: amt,
+        type: paymentType,
+        date: txDate.toISOString(),
+        paymentMethod: paymentMode,
+        notes,
+        nextFollowUpDate: paymentType === 'received' && paymentFollowUpDate ? paymentFollowUpDate : undefined,
+        promisedAmount: paymentType === 'received' && paymentPromisedAmount ? Number(paymentPromisedAmount) : undefined
+      };
+      const localTempTxId = `tx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
       let serverTx = null;
+      let queuedPaymentOffline = false;
       try {
-        const res = await api.post("/api/payment/entry", {
-          partyId,
-          amount: amt,
-          type: paymentType,
-          date: txDate.toISOString(),
-          paymentMethod: paymentMode,
-          notes,
-          nextFollowUpDate: paymentType === 'received' && paymentFollowUpDate ? paymentFollowUpDate : undefined,
-          promisedAmount: paymentType === 'received' && paymentPromisedAmount ? Number(paymentPromisedAmount) : undefined
-        });
+        const res = await api.post("/api/payment/entry", paymentPayload);
         serverTx = res?.data?.transaction || res?.data;
       } catch (postErr) {
         console.warn("[PartiesPage] api.post payment error:", postErr.message);
+        if (isNetworkRequestError(postErr)) {
+          queuedPaymentOffline = true;
+          await syncQueue.enqueue({
+            method: "POST",
+            url: "/api/payment/entry",
+            data: paymentPayload,
+            entity: "payment",
+            entityId: localTempTxId,
+            forceQueue: true
+          });
+        } else {
+          throw postErr;
+        }
       }
 
       // Update party in local state and persistent storage
@@ -1656,7 +1808,7 @@ export default function PartiesPage() {
       });
 
       // Record local transaction doc for instant offline reconciliation
-      const actualTxId = serverTx?._id || serverTx?.id || `tx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const actualTxId = serverTx?._id || serverTx?.id || localTempTxId;
       const newTxDoc = {
         _id: actualTxId,
         id: actualTxId,
@@ -1678,7 +1830,11 @@ export default function PartiesPage() {
       } catch (e) {}
 
       const formattedDate = txDate.toLocaleDateString('hi-IN', { day: 'numeric', month: 'short', year: 'numeric' });
-      alert(`✅ ₹${amt.toLocaleString('en-IN')} का भुगतान (${paymentType === 'paid' ? 'मैंने दिए / किस्त' : 'मुझे मिले / किस्त'}) दिनांक ${formattedDate} को सफलतापूर्वक दर्ज हुआ!`);
+      alert(
+        queuedPaymentOffline
+          ? `📡 इंटरनेट नहीं है — ₹${amt.toLocaleString('en-IN')} का भुगतान लोकल सेव हो गया है और नेट आते ही सर्वर पर सिंक हो जाएगा!`
+          : `✅ ₹${amt.toLocaleString('en-IN')} का भुगतान (${paymentType === 'paid' ? 'मैंने दिए / किस्त' : 'मुझे मिले / किस्त'}) दिनांक ${formattedDate} को सफलतापूर्वक दर्ज हुआ!`
+      );
       setShowPaymentModal(false);
       setPaymentParty(null);
       if (statementParty) {
