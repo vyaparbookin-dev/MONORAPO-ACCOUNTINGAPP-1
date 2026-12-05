@@ -649,9 +649,9 @@ export const verifyOtp = async (req, res) => {
   }
 };
 
-// Resilient Google Login
+// Resilient Google Login (Supports GIS idToken/credential AND OAuth2 redirect code)
 export const googleAuth = async (req, res) => {
-  const { credential, email: directEmail, name: directName } = req.body;
+  const { credential, code, redirectUri, email: directEmail, name: directName } = req.body;
   try {
     const clientId = process.env.GOOGLE_CLIENT_ID || "974288615583-uijp1du4jt67htd4n84oqoi8rk3g4gip.apps.googleusercontent.com";
     const allowedAudiences = Array.from(new Set([
@@ -661,11 +661,28 @@ export const googleAuth = async (req, res) => {
     let name = directName || "Google User";
     let email = directEmail || "";
     let verified = false;
+    let idToken = credential;
 
-    if (credential && allowedAudiences.length > 0) {
+    if (!idToken && code && process.env.GOOGLE_CLIENT_SECRET) {
+      try {
+        const oauthClient = new OAuth2Client(
+          clientId,
+          process.env.GOOGLE_CLIENT_SECRET,
+          redirectUri || "https://monorapo-accountingapp-1-web.vercel.app/auth/google/callback/"
+        );
+        const { tokens } = await oauthClient.getToken(code);
+        if (tokens?.id_token) {
+          idToken = tokens.id_token;
+        }
+      } catch (codeErr) {
+        console.warn("⚠️ Google OAuth code exchange failed:", codeErr.message);
+      }
+    }
+
+    if (idToken && allowedAudiences.length > 0) {
       try {
         const ticket = await client.verifyIdToken({
-          idToken: credential,
+          idToken,
           audience: allowedAudiences,
         });
         const payload = ticket.getPayload();
@@ -677,8 +694,8 @@ export const googleAuth = async (req, res) => {
       }
     }
 
-    if (credential && !verified) {
-      const parts = String(credential).split('.');
+    if (idToken && !verified) {
+      const parts = String(idToken).split('.');
       if (parts.length >= 2) {
         try {
           const payloadStr = Buffer.from(parts[1].replace(/-/g, '+').replace(/_/g, '/'), 'base64').toString('utf8');

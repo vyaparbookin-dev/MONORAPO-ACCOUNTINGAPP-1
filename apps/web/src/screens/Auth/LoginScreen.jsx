@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import { Eye, EyeOff, Mail, Lock, Sparkles, LogIn, KeyRound, CheckCircle2, Zap } from "lucide-react";
 import api from "../../services/api";
@@ -20,6 +20,64 @@ export default function LoginScreen() {
   const navigate = useNavigate();
   const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID || "974288615583-uijp1du4jt67htd4n84oqoi8rk3g4gip.apps.googleusercontent.com";
   const isGoogleConfigured = !!googleClientId && googleClientId !== "dummy-client-id-for-dev";
+  const googleRedirectUri = "https://monorapo-accountingapp-1-web.vercel.app/auth/google/callback/";
+  const isInAppWebView = typeof navigator !== "undefined" && /VyaparBookApp/i.test(navigator.userAgent || "");
+
+  // Handle Google OAuth redirect callback (#id_token=... or ?code=...) on /auth/google/callback/
+  useEffect(() => {
+    const hashParams = new URLSearchParams((window.location.hash || "").replace(/^#/, ""));
+    const searchParams = new URLSearchParams(window.location.search || "");
+    const idToken = hashParams.get("id_token");
+    const oauthCode = searchParams.get("code");
+    const oauthError = hashParams.get("error") || searchParams.get("error");
+
+    if (oauthError) {
+      setError(`Google लॉगिन रद्द या विफल रहा (${oauthError})।`);
+      return;
+    }
+
+    if (idToken || oauthCode) {
+      let active = true;
+      (async () => {
+        setLoading(true);
+        setError("");
+        try {
+          const response = await api.post("/api/auth/google", {
+            credential: idToken || undefined,
+            code: oauthCode || undefined,
+            redirectUri: googleRedirectUri
+          });
+          if (!active) return;
+          const token = response?.token || response?.data?.token;
+          const userObj = response?.user || response?.data?.user;
+          if (token) {
+            handleSuccessfulAuth(token, userObj);
+          } else {
+            setError("Google लॉगिन पूरा नहीं हो सका। कृपया पुनः प्रयास करें।");
+          }
+        } catch (err) {
+          if (!active) return;
+          setError(err?.response?.data?.message || err?.message || "Google लॉगिन में समस्या आई।");
+        } finally {
+          if (active) setLoading(false);
+        }
+      })();
+      return () => { active = false; };
+    }
+  }, []);
+
+  const handleGoogleRedirectLogin = () => {
+    const nonce = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    const params = new URLSearchParams({
+      client_id: googleClientId,
+      redirect_uri: googleRedirectUri,
+      response_type: "id_token",
+      scope: "openid email profile",
+      nonce,
+      prompt: "select_account"
+    });
+    window.location.href = `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`;
+  };
 
   const handleSuccessfulAuth = (token, userObj) => {
     localStorage.removeItem("isGuestMode");
@@ -414,14 +472,30 @@ export default function LoginScreen() {
                 <div className="flex-grow border-t border-gray-200"></div>
               </div>
 
-              <div className="flex justify-center flex-col items-center gap-1.5">
-                <GoogleLogin 
-                  onSuccess={handleGoogleSuccess} 
-                  onError={() => setError("Google लॉगिन विफल रहा।")}
-                  theme="outline"
-                  shape="pill"
-                  text="signin_with"
-                />
+              <div className="flex justify-center flex-col items-center gap-2.5">
+                {!isInAppWebView && (
+                  <GoogleLogin 
+                    onSuccess={handleGoogleSuccess} 
+                    onError={() => setError("Google लॉगिन विफल रहा। नीचे 'Continue with Google' बटन दबाएँ।")}
+                    theme="outline"
+                    shape="pill"
+                    text="signin_with"
+                  />
+                )}
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={handleGoogleRedirectLogin}
+                  className="w-full py-2.5 px-4 bg-white hover:bg-gray-50 border border-gray-300 text-gray-800 font-bold text-xs rounded-xl shadow-xs flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-50"
+                >
+                  <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+                    <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"/>
+                    <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"/>
+                    <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"/>
+                    <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"/>
+                  </svg>
+                  <span>Continue with Google (Google से लॉगिन)</span>
+                </button>
               </div>
             </>
           )}
