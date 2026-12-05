@@ -135,22 +135,22 @@ jobs:
 
       - name: 📲 Auto-Upload AAB to Indus Appstore
         if: steps.check_indus.outputs.enabled == 'true'
-        id: upload_indus
         continue-on-error: true
-        uses: yogeshpaliyal/upload-indus-appstore@v0.0.7
-        with:
-          type: "UPLOAD_AAB"
-          apiKey: ${{ secrets.INDUS_API_KEY }}
-          packageName: "in.vyaparbook.app"
-          aabFile: "./VyaparBook.aab"
-          signingKeyBase64: ${{ secrets.VYAPARBOOK_KEYSTORE_BASE64 || secrets.SIGNING_KEY }}
-          keystoreAlias: ${{ secrets.KEY_ALIAS || 'vyaparbook' }}
-          keystorePassword: ${{ secrets.KEYSTORE_PASSWORD || 'vyaparbook2026' }}
-          keyPassword: ${{ secrets.KEY_PASSWORD || 'vyaparbook2026' }}
-
-      - name: 📋 Print Indus Upload Result
-        if: steps.check_indus.outputs.enabled == 'true'
-        run: echo "Indus upload result: ${{ steps.upload_indus.outputs.result }}"
+        env:
+          INDUS_KEY: ${{ secrets.INDUS_API_KEY }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS || 'vyaparbook' }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD || 'vyaparbook2026' }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD || 'vyaparbook2026' }}
+        run: |
+          echo "Uploading VyaparBook.aab to Indus Appstore for in.vyaparbook.app..."
+          curl -sS -w "\nHTTP_STATUS:%{http_code}\n" \
+            -X POST "https://developer-api.indusappstore.com/devtools/aab/upgrade/in.vyaparbook.app" \
+            -H "Authorization: O-Bearer $INDUS_KEY" \
+            -F "file=@./VyaparBook.aab" \
+            -F "file=@./apps/pwa-android/app/vyaparbook-release.keystore" \
+            -F "keyPassword=$KEY_PASSWORD" \
+            -F "keystoreAlias=$KEY_ALIAS" \
+            -F "keystorePassword=$KEYSTORE_PASSWORD"
 
   test-install:
     name: 🧪 Test Real Android Install & Launch
