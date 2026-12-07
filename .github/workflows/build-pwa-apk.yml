@@ -108,10 +108,10 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-apk
-          name: "VyaparBook Mobile Release v1.4.0 (in.vyaparbook.billing)"
+          name: "VyaparBook Mobile Release v1.4.1 (Offline-First + Staff Sync Fix)"
           body: |
-            ### 📱 VyaparBook Android App (Official Release v1.4.0)
-            - **App Version:** 1.4.0 (Version Code: 112)
+            ### 📱 VyaparBook Android App (Official Release v1.4.1)
+            - **App Version:** 1.4.1 (Version Code: 113)
             - **Package:** `in.vyaparbook.billing`
             - **Indus Appstore Fixes:** Unified app icon matching store listing 512px PNG, Google Sign-In popup WebView (`onCreateWindow`) + clean Chrome UA support, JS Alert/Confirm dialogs, instant Sign-Up flow.
             - **Minimal Permissions Only:** Strictly `INTERNET` + `ACCESS_NETWORK_STATE` (zero Camera/Storage/Location runtime permissions).

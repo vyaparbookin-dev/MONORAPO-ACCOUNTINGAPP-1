@@ -1,19 +1,29 @@
 const CACHE_NAME = 'vyaparbook-offline-__VB_BUILD_VERSION__';
 
-// Only precache static icon assets; NEVER pin HTML/index.html to stale cache
-const PRECACHE_ASSETS = [
+// Precache shell, offline routes, static icons, and ALL build JS/CSS chunks injected at Vite closeBundle()
+const __VB_BUILD_CHUNKS__ = /*__VB_PRECACHE_LIST__*/[];
+const PRECACHE_ASSETS = Array.from(new Set([
+  '/',
+  '/index.html',
+  '/mobile-app',
+  '/manifest.json',
   '/favicon.ico',
   '/pwa-192x192.png',
   '/pwa-512x512.png',
-  '/icon.svg'
-];
+  '/icon.svg',
+  ...__VB_BUILD_CHUNKS__
+]));
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(PRECACHE_ASSETS).catch((err) => {
-        console.warn('[SW] Precache optional asset note:', err);
-      });
+    caches.open(CACHE_NAME).then(async (cache) => {
+      await Promise.allSettled(
+        PRECACHE_ASSETS.map((assetUrl) =>
+          cache.add(new Request(assetUrl, { cache: 'reload' })).catch((err) => {
+            console.warn('[SW] Precache optional note:', assetUrl, err?.message || err);
+          })
+        )
+      );
     })
   );
   self.skipWaiting();
@@ -74,31 +84,15 @@ self.addEventListener('fetch', (event) => {
 
   const url = new URL(req.url);
 
-  // Skip cross-origin non-HTTP(S) schemes (e.g. chrome-extension://)
-  if (!url.protocol.startsWith('http')) return;
+  // Skip cross-origin requests (e.g. Render backend API, Google OAuth, Cloudinary)
+  // so Axios receives true network errors offline instead of synthetic JSON payloads!
+  if (!url.protocol.startsWith('http') || url.origin !== self.location.origin) return;
 
   // Never intercept service worker script itself so updates always pass directly to network
   if (url.pathname === '/sw.js') return;
 
-  // 1. API Requests (e.g. /api/*): Network first, graceful offline JSON fallback Response
-  if (url.pathname.startsWith('/api/')) {
-    event.respondWith(
-      fetch(req).catch(() => {
-        return new Response(
-          JSON.stringify({
-            success: false,
-            offline: true,
-            message: 'Offline mode active (आप ऑफ़लाइन हैं, डेटा लोकल सुरक्षित है)'
-          }),
-          {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' }
-          }
-        );
-      })
-    );
-    return;
-  }
+  // Same-origin /api/* should never return fake 200 offline JSON
+  if (url.pathname.startsWith('/api/')) return;
 
   // 2. Navigation / HTML / Manifest Requests:
   // ALWAYS Network-First bypassing HTTP cache so a page refresh ALWAYS gets the newest deployment!
@@ -123,15 +117,15 @@ self.addEventListener('fetch', (event) => {
             }).catch(() => {});
             return networkResponse;
           }
-          // If server/edge returns 5xx (e.g. 503 Service Unavailable), serve cached shell instead of 503 screen
-          if (networkResponse && networkResponse.status >= 500) {
-            const cachedShell = (await caches.match('/index.html')) || (await caches.match(req)) || (await caches.match('/'));
+          // If server/edge returns error status, serve cached shell instead
+          if (networkResponse && networkResponse.status >= 400) {
+            const cachedShell = (await caches.match(req)) || (await caches.match('/mobile-app')) || (await caches.match('/index.html')) || (await caches.match('/'));
             if (cachedShell) return cachedShell;
           }
           return networkResponse;
         })
         .catch(async () => {
-          const cached = (await caches.match(req)) || (await caches.match('/index.html')) || (await caches.match('/'));
+          const cached = (await caches.match(req)) || (await caches.match('/mobile-app')) || (await caches.match('/index.html')) || (await caches.match('/'));
           if (cached) return cached;
           return new Response(
             '<!DOCTYPE html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><title>VyaparBook Offline</title></head><body style="font-family:sans-serif;padding:24px;text-align:center;background:#0F172A;color:#fff;"><h2>VyaparBook Offline</h2><p>कृपया इंटरनेट कनेक्ट करके ऐप को एक बार रिफ्रेश करें।</p><button onclick="location.reload()" style="padding:10px 20px;border-radius:10px;background:#4338CA;color:#fff;border:none;cursor:pointer;font-weight:bold;">पुनः प्रयास करें (Retry)</button></body></html>',

@@ -67,7 +67,7 @@ import * as XLSX from "xlsx";
 import { useNavigate } from "react-router-dom";
 import { useCompany } from "../../contexts/CompanyContext";
 import api from "../../services/api";
-import { readLocalJson, writeLocalJson, isPersonalGharKharchExpense, summarizeExpenseBuckets, toExpenseLocalDateKey } from "@repo/shared";
+import { readLocalJson, writeLocalJson, isPersonalGharKharchExpense, summarizeExpenseBuckets, toExpenseLocalDateKey, syncQueue, preloadAllCompanyData } from "@repo/shared";
 import PagarBookHub from "../../components/PagarBookHub";
 import MobileDayBookModal from "../../components/mobile/MobileDayBookModal";
 import MobileProfitLossModal from "../../components/mobile/MobileProfitLossModal";
@@ -1920,7 +1920,8 @@ function MobileVyaparAppContent() {
     daysConsidered: new Date().getDate()
   };
   const [pagarBookData, setPagarBookData] = useState(() => {
-    const cached = readLocalJson(["vb_local_pagarbook_summary", "pagarbook_summary"], null);
+    const coId = String(localStorage.getItem("selectedCompany") || localStorage.getItem("companyId") || "default").trim();
+    const cached = storageManager.getPagarBookSummary(coId, new Date().getMonth() + 1, new Date().getFullYear());
     return cached && typeof cached === "object" ? { ...defaultPagarBookData, ...cached } : defaultPagarBookData;
   });
   const [loadingPagarBook, setLoadingPagarBook] = useState(false);
@@ -1961,20 +1962,34 @@ function MobileVyaparAppContent() {
   const [editingPaidLeaves, setEditingPaidLeaves] = useState("0");
   const [savingEditSalary, setSavingEditSalary] = useState(false); // 'drawings' (Ghar Kharch) or 'operating' (Dukaan Kharch)
   const [selectedStaffId, setSelectedStaffId] = useState("");
-  const [mobileStaffList, setMobileStaffList] = useState([]);
+  const [mobileStaffList, setMobileStaffList] = useState(() => {
+    const coId = String(localStorage.getItem("selectedCompany") || localStorage.getItem("companyId") || "default").trim();
+    return storageManager.getStaff(coId);
+  });
 
   useEffect(() => {
+    const coId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "default").trim();
+    const cached = storageManager.getStaff(coId);
+    setMobileStaffList(Array.isArray(cached) ? cached : []);
+
     const fetchStaff = async () => {
       try {
-        const res = await api.get("/api/staff").catch(() => api.get("/staff"));
-        const list = Array.isArray(res?.staff) ? res.staff : (Array.isArray(res?.data?.staff) ? res.data.staff : (Array.isArray(res?.data) ? res.data : []));
-        if (list.length > 0) setMobileStaffList(list);
+        const res = await api.get("/api/staff");
+        const list = Array.isArray(res?.staff) ? res.staff : (Array.isArray(res?.data?.staff) ? res.data.staff : (Array.isArray(res?.data) ? res.data : null));
+        if (Array.isArray(list)) {
+          if (list.length > 0 || !res?._isOfflineCached) {
+            setMobileStaffList(list);
+          }
+          if (!res?._isOfflineCached) {
+            storageManager.saveStaff(coId, list);
+          }
+        }
       } catch (err) {
         console.warn("Could not load staff list in mobile:", err);
       }
     };
     fetchStaff();
-  }, [selectedCompany]);
+  }, [selectedCompany?._id, selectedCompany?.id]);
 
   const activeStaffList = mobileStaffList.length > 0 ? mobileStaffList : (Array.isArray(pagarBookData?.staff) ? pagarBookData.staff : []);
 
@@ -2066,12 +2081,19 @@ function MobileVyaparAppContent() {
         if (Array.isArray(hydrated?.parties) && hydrated.parties.length > 0) setParties(hydrated.parties);
         if (Array.isArray(hydrated?.bills) && hydrated.bills.length > 0) setBills(deduplicateBills(hydrated.bills));
         if (Array.isArray(hydrated?.products) && hydrated.products.length > 0) setItems(hydrated.products);
+        if (Array.isArray(hydrated?.expenses) && hydrated.expenses.length > 0) setGharKharchList(deduplicateExpenses(hydrated.expenses));
+        if (Array.isArray(hydrated?.staff) && hydrated.staff.length > 0) setMobileStaffList(hydrated.staff);
       }).catch(() => {});
     }
     processOfflineSyncQueue();
     lastResumeSyncRef.current = Date.now();
     fetchLiveDashboardData();
     fetchGharKharchData();
+    if (activeCoId && typeof navigator !== "undefined" && navigator.onLine !== false) {
+      setTimeout(() => {
+        preloadAllCompanyData({ companyId: activeCoId }).catch(() => {});
+      }, 1200);
+    }
 
     // 🔄 Auto-Debit check for RD / recurring savings due on their monthly due day
     (async () => {
@@ -2341,6 +2363,11 @@ function MobileVyaparAppContent() {
         }
       } catch (e) {}
 
+      const currentCoId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
+      if (localList.length === 0) {
+        localList = storageManager.getExpenses(currentCoId);
+      }
+
       const res1 = await api.get("/api/expenses?limit=1000").then(
         value => ({ status: "fulfilled", value }),
         reason => ({ status: "rejected", reason })
@@ -2353,25 +2380,28 @@ function MobileVyaparAppContent() {
         const list = v?.expenses || v?.recentExpenses || v?.data?.expenses || v?.data?.recentExpenses || (Array.isArray(v?.data) ? v.data : (Array.isArray(v) ? v : null));
         if (Array.isArray(list)) {
           serverList = list;
-          fetchedAllExpensesOk = true;
+          fetchedAllExpensesOk = !v?._isOfflineCached;
         }
       }
-      if (!fetchedAllExpensesOk) {
+      if (!fetchedAllExpensesOk && serverList.length === 0) {
         const res2 = await api.get("/api/expenses/ghar-kharch-summary").catch(() => null);
         const list = res2?.recentExpenses || res2?.expenses || res2?.data?.recentExpenses || res2?.data?.expenses || (Array.isArray(res2?.data) ? res2.data : (Array.isArray(res2) ? res2 : []));
         if (Array.isArray(list) && list.length > 0) {
           serverList = list;
         }
       }
-      
+
+      // If offline or server unreachable, preserve existing synced + local expenses cleanly instead of wiping!
+      const baseList = (fetchedAllExpensesOk || serverList.length > 0) ? serverList : localList;
+
       // Authoritative deduplication: server records always supersede temp local entries
       const unsyncedLocal = (Array.isArray(localList) ? localList : []).filter(item => {
         const idStr = String(item._id || item.id || "");
-        if (!idStr.startsWith("exp_") && !idStr.startsWith("temp_")) return false;
+        if (!idStr.startsWith("exp_") && !idStr.startsWith("temp_") && !item.isOfflineCreated) return false;
         const iTitle = String(item.title || "").trim().toLowerCase();
         const iAmt = Number(item.amount || 0);
         const iDate = toExpenseLocalDateKey(item.date || item.createdAt);
-        const isSynced = (serverList || []).some(s => {
+        const isSynced = (baseList || []).some(s => {
           if ((s._id || s.id) === (item._id || item.id)) return true;
           const sTitle = String(s.title || "").trim().toLowerCase();
           const sAmt = Number(s.amount || 0);
@@ -2381,8 +2411,7 @@ function MobileVyaparAppContent() {
         return !isSynced;
       });
 
-      const currentCoId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
-      const combined = storageManager.saveExpenses(currentCoId, [...(Array.isArray(serverList) ? serverList : []), ...unsyncedLocal]);
+      const combined = storageManager.saveExpenses(currentCoId, [...(Array.isArray(baseList) ? baseList : []), ...unsyncedLocal]);
       setGharKharchList(combined);
     } catch (e) {
       console.error("Failed to fetch Ghar Kharch:", e);
@@ -2393,21 +2422,47 @@ function MobileVyaparAppContent() {
 
   // ==================== PAGARBOOK HANDLERS ====================
   const fetchPagarBookData = async (m = pagarBookMonth, y = pagarBookYear) => {
-    const cached = readLocalJson(["vb_local_pagarbook_summary", "pagarbook_summary"], null);
-    if (cached && typeof cached === "object") {
+    const coId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "default").trim();
+    const cached = storageManager.getPagarBookSummary(coId, m, y);
+    if (cached && typeof cached === "object" && Array.isArray(cached.staff) && cached.staff.length > 0) {
       setPagarBookData({ ...defaultPagarBookData, ...cached });
     }
 
     try {
       setLoadingPagarBook(true);
-      const res = await api.get(`/staff/pagarbook-summary?month=${m}&year=${y}`);
-      const rawData = (res && res.success) ? res : (res?.data && res.data.success ? res.data : null);
-      if (rawData) {
+      let rawData = null;
+      try {
+        const res = await api.get(`/api/staff/pagarbook-summary?month=${m}&year=${y}`);
+        rawData = (res && res.success) ? res : (res?.data && res.data.success ? res.data : null);
+      } catch (summaryErr) {
+        console.warn("Mobile pagarbook-summary error:", summaryErr?.message || summaryErr);
+      }
+
+      if ((!rawData || !Array.isArray(rawData.staff) || rawData.staff.length === 0)) {
+        try {
+          const staffRes = await api.get("/api/staff");
+          const sList = Array.isArray(staffRes?.staff) ? staffRes.staff : (Array.isArray(staffRes?.data?.staff) ? staffRes.data.staff : (Array.isArray(staffRes?.data) ? staffRes.data : []));
+          if (sList.length > 0) {
+            rawData = { ...(rawData || defaultPagarBookData), success: true, staff: sList };
+          }
+        } catch (sErr) {}
+      }
+
+      if (rawData && Array.isArray(rawData.staff) && rawData.staff.length > 0) {
         const nextData = { ...defaultPagarBookData, ...rawData };
         setPagarBookData(nextData);
-        writeLocalJson(["vb_local_pagarbook_summary", "pagarbook_summary"], nextData);
-      } else if (cached && typeof cached === "object") {
+        setMobileStaffList(rawData.staff);
+        if (!rawData?._isOfflineCached) {
+          storageManager.savePagarBookSummary(coId, m, y, nextData);
+          storageManager.saveStaff(coId, rawData.staff);
+        }
+      } else if (cached && typeof cached === "object" && Array.isArray(cached.staff) && cached.staff.length > 0) {
         setPagarBookData({ ...defaultPagarBookData, ...cached });
+      } else {
+        const storedStaff = storageManager.getStaff(coId);
+        if (Array.isArray(storedStaff) && storedStaff.length > 0) {
+          setPagarBookData({ ...defaultPagarBookData, staff: storedStaff });
+        }
       }
     } catch (e) {
       console.error("Failed to fetch PagarBook data:", e);
@@ -2420,6 +2475,16 @@ function MobileVyaparAppContent() {
   };
 
   const handleQuickMarkAttendance = async (staffId, status) => {
+    const coId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "default").trim();
+    const nowAtt = new Date();
+    const attPayload = {
+      staffId,
+      status,
+      date: nowAtt,
+      day: nowAtt.getDate(),
+      month: nowAtt.getMonth() + 1,
+      year: nowAtt.getFullYear()
+    };
     try {
       // Optimistic UI update
       setPagarBookData(prev => {
@@ -2429,24 +2494,16 @@ function MobileVyaparAppContent() {
           }
           return s;
         });
-        return { ...prev, staff: updatedStaff };
+        const nextSummary = { ...prev, staff: updatedStaff };
+        storageManager.savePagarBookSummary(coId, pagarBookMonth, pagarBookYear, nextSummary);
+        return nextSummary;
       });
 
-      const nowAtt = new Date();
-      await api.post("/api/staff/quick-attendance", {
-        staffId,
-        status,
-        date: nowAtt,
-        day: nowAtt.getDate(),
-        month: nowAtt.getMonth() + 1,
-        year: nowAtt.getFullYear()
-      });
-
-      // Refetch to recalculate perfect monthly stats
+      await api.post("/api/staff/quick-attendance", attPayload);
       fetchPagarBookData(pagarBookMonth, pagarBookYear);
     } catch (e) {
-      console.error("Failed to mark quick attendance:", e);
-      alert("हाजिरी दर्ज करने में त्रुटि आई।");
+      console.warn("Offline quick attendance queued:", e?.message || e);
+      await syncQueue.enqueue({ method: "POST", url: "/api/staff/quick-attendance", data: attPayload, forceQueue: true });
     }
   };
 
@@ -2457,44 +2514,54 @@ function MobileVyaparAppContent() {
       return;
     }
     setSavingStaff(true);
+    const coId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "default").trim();
+    const payload = {
+      name: newStaffName.trim(),
+      salary: Number(newStaffSalary),
+      wageAmount: Number(newStaffSalary),
+      wageType: newStaffWageType,
+      paidLeavesAllowed: Number(newStaffPaidLeaves) || 0,
+      mobileNumber: newStaffMobile.trim(),
+      position: newStaffPosition.trim() || (newStaffRole === 'godown' ? 'गोदाम / इन्वेंटरी स्टाफ' : newStaffRole === 'accountant' ? 'अकाउंटेंट / मुनीम' : newStaffRole === 'manager' ? 'मैनेजर' : 'सेल्समैन'),
+      role: newStaffRole,
+      ...(newStaffPassword.trim() ? { password: newStaffPassword.trim() } : {}),
+      overtimeRatePerHour: Number(newStaffOtRate) || 0,
+      salesTarget: Number(newStaffSalesTarget) || 0,
+      commissionPercent: Number(newStaffCommission) || 0
+    };
     try {
-      const payload = {
-        name: newStaffName.trim(),
-        salary: Number(newStaffSalary),
-        wageAmount: Number(newStaffSalary),
-        wageType: newStaffWageType,
-        paidLeavesAllowed: Number(newStaffPaidLeaves) || 0,
-        mobileNumber: newStaffMobile.trim(),
-        position: newStaffPosition.trim() || (newStaffRole === 'godown' ? 'गोदाम / इन्वेंटरी स्टाफ' : newStaffRole === 'accountant' ? 'अकाउंटेंट / मुनीम' : newStaffRole === 'manager' ? 'मैनेजर' : 'सेल्समैन'),
-        role: newStaffRole,
-        ...(newStaffPassword.trim() ? { password: newStaffPassword.trim() } : {}),
-        overtimeRatePerHour: Number(newStaffOtRate) || 0,
-        salesTarget: Number(newStaffSalesTarget) || 0,
-        commissionPercent: Number(newStaffCommission) || 0
-      };
-
       await api.post("/api/staff", payload);
       alert(`✅ स्टाफ '${newStaffName}' (${newStaffWageType === 'daily' ? 'दैनिक ₹' + newStaffSalary + '/दिन' : 'मासिक ₹' + newStaffSalary + '/माह'}) सफलतापूर्वक जुड़ गया!`);
-      
-      setNewStaffName("");
-      setNewStaffSalary("");
-      setNewStaffMobile("");
-      setNewStaffPosition("Worker / Staff");
-      setNewStaffWageType("daily");
-      setNewStaffPaidLeaves("0");
-      setNewStaffOtRate("");
-      setNewStaffSalesTarget("");
-      setNewStaffCommission("");
-      setNewStaffRole("salesman");
-      setNewStaffPassword("");
-      setShowAddStaffModal(false);
-      fetchPagarBookData(pagarBookMonth, pagarBookYear);
     } catch (err) {
-      console.error("Failed to add staff:", err);
-      alert(err.response?.data?.error || "स्टाफ सेव करने में त्रुटि आई।");
-    } finally {
-      setSavingStaff(false);
+      if (err?.isOfflineError || err?.isNetworkFailure || !navigator.onLine) {
+        const tempId = `staff_${Date.now()}`;
+        await syncQueue.enqueue({ method: "POST", url: "/api/staff", data: payload, entityId: tempId, forceQueue: true });
+        const localStaff = { ...payload, _id: tempId, id: tempId, isOfflineCreated: true };
+        const updatedList = [localStaff, ...(mobileStaffList || storageManager.getStaff(coId) || [])];
+        setMobileStaffList(updatedList);
+        storageManager.saveStaff(coId, updatedList);
+        alert(`📶 ऑफ़लाइन: स्टाफ '${newStaffName}' लोकल सेव हो गया है और इंटरनेट आने पर सिंक हो जाएगा!`);
+      } else {
+        console.error("Failed to add staff:", err);
+        alert(err?.error || err?.response?.data?.error || "स्टाफ सेव करने में त्रुटि आई।");
+        setSavingStaff(false);
+        return;
+      }
     }
+    setNewStaffName("");
+    setNewStaffSalary("");
+    setNewStaffMobile("");
+    setNewStaffPosition("Worker / Staff");
+    setNewStaffWageType("daily");
+    setNewStaffPaidLeaves("0");
+    setNewStaffOtRate("");
+    setNewStaffSalesTarget("");
+    setNewStaffCommission("");
+    setNewStaffRole("salesman");
+    setNewStaffPassword("");
+    setShowAddStaffModal(false);
+    setSavingStaff(false);
+    fetchPagarBookData(pagarBookMonth, pagarBookYear);
   };
 
   const handleUpdateStaffSalary = async (e) => {
@@ -2504,22 +2571,26 @@ function MobileVyaparAppContent() {
       return;
     }
     setSavingEditSalary(true);
+    const payload = {
+      salary: Number(editingSalaryAmount),
+      wageAmount: Number(editingSalaryAmount),
+      wageType: editingWageType,
+      paidLeavesAllowed: Number(editingPaidLeaves) || 0
+    };
     try {
-      const payload = {
-        salary: Number(editingSalaryAmount),
-        wageAmount: Number(editingSalaryAmount),
-        wageType: editingWageType,
-        paidLeavesAllowed: Number(editingPaidLeaves) || 0
-      };
-
-      await api.put(`/staff/${editingStaffTarget._id}`, payload);
+      await api.put(`/api/staff/${editingStaffTarget._id}`, payload);
       alert(`✅ ${editingStaffTarget.name} का वेतन ${editingWageType === 'daily' ? 'दैनिक ₹' + editingSalaryAmount + '/दिन' : 'मासिक ₹' + editingSalaryAmount + '/माह'} पर सेट हो गया!`);
-      
       setShowEditStaffSalaryModal(false);
       fetchPagarBookData(pagarBookMonth, pagarBookYear);
     } catch (err) {
-      console.error("Failed to update staff salary:", err);
-      alert("वेतन अपडेट करने में त्रुटि आई।");
+      if (err?.isOfflineError || err?.isNetworkFailure || !navigator.onLine) {
+        await syncQueue.enqueue({ method: "PUT", url: `/api/staff/${editingStaffTarget._id}`, data: payload, entityId: editingStaffTarget._id, forceQueue: true });
+        alert(`📶 ऑफ़लाइन: वेतन अपडेट सुरक्षित कर लिया गया है और नेट आने पर सिंक होगा!`);
+        setShowEditStaffSalaryModal(false);
+      } else {
+        console.error("Failed to update staff salary:", err);
+        alert("वेतन अपडेट करने में त्रुटि आई।");
+      }
     } finally {
       setSavingEditSalary(false);
     }
@@ -2530,65 +2601,79 @@ function MobileVyaparAppContent() {
     if (!actionStaffTarget) return;
 
     setSavingStaffAction(true);
+    const coId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "default").trim();
     try {
       let staffExpRes = null;
+      let queuedOffline = false;
+      const tryStaffPost = async (url, body) => {
+        try {
+          return await api.post(url, body);
+        } catch (postErr) {
+          if (postErr?.isOfflineError || postErr?.isNetworkFailure || !navigator.onLine) {
+            queuedOffline = true;
+            await syncQueue.enqueue({ method: "POST", url, data: body, forceQueue: true });
+            return null;
+          }
+          throw postErr;
+        }
+      };
+
       if (actionType === "advance") {
         if (!actionAmount || Number(actionAmount) <= 0) {
           alert("कृपया सही एडवांस राशि (₹) दर्ज करें!");
           return;
         }
-        staffExpRes = await api.post("/api/staff/advance", {
+        staffExpRes = await tryStaffPost("/api/staff/advance", {
           staffId: actionStaffTarget._id,
           amount: Number(actionAmount),
           notes: actionNotes.trim() || "Advance Payment",
           date: new Date()
         });
-        alert(`💵 ₹${actionAmount} एडवांस दर्ज हो गया (दुकान खर्च में भी जुड़ गया)!`);
+        alert(queuedOffline ? `📶 ऑफ़लाइन ₹${actionAmount} एडवांस लोकल सेव हो गया!` : `💵 ₹${actionAmount} एडवांस दर्ज हो गया (दुकान खर्च में भी जुड़ गया)!`);
       } else if (actionType === "bonus") {
         if (!actionAmount || Number(actionAmount) <= 0) {
           alert("कृपया सही बोनस/इनाम राशि (₹) दर्ज करें!");
           return;
         }
-        staffExpRes = await api.post("/api/staff/bonus", {
+        staffExpRes = await tryStaffPost("/api/staff/bonus", {
           staffId: actionStaffTarget._id,
           amount: Number(actionAmount),
           notes: actionNotes.trim() || "त्योहार बोनस / इनाम (सैलरी से नहीं कटेगा)",
           date: new Date()
         });
-        alert(`🎁 ₹${actionAmount} बोनस/इनाम दर्ज हो गया! (दुकान खर्च में जुड़ गया, सैलरी से नहीं कटेगा)`);
+        alert(queuedOffline ? `📶 ऑफ़लाइन ₹${actionAmount} बोनस लोकल सेव हो गया!` : `🎁 ₹${actionAmount} बोनस/इनाम दर्ज हो गया! (दुकान खर्च में जुड़ गया, सैलरी से नहीं कटेगा)`);
       } else if (actionType === "overtime") {
-        await api.post("/api/staff/overtime", {
+        await tryStaffPost("/api/staff/overtime", {
           staffId: actionStaffTarget._id,
           hours: Number(actionHours) || 0,
           amount: Number(actionAmount) || 0,
           notes: actionNotes.trim() || `Overtime ${actionHours} hrs`,
           date: new Date()
         });
-        alert(`⏱️ ओवरटाइम दर्ज हो गया!`);
+        alert(queuedOffline ? `📶 ऑफ़लाइन ओवरटाइम लोकल सेव हो गया!` : `⏱️ ओवरटाइम दर्ज हो गया!`);
       } else if (actionType === "commission") {
         if (!actionAmount || Number(actionAmount) <= 0) {
           alert("कृपया सही कमीशन राशि (₹) दर्ज करें!");
           return;
         }
-        await api.post("/api/staff/commission", {
+        await tryStaffPost("/api/staff/commission", {
           staffId: actionStaffTarget._id,
           amount: Number(actionAmount),
           notes: actionNotes.trim() || "Sales Commission",
           date: new Date()
         });
-        alert(`🎯 कमीशन दर्ज हो गया!`);
+        alert(queuedOffline ? `📶 ऑफ़लाइन कमीशन लोकल सेव हो गया!` : `🎯 कमीशन दर्ज हो गया!`);
       }
 
       if (staffExpRes?.data?.linkedExpense) {
         const linked = staffExpRes.data.linkedExpense;
         setGharKharchList(prev => deduplicateExpenses([linked, ...(prev || [])]));
         try {
-          const coId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
-          const curLocal = JSON.parse(localStorage.getItem("vb_local_expenses") || "[]");
+          const curLocal = storageManager.getExpenses(coId);
           storageManager.saveExpenses(coId, [linked, ...(Array.isArray(curLocal) ? curLocal : [])]);
         } catch (e) {}
       }
-      if (typeof fetchGharKharchData === "function" && (actionType === "advance" || actionType === "bonus")) {
+      if (!queuedOffline && typeof fetchGharKharchData === "function" && (actionType === "advance" || actionType === "bonus")) {
         fetchGharKharchData();
       }
 

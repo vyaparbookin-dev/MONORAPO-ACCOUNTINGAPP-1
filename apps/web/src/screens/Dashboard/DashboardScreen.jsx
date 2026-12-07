@@ -5,6 +5,7 @@ import { readCompanyScopedBills } from "../../utils/companyScopedStorage";
 import { deduplicateBills } from "../../utils/deduplicateBills";
 import { deduplicateExpenses } from "../../utils/deduplicateExpenses";
 import { deduplicatePurchases } from "../../utils/deduplicatePurchases";
+import storageManager from "../../services/storageManager";
 
 const safeParseDate = (dateVal) => {
   if (!dateVal) return null;
@@ -75,7 +76,7 @@ export default function DashboardScreen() {
         api.get("/api/reports/profit-loss").catch(() => ({ data: { data: {} } }))
       ]);
 
-      const companyId = localStorage.getItem("companyId") || localStorage.getItem("selectedCompany") || "";
+      const companyId = localStorage.getItem("selectedCompany") || localStorage.getItem("companyId") || "";
       const localBills = readCompanyScopedBills(
         ["vb_local_manual_bills", "bills", "manual_bills", "vb_bills", "local_bills", "sales", "local_sales", "pos_bills", "vb_sales"],
         companyId,
@@ -84,7 +85,10 @@ export default function DashboardScreen() {
 
       const resData = billsRes?.data || billsRes || {};
       const serverBillsList = Array.isArray(resData.bills) ? resData.bills : (Array.isArray(resData.data?.bills) ? resData.data.bills : (Array.isArray(resData.data) ? resData.data : (Array.isArray(resData) ? resData : [])));
-      const billsData = deduplicateBills([...serverBillsList, ...localBills]);
+      if (!billsRes?._isOfflineCached && serverBillsList.length > 0) {
+        storageManager.mergeBills(companyId, serverBillsList);
+      }
+      const billsData = deduplicateBills([...serverBillsList, ...storageManager.getBills(companyId), ...localBills]);
       
       const serverExpenses = (Array.isArray(expensesRes?.expenses) && expensesRes.expenses.length > 0) ? expensesRes.expenses : (Array.isArray(expensesRes?.data?.expenses) && expensesRes.data.expenses.length > 0) ? expensesRes.data.expenses : (Array.isArray(expensesRes?.data) ? expensesRes.data : []);
       let localExpenses = [];
@@ -92,7 +96,8 @@ export default function DashboardScreen() {
         const storedExp = localStorage.getItem("vb_local_expenses");
         if (storedExp) localExpenses = JSON.parse(storedExp);
       } catch(e) {}
-      const expensesData = deduplicateExpenses([...serverExpenses, ...localExpenses]);
+      if (!expensesRes?._isOfflineCached && serverExpenses.length > 0) { storageManager.saveExpenses(companyId, serverExpenses); }
+      const expensesData = deduplicateExpenses([...serverExpenses, ...storageManager.getExpenses(companyId), ...localExpenses]);
 
       // Purchases & COGS Data
       const purData = purchasesRes?.data || purchasesRes || {};
@@ -102,7 +107,8 @@ export default function DashboardScreen() {
         const storedPur = localStorage.getItem("vb_local_purchases") || localStorage.getItem("purchases");
         if (storedPur) localPurchases = JSON.parse(storedPur);
       } catch(e) {}
-      const purchasesData = deduplicatePurchases([...serverPurchasesList, ...(Array.isArray(localPurchases) ? localPurchases : [])]);
+      if (!purchasesRes?._isOfflineCached && serverPurchasesList.length > 0) { storageManager.savePurchases(companyId, serverPurchasesList); }
+      const purchasesData = deduplicatePurchases([...serverPurchasesList, ...storageManager.getPurchases(companyId), ...(Array.isArray(localPurchases) ? localPurchases : [])]);
 
       const invSummary = invSummaryRes?.data?.summary || invSummaryRes?.summary || {};
       const approvalsData = approvalsRes?.data?.data || approvalsRes?.data || {};

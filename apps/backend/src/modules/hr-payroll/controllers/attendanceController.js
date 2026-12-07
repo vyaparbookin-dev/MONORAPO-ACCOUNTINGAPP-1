@@ -70,16 +70,34 @@ export const getAttendance = async (req, res) => {
     const { staffId, startDate, endDate } = req.query;
 
     const filter = {};
-    if (staffId) filter.staffId = staffId;
     if (startDate || endDate) {
       filter.date = {};
       if (startDate) filter.date.$gte = new Date(startDate);
       if (endDate) filter.date.$lte = new Date(endDate);
     }
 
-    // Only find attendance for staff in this company
-    const staffIds = await Staff.find({ companyId: req.companyId }).select('_id');
-    filter.staffId = { $in: staffIds.map(s => s._id), ...(filter.staffId && { $eq: filter.staffId }) };
+    // Resolve company staff safely (supports Mongo ObjectId and Supabase UUID)
+    let companyStaffIds = [];
+    if (mongoose.Types.ObjectId.isValid(String(req.companyId))) {
+      const staffDocs = await Staff.find({ companyId: req.companyId }).select('_id').lean();
+      companyStaffIds = staffDocs.map(s => s._id);
+    } else {
+      const targetCoUuid = mongoIdToUuid(String(req.companyId));
+      const allStaff = await Staff.find({}).select('_id companyId').lean();
+      companyStaffIds = allStaff
+        .filter(s => String(s.companyId) === String(req.companyId) || mongoIdToUuid(s.companyId) === targetCoUuid)
+        .map(s => s._id);
+    }
+
+    if (staffId) {
+      const resolved = await resolveStaffForCompany(req.companyId, staffId);
+      if (!resolved) {
+        return res.json({ success: true, attendance: [] });
+      }
+      filter.staffId = resolved._id;
+    } else {
+      filter.staffId = { $in: companyStaffIds };
+    }
 
     const attendance = await Attendance.find(filter)
       .populate("staffId", "name position department")

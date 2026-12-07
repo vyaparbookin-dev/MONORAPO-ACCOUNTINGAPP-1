@@ -305,26 +305,6 @@ export const setupHandlers = () => {
     return { success: true };
   });
 
-  // --- SYNC QUEUE & AUDIT LOG HANDLERS ---
-  
-  ipcMain.handle('db:get-sync-queue', () => {
-    db.prepare("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)").run();
-    const row = db.prepare("SELECT value FROM settings WHERE key = 'sync_queue'").get();
-    return row ? JSON.parse(row.value) : [];
-  });
-
-  ipcMain.handle('db:save-sync-queue', (_, queueData) => {
-    db.prepare("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)").run();
-    db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('sync_queue', @value)").run({ value: JSON.stringify(queueData) });
-    return { success: true };
-  });
-
-  ipcMain.handle('db:save-audit-log', (_, logData) => {
-    db.prepare("CREATE TABLE IF NOT EXISTS audit_logs (id TEXT PRIMARY KEY, timestamp TEXT, data TEXT)").run();
-    db.prepare("INSERT INTO audit_logs (id, timestamp, data) VALUES (@id, @timestamp, @data)").run({ id: logData.id, timestamp: logData.timestamp, data: JSON.stringify(logData) });
-    return { success: true };
-  });
-
   // --- APPROVALS HANDLER ---
   ipcMain.handle('db:get-approvals', () => {
     try {

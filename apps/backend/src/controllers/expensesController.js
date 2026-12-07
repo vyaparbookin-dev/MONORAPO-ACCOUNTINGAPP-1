@@ -48,20 +48,35 @@ export const addExpense = async (req, res) => {
       expanceData.bankAccountId = targetBank._id;
     }
 
-    const expense = await Expense.create(expanceData);
-
-    // Auto-sync Staff Transaction ONLY if staffId is explicitly provided by user/client
-    // STRICT: NEVER auto-sync personal/ghar kharch/drawings and NEVER guess staff from text/category/advance keywords
+    // Resolve staff BEFORE Expense.create so Supabase UUID / name never triggers ObjectId CastError
     const isOperating = (!expanceData.expenseType || expanceData.expenseType === 'operating') && !expanceData.familyMember;
     let staffDoc = null;
-    if (isOperating && expanceData.staffId) {
-      if (mongoose.Types.ObjectId.isValid(expanceData.staffId)) {
-        staffDoc = await Staff.findOne({ _id: expanceData.staffId, companyId: req.companyId });
+    if (expanceData.staffId) {
+      if (isOperating) {
+        const rawStaffRef = String(expanceData.staffId).trim();
+        if (mongoose.Types.ObjectId.isValid(rawStaffRef)) {
+          staffDoc = await Staff.findOne({ _id: rawStaffRef, companyId: req.companyId });
+        }
+        if (!staffDoc) {
+          try {
+            const { mongoIdToUuid } = await import("../services/supabaseSyncService.js");
+            const companyStaff = await Staff.find({ companyId: req.companyId }).select("_id name").lean();
+            const uuidMatch = companyStaff.find(s => mongoIdToUuid(s._id) === rawStaffRef);
+            if (uuidMatch) staffDoc = await Staff.findById(uuidMatch._id);
+          } catch (e) {}
+        }
+        if (!staffDoc) {
+          staffDoc = await Staff.findOne({ companyId: req.companyId, name: new RegExp(`^${rawStaffRef.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i") });
+        }
       }
-      if (!staffDoc) {
-        staffDoc = await Staff.findOne({ companyId: req.companyId, name: new RegExp(`^${String(expanceData.staffId).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i") });
+      if (staffDoc) {
+        expanceData.staffId = staffDoc._id;
+      } else if (!mongoose.Types.ObjectId.isValid(String(expanceData.staffId))) {
+        delete expanceData.staffId;
       }
     }
+
+    const expense = await Expense.create(expanceData);
 
     if (staffDoc && amountNum > 0) {
       try {

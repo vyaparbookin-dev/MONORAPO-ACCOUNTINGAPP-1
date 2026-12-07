@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import api from '../services/api';
-import { getTabAuthItem, setTabAuthSession } from '@repo/shared';
+import storageManager from '../services/storageManager';
+import { getTabAuthItem, setTabAuthSession, preloadAllCompanyData } from '@repo/shared';
 
 const CompanyContext = createContext();
 
@@ -176,17 +177,21 @@ export const CompanyProvider = ({ children }) => {
         return;
       }
 
-      // Real User Mode: Fetch from backend
-      const response = await api.get('/api/company');
-      const rawList = response?.companies || response?.data?.companies || response?.data || response;
-      const serverCompanies = Array.isArray(rawList) ? rawList : (Array.isArray(rawList?.companies) ? rawList.companies : []);
+      // Real User Mode: Hydrate cached companies immediately so UI never blanks offline
+      let cachedCompanies = [];
+      try {
+        const rawCachedCo = localStorage.getItem('vb_cached_companies_list');
+        if (rawCachedCo) {
+          const parsed = JSON.parse(rawCachedCo);
+          if (Array.isArray(parsed) && parsed.length > 0) cachedCompanies = parsed;
+        }
+      } catch (e) {}
 
-      if (serverCompanies.length > 0) {
-        const realCompanies = serverCompanies.filter(c => !c.isDemo && !(c._id || c.id || '').toString().startsWith('demo_'));
-        const candidateCompanies = realCompanies.length > 0 ? realCompanies : serverCompanies;
+      const applyResolvedCompanies = (list, triggerPrefetch = false) => {
+        const realCompanies = list.filter(c => !c.isDemo && !(c._id || c.id || '').toString().startsWith('demo_'));
+        const candidateCompanies = realCompanies.length > 0 ? realCompanies : list;
         setCompanies(candidateCompanies);
 
-        // Priority: 1. Explicit active switch in tab/localStorage (if owned), 2. user.companyId, 3. first owned company
         const explicitSelectedId = String(getTabAuthItem("selectedCompany") || getTabAuthItem("companyId") || "").trim();
         let userDefaultCoId = "";
         try {
@@ -205,20 +210,64 @@ export const CompanyProvider = ({ children }) => {
           : null;
 
         const matchedCo = matchedExplicit || matchedUserDefault || candidateCompanies[0];
+        if (!matchedCo) return;
 
         setSelectedCompany(matchedCo);
         const resolvedId = String(matchedCo._id || matchedCo.id || "");
         setTabAuthSession({ companyId: resolvedId });
         localStorage.setItem("companyId", resolvedId);
         localStorage.setItem("selectedCompany", resolvedId);
-      } else {
+
+        // Restore IndexedDB snapshot immediately & prefetch all modules once online
+        storageManager.hydrateCompanyFromIdb(resolvedId).catch(() => {});
+        if (triggerPrefetch && typeof navigator !== 'undefined' && navigator.onLine !== false) {
+          setTimeout(() => {
+            preloadAllCompanyData({ companyId: resolvedId }).catch(() => {});
+          }, 800);
+        }
+      };
+
+      if (cachedCompanies.length > 0) {
+        applyResolvedCompanies(cachedCompanies, false);
+        setLoading(false);
+      }
+
+      // Fetch fresh list from backend
+      const response = await api.get('/api/company');
+      const rawList = response?.companies || response?.data?.companies || response?.data || response;
+      const serverCompanies = Array.isArray(rawList) ? rawList : (Array.isArray(rawList?.companies) ? rawList.companies : []);
+
+      if (serverCompanies.length > 0) {
+        try {
+          localStorage.setItem('vb_cached_companies_list', JSON.stringify(serverCompanies));
+        } catch (e) {}
+        applyResolvedCompanies(serverCompanies, !response?._isOfflineCached);
+      } else if (cachedCompanies.length === 0) {
         setCompanies([]);
         setSelectedCompany(null);
       }
     } catch (error) {
-      console.warn('[CompanyContext] Error fetching companies:', error);
-      setCompanies([]);
-      setSelectedCompany(null);
+      console.warn('[CompanyContext] Error fetching companies (preserving offline fallback):', error);
+      try {
+        const rawCachedCo = localStorage.getItem('vb_cached_companies_list');
+        const cachedCompanies = rawCachedCo ? JSON.parse(rawCachedCo) : [];
+        if (Array.isArray(cachedCompanies) && cachedCompanies.length > 0) {
+          setCompanies(cachedCompanies);
+          const storedCoId = String(getTabAuthItem("selectedCompany") || getTabAuthItem("companyId") || "").trim();
+          const matched = cachedCompanies.find(c => String(c._id || c.id) === storedCoId) || cachedCompanies[0];
+          if (matched) setSelectedCompany(matched);
+          return;
+        }
+      } catch (e) {}
+      const fallbackCoId = String(getTabAuthItem("selectedCompany") || getTabAuthItem("companyId") || "").trim();
+      if (fallbackCoId) {
+        const fallbackCo = { _id: fallbackCoId, id: fallbackCoId, name: "My Business" };
+        setCompanies([fallbackCo]);
+        setSelectedCompany(fallbackCo);
+      } else {
+        setCompanies([]);
+        setSelectedCompany(null);
+      }
     } finally {
       setLoading(false);
     }

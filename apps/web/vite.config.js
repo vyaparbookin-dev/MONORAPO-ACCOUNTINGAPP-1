@@ -11,10 +11,22 @@ function injectSwBuildVersion() {
   return {
     name: 'inject-sw-build-version',
     closeBundle() {
-      const swDistPath = path.resolve(process.cwd(), 'dist', 'sw.js');
+      const distDir = path.resolve(process.cwd(), 'dist');
+      const swDistPath = path.join(distDir, 'sw.js');
       if (fs.existsSync(swDistPath)) {
         const version = `v${Date.now().toString(36)}`;
-        const content = fs.readFileSync(swDistPath, 'utf8').replaceAll('__VB_BUILD_VERSION__', version);
+        const assetsDir = path.join(distDir, 'assets');
+        let assetUrls = [];
+        if (fs.existsSync(assetsDir)) {
+          assetUrls = fs
+            .readdirSync(assetsDir)
+            .filter((f) => /\.(js|css|woff2?|png|svg)$/i.test(f))
+            .map((f) => `/assets/${f}`);
+        }
+        const content = fs
+          .readFileSync(swDistPath, 'utf8')
+          .replaceAll('__VB_BUILD_VERSION__', version)
+          .replace('/*__VB_PRECACHE_LIST__*/[]', JSON.stringify(assetUrls));
         fs.writeFileSync(swDistPath, content, 'utf8');
       }
     }

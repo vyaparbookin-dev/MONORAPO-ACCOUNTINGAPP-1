@@ -1,14 +1,16 @@
 import React, { useEffect, useState } from "react";
 import api from "../../services/api";
 import Loader from "../../components/Loader";
+import { useCompany } from "../../contexts/CompanyContext";
 
 const SalaryList = () => {
+  const { selectedCompany } = useCompany() || {};
   const [salaries, setSalaries] = useState([]);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     fetchSalaries();
-  }, []);
+  }, [selectedCompany?._id, selectedCompany?.id]);
 
   const fetchSalaries = async () => {
     try {

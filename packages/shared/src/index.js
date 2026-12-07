@@ -19,6 +19,8 @@ export * from './hooks/useSync';
 
 // 3. Services
 export * from './services/api';
+export * from './services/offlineCache';
+export * from './services/offlinePrefetch';
 export * from './services/cloudApi';
 export * from './services/KeyManager';
 export * from './services/schemeEngine';

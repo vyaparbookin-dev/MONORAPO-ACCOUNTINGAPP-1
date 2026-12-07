@@ -434,9 +434,12 @@ export default function BillingPage() {
       const totalPages = response?.pages || response?.pagination?.totalPages || 1;
 
       if (pageNumber === 1) {
-        if (Array.isArray(fetchedBills)) {
-          setBills(fetchedBills);
-          storageManager.saveBills(coId, fetchedBills);
+        if (Array.isArray(fetchedBills) && !response?._isOfflineCached) {
+          const merged = storageManager.mergeBills(coId, fetchedBills);
+          setBills(merged);
+        } else if (Array.isArray(fetchedBills) && fetchedBills.length > 0) {
+          const existingLocal = storageManager.getBills(coId);
+          setBills(deduplicateBills([...fetchedBills, ...(Array.isArray(existingLocal) ? existingLocal : [])]));
         }
       } else {
         setBills(prev => [...prev, ...(Array.isArray(fetchedBills) ? fetchedBills : [])]);
@@ -583,6 +586,16 @@ export default function BillingPage() {
         createdAt: new Date().toISOString()
       };
       storageManager.saveBill(coId, offlineBill);
+      try {
+        const { syncQueue } = await import("@repo/shared");
+        await syncQueue.enqueue({
+          method: editingId ? "PUT" : "POST",
+          url: editingId ? `/api/billing/${editingId}` : "/api/billing",
+          data: payload,
+          entityId: offlineId,
+          forceQueue: true
+        });
+      } catch (qErr) {}
       alert('📶 इंटरनेट धीमा या बंद होने के कारण बिल सुरक्षित (Offline) सेव कर लिया गया है!');
       loadBills(1);
       resetForm();

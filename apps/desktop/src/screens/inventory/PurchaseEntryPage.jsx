@@ -33,15 +33,30 @@ export default function PurchaseEntryPage() {
 
   useEffect(() => {
     const fetchData = async () => {
+      const coId = localStorage.getItem("selectedCompany") || localStorage.getItem("companyId") || "default";
+      try {
+        const { storageManager } = await import("../../services/storageManager");
+        const cachedP = storageManager.getParties(coId);
+        const cachedInv = storageManager.getProducts(coId);
+        if (cachedP.length > 0) {
+          setSuppliers(cachedP.filter(p => !p.isDeleted && p.isActive !== false && (p.partyType === "supplier" || p.partyType === "both" || !p.partyType)));
+        }
+        if (cachedInv.length > 0) setProducts(cachedInv);
+      } catch (e) {}
       try {
         const [partyRes, invRes] = await Promise.all([
           api.get("/api/party"),
           api.get("/api/inventory").catch(() => ({ data: { products: [] } }))
         ]);
-        const allParties = partyRes.data?.parties || [];
+        const allParties = partyRes?.parties || partyRes?.data?.parties || (Array.isArray(partyRes?.data) ? partyRes.data : []);
         // Active suppliers or both
-        setSuppliers(allParties.filter(p => !p.isDeleted && p.isActive !== false && (p.partyType === "supplier" || p.partyType === "both" || !p.partyType)));
-        setProducts(invRes.data?.products || []);
+        if (Array.isArray(allParties) && allParties.length > 0) {
+          setSuppliers(allParties.filter(p => !p.isDeleted && p.isActive !== false && (p.partyType === "supplier" || p.partyType === "both" || !p.partyType)));
+        }
+        const invList = invRes?.products || invRes?.data?.products || invRes?.items || [];
+        if (Array.isArray(invList) && invList.length > 0) {
+          setProducts(invList);
+        }
       } catch (err) {
         console.error("Error fetching suppliers/inventory:", err);
       }
@@ -170,8 +185,22 @@ export default function PurchaseEntryPage() {
         navigate("/inventory");
       }, 1200);
     } catch (err) {
+      if (err?.isOfflineError || err?.isNetworkFailure || (typeof navigator !== "undefined" && !navigator.onLine)) {
+        try {
+          const coId = localStorage.getItem("selectedCompany") || localStorage.getItem("companyId") || "default";
+          const offlineId = `pur_${Date.now()}`;
+          const { storageManager } = await import("../../services/storageManager");
+          const { syncQueue } = await import("@repo/shared");
+          const existing = storageManager.getPurchases(coId);
+          storageManager.savePurchases(coId, [{ ...payload, _id: offlineId, id: offlineId, isOfflineCreated: true }, ...existing]);
+          await syncQueue.enqueue({ method: "POST", url: "/api/purchase", data: payload, entityId: offlineId, forceQueue: true });
+          setSuccessMsg("📶 ऑफ़लाइन: खरीद बिल सुरक्षित (Offline) सेव हो गया है और इंटरनेट आने पर सिंक हो जाएगा!");
+          setTimeout(() => navigate("/inventory"), 1200);
+          return;
+        } catch (qErr) {}
+      }
       console.error(err);
-      setErrorMsg(err.response?.data?.message || err.response?.data?.error || "खरीद बिल सहेजने में विफल। कृपया पुनः प्रयास करें।");
+      setErrorMsg(err?.response?.data?.message || err?.message || err?.error || "खरीद बिल सहेजने में विफल। कृपया पुनः प्रयास करें।");
     } finally {
       setLoading(false);
     }

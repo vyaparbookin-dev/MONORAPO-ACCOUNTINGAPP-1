@@ -9,6 +9,21 @@ import bcryptjs from "bcryptjs";
 import { syncStaffToSupabase, syncStaffDeleteToSupabase, syncAttendanceToSupabase, syncStaffTxToSupabase, syncExpenseToSupabase, syncBankAccountToSupabase, mongoIdToUuid, awaitDualWrite } from "../../../services/supabaseSyncService.js";
 import { getStaffFromSupabase, getStaffByIdFromSupabase, getStaffTransactionsFromSupabase } from "../../../services/supabaseReadService.js";
 
+async function resolveCompanyStaffDocs(companyId) {
+  if (!companyId) return [];
+  const coStr = String(companyId).trim();
+  const isCoObjectId = mongoose.Types.ObjectId.isValid(coStr);
+  if (isCoObjectId) {
+    return Staff.find({ companyId: coStr, isActive: { $ne: false } }).sort({ name: 1 });
+  }
+  const targetCoUuid = mongoIdToUuid(coStr);
+  const allActive = await Staff.find({ isActive: { $ne: false } }).sort({ name: 1 });
+  return allActive.filter((s) => {
+    const cid = String(s.companyId || '').trim();
+    return cid === coStr || (cid && mongoIdToUuid(cid) === targetCoUuid);
+  });
+}
+
 async function resolveStaffForCompany(companyId, staffId) {
   if (!companyId || !staffId) return null;
   const coStr = String(companyId).trim();
@@ -166,7 +181,7 @@ export const createStaff = async (req, res) => {
       }
     }
 
-    syncStaffToSupabase(staff).catch(sbErr => console.warn("[Supabase Dual-Write] Staff sync note:", sbErr.message));
+    await awaitDualWrite(syncStaffToSupabase(staff), "createStaff");
     res.status(201).json({ success: true, staff, message: `Staff ${name} added successfully!` });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
@@ -300,19 +315,33 @@ export const getPagarBookSummary = async (req, res) => {
     const isCurrentMonth = (now.getFullYear() === year && (now.getMonth() + 1) === month);
     const daysConsidered = isCurrentMonth ? Math.min(now.getDate(), daysInMonth) : daysInMonth;
 
-    const allStaff = await Staff.find({ companyId: req.companyId, isActive: true }).sort({ name: 1 });
+    let allStaff = await resolveCompanyStaffDocs(req.companyId);
     const staffIds = allStaff.map(s => s._id);
 
-    // Fetch all active transactions for company
-    const allTransactions = await StaffTransaction.find({
-      companyId: req.companyId,
-      isDeleted: false
-    }).sort({ date: -1 });
+    // Fetch all active transactions & attendance scoped safely by resolved staffIds (supports UUID companyId cleanly)
+    const allTransactions = staffIds.length > 0
+      ? await StaffTransaction.find({ staffId: { $in: staffIds }, isDeleted: { $ne: true } }).sort({ date: -1 })
+      : [];
 
-    // Fetch all attendance records for company staff
-    const allAttendance = await Attendance.find({
-      staffId: { $in: staffIds }
-    }).sort({ updatedAt: -1, date: -1 });
+    const allAttendance = staffIds.length > 0
+      ? await Attendance.find({ staffId: { $in: staffIds } }).sort({ updatedAt: -1, date: -1 })
+      : [];
+
+    // Fallback to Supabase employees if Mongo collection had 0 staff for this company
+    if (allStaff.length === 0) {
+      try {
+        const sbStaff = await getStaffFromSupabase({ companyId: req.companyId });
+        if (Array.isArray(sbStaff) && sbStaff.length > 0) {
+          allStaff = sbStaff.map(s => ({
+            ...s,
+            _id: s._id || s.id,
+            toString() { return String(this._id); }
+          }));
+        }
+      } catch (sbErr) {
+        console.warn("[getPagarBookSummary] Supabase fallback warning:", sbErr.message);
+      }
+    }
 
     const getTxMonthStr = (t) => {
       if (t.forMonth && /^\d{4}-\d{2}$/.test(t.forMonth)) return t.forMonth;
@@ -877,9 +906,10 @@ export const addStaffOvertime = async (req, res) => {
 
     const totalOtPay = Number(amount) || (Number(hours) * (Number(staff.overtimeRatePerHour) || (staff.salary / (30 * 8))));
 
+    const effectiveCompanyId = staff.companyId || req.companyId;
     const otTx = new StaffTransaction({
-      staffId,
-      companyId: req.companyId,
+      staffId: staff._id,
+      companyId: effectiveCompanyId,
       type: 'overtime',
       date: date ? new Date(date) : new Date(),
       debit: 0,
@@ -915,9 +945,10 @@ export const addStaffCommission = async (req, res) => {
     const staff = await resolveStaffForCompany(req.companyId, staffId);
     if (!staff) return res.status(404).json({ success: false, error: "Staff not found" });
 
+    const effectiveCompanyId = staff.companyId || req.companyId;
     const commTx = new StaffTransaction({
-      staffId,
-      companyId: req.companyId,
+      staffId: staff._id,
+      companyId: effectiveCompanyId,
       type: 'commission',
       date: date ? new Date(date) : new Date(),
       debit: 0,
@@ -960,9 +991,10 @@ export const addStaffBonus = async (req, res) => {
 
     const defaultNotes = 'त्योहार बोनस / इनाम (सैलरी से नहीं कटेगा)';
 
+    const effectiveCompanyId = staff.companyId || req.companyId;
     const bonusTx = new StaffTransaction({
-      staffId,
-      companyId: req.companyId,
+      staffId: staff._id,
+      companyId: effectiveCompanyId,
       type: 'bonus',
       date: txDate,
       debit: 0, // IMPORTANT: Bonus does not deduct from salary!
@@ -979,7 +1011,7 @@ export const addStaffBonus = async (req, res) => {
     let linkedExpense = null;
     try {
       linkedExpense = await Expense.create({
-        companyId: req.companyId,
+        companyId: effectiveCompanyId,
         title: `स्टाफ बोनस / इनाम - ${staff.name}`,
         amount: Number(amount),
         category: "Salary",
@@ -1472,8 +1504,14 @@ export const listStaff = async (req, res) => {
     // Auto-sync unlinked historical expenses before returning Mongo staff
     await autoBackfillStaffExpenses(req.companyId);
 
-    const staff = await Staff.find({ isActive: true, companyId: req.companyId }).select("-bankDetails -aadharNumber").sort({ name: 1 });
-    res.json({ success: true, staff });
+    const mongoStaff = await resolveCompanyStaffDocs(req.companyId);
+    const sanitized = mongoStaff.map((doc) => {
+      const obj = doc.toObject ? doc.toObject() : { ...doc };
+      delete obj.bankDetails;
+      delete obj.aadharNumber;
+      return obj;
+    });
+    res.json({ success: true, staff: sanitized });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }
@@ -1598,7 +1636,7 @@ export const updateStaff = async (req, res) => {
       }
     }
 
-    syncStaffToSupabase(staffObj).catch(sbErr => console.warn("[Supabase Dual-Write] Staff sync note:", sbErr.message));
+    await awaitDualWrite(syncStaffToSupabase(staffObj), "updateStaff");
     res.json({ success: true, staff: staffObj, message: "Staff updated successfully!" });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });

@@ -116,7 +116,7 @@ const enqueue = async (request) => {
 
 const isTempOfflineId = (id) => {
   const s = String(id || '');
-  return s.startsWith('pty_') || s.startsWith('temp_') || s.startsWith('party_') || s.startsWith('tx_');
+  return s.startsWith('pty_') || s.startsWith('temp_') || s.startsWith('party_') || s.startsWith('tx_') || s.startsWith('staff_') || s.startsWith('exp_') || s.startsWith('quot_') || s.startsWith('pur_') || s.startsWith('offline_');
 };
 
 const remapQueuedTempId = (queue, tempId, serverId) => {
@@ -136,6 +136,9 @@ const remapQueuedTempId = (queue, tempId, serverId) => {
       }
       if (item.data.customerId && String(item.data.customerId) === String(tempId)) {
         item.data = { ...item.data, customerId: serverId };
+      }
+      if (item.data.staffId && String(item.data.staffId) === String(tempId)) {
+        item.data = { ...item.data, staffId: serverId };
       }
     }
   }
@@ -167,7 +170,7 @@ const processQueue = async () => {
     }
     try {
       const res = await api({ method: request.method || 'POST', url: request.url, data: request.data });
-      const createdEntity = res?.data?.party || res?.party || res?.data || res;
+      const createdEntity = res?.data?.party || res?.party || res?.data?.staff || res?.staff || res?.data || res;
       const serverId = createdEntity?._id || createdEntity?.id;
       if (request.entityId && isTempOfflineId(request.entityId) && serverId) {
         remapQueuedTempId(queue, request.entityId, serverId);

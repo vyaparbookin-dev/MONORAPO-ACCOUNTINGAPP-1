@@ -796,6 +796,30 @@ export default function CreateQuotationPage() {
       };
       const updated = [offlineQuotation, ...localQuotations.filter(q => (q._id || q.id) !== offlineId)];
       storageManager.saveQuotations(coId, updated);
+      try {
+        const { syncQueue } = await import('@repo/shared');
+        await syncQueue.enqueue({
+          method: id ? 'PUT' : 'POST',
+          url: id ? `/api/quotations/${id}` : '/api/quotations',
+          data: {
+            ...formData,
+            rateTier: activeRateTier,
+            items: formData.items.map(it => ({
+              productId: it.productId || '',
+              name: it.name,
+              quantity: Number(it.quantity) || 1,
+              rate: Number(it.rate) || 0,
+              price: Number(it.rate) || 0,
+              gstRate: Number(it.gstRate) || 0,
+              hsnCode: it.hsnCode || '',
+              unit: it.unit || 'pcs',
+              total: Number(it.total) || 0
+            }))
+          },
+          entityId: offlineId,
+          forceQueue: true
+        });
+      } catch (qErr) {}
       alert('📶 इंटरनेट धीमा या बंद होने के कारण कोटेशन आपके डिवाइस पर सुरक्षित (Offline) सेव कर लिया गया है। इंटरनेट कनेक्ट होते ही यह अपने आप सिंक हो जाएगा!');
       navigate('/quotations');
     } finally {

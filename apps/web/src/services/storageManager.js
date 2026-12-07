@@ -9,6 +9,7 @@
  */
 import { deduplicateBills } from "../utils/deduplicateBills";
 import { deduplicateExpenses } from "../utils/deduplicateExpenses";
+import { registerOfflineStorageManager } from "@repo/shared";
 
 export function normalizePartyKey(p) {
   if (!p) return "";
@@ -107,16 +108,18 @@ class StorageManager {
   async hydrateCompanyFromIdb(companyId) {
     if (typeof localStorage === "undefined") return {};
     const result = {};
-    const entities = ["parties", "bills", "products", "expenses", "bankAccounts"];
+    const entities = ["parties", "bills", "products", "expenses", "bankAccounts", "staff", "purchases", "quotations", "pagarbook", "partyTxs"];
     for (const entity of entities) {
       const primaryKey = this.getKey(entity, companyId);
       const idbRec = await this.idbGet(primaryKey);
-      if (idbRec && Array.isArray(idbRec.data)) {
+      if (idbRec && idbRec.data !== undefined && idbRec.data !== null) {
         const lsTs = Number(localStorage.getItem(`${primaryKey}_ts`) || 0);
         const lsRaw = localStorage.getItem(primaryKey);
-        if (!lsRaw || lsRaw === "[]" || Number(idbRec.ts || 0) > lsTs) {
+        if (!lsRaw || lsRaw === "[]" || lsRaw === "{}" || Number(idbRec.ts || 0) > lsTs) {
           this.memoryCache.set(primaryKey, { ts: Date.now(), data: idbRec.data });
-          this.safeSetItem(primaryKey, JSON.stringify(idbRec.data));
+          if (entity !== "partyTxs") {
+            this.safeSetItem(primaryKey, JSON.stringify(idbRec.data));
+          }
           this.safeSetItem(`${primaryKey}_ts`, String(idbRec.ts || Date.now()));
           result[entity] = idbRec.data;
         }
@@ -1010,8 +1013,63 @@ class StorageManager {
     const cid = String(companyId || localStorage.getItem("companyId") || "default").trim();
     const primaryKey = this.getKey("quotations", cid);
     const serialized = JSON.stringify(quotationsList);
-    this.safeSetItem(primaryKey, serialized);
+    if (this.safeSetItem(primaryKey, serialized)) {
+      this.safeSetItem(`${primaryKey}_ts`, String(Date.now()));
+    }
+    this.idbSet(primaryKey, quotationsList);
     return quotationsList;
+  }
+
+  getPurchases(companyId) {
+    if (typeof localStorage === "undefined") return [];
+    const cid = String(companyId || localStorage.getItem("companyId") || "default").trim();
+    const primaryKey = this.getKey("purchases", cid);
+    try {
+      const stored = localStorage.getItem(primaryKey) || localStorage.getItem(`vb_local_purchases_${cid}`);
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch (e) {}
+    return [];
+  }
+
+  savePurchases(companyId, purchasesList = []) {
+    if (typeof localStorage === "undefined" || !Array.isArray(purchasesList)) return [];
+    const cid = String(companyId || localStorage.getItem("companyId") || "default").trim();
+    const primaryKey = this.getKey("purchases", cid);
+    const serialized = JSON.stringify(purchasesList);
+    if (this.safeSetItem(primaryKey, serialized)) {
+      this.safeSetItem(`${primaryKey}_ts`, String(Date.now()));
+    }
+    this.idbSet(primaryKey, purchasesList);
+    return purchasesList;
+  }
+
+  getBankAccounts(companyId) {
+    if (typeof localStorage === "undefined") return [];
+    const cid = String(companyId || localStorage.getItem("companyId") || "default").trim();
+    const primaryKey = this.getKey("bankAccounts", cid);
+    try {
+      const stored = localStorage.getItem(primaryKey) || localStorage.getItem(`vb_local_bank_accounts_${cid}`);
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch (e) {}
+    return [];
+  }
+
+  saveBankAccounts(companyId, accounts = []) {
+    if (typeof localStorage === "undefined" || !Array.isArray(accounts)) return [];
+    const cid = String(companyId || localStorage.getItem("companyId") || "default").trim();
+    const primaryKey = this.getKey("bankAccounts", cid);
+    const serialized = JSON.stringify(accounts);
+    if (this.safeSetItem(primaryKey, serialized)) {
+      this.safeSetItem(`${primaryKey}_ts`, String(Date.now()));
+    }
+    this.idbSet(primaryKey, accounts);
+    return accounts;
   }
 
   // ==========================================
@@ -1049,8 +1107,6 @@ class StorageManager {
     const candidateKeys = [
       primaryKey,
       cid && cid !== "default" ? `vb_local_staff_${cid}` : null,
-      "vb_local_staff",
-      "staff"
     ].filter(Boolean);
 
     for (const k of candidateKeys) {
@@ -1062,6 +1118,20 @@ class StorageManager {
         }
       } catch (e) {}
     }
+
+    // Read IDB-hydrated cache or legacy unscoped fallback ONLY when no scoped key matched
+    const mem = this.memoryCache.get(primaryKey);
+    if (mem && Array.isArray(mem.data) && mem.data.length > 0) return mem.data;
+
+    try {
+      const legacy = localStorage.getItem("vb_local_staff") || localStorage.getItem("staff");
+      if (legacy) {
+        const parsed = JSON.parse(legacy);
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return parsed.filter(s => !s?.companyId || String(s.companyId).trim() === cid || cid === "default");
+        }
+      }
+    } catch (e) {}
     return [];
   }
 
@@ -1071,12 +1141,14 @@ class StorageManager {
     const primaryKey = this.getKey("staff", cid);
     const serialized = JSON.stringify(staffList);
     if (this.safeSetItem(primaryKey, serialized)) {
+      this.safeSetItem(`${primaryKey}_ts`, String(Date.now()));
       try {
         if (cid && cid !== "default") localStorage.removeItem(`vb_local_staff_${cid}`);
         localStorage.removeItem("vb_local_staff");
       } catch (e) {}
     }
     this.idbSet(primaryKey, staffList);
+    this.memoryCache.set(primaryKey, { ts: Date.now(), data: staffList });
     return staffList;
   }
 
@@ -1087,8 +1159,13 @@ class StorageManager {
     const y = year || new Date().getFullYear();
     const key = `vb_local_pagarbook_${cid}_${y}_${m}`;
     try {
-      const stored = localStorage.getItem(key) || localStorage.getItem("vb_local_pagarbook_summary");
-      if (stored) return JSON.parse(stored);
+      const stored = localStorage.getItem(key) || localStorage.getItem(this.getKey("pagarbook", cid));
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (parsed && (!parsed.companyId || String(parsed.companyId).trim() === cid || cid === "default")) {
+          return parsed;
+        }
+      }
     } catch (e) {}
     return null;
   }
@@ -1099,10 +1176,15 @@ class StorageManager {
     const m = month || (new Date().getMonth() + 1);
     const y = year || new Date().getFullYear();
     const key = `vb_local_pagarbook_${cid}_${y}_${m}`;
-    const serialized = JSON.stringify(summaryData);
-    this.safeSetItem(key, serialized);
-    this.safeSetItem("vb_local_pagarbook_summary", serialized);
-    return summaryData;
+    const payload = { ...summaryData, companyId: cid, month: m, year: y };
+    const serialized = JSON.stringify(payload);
+    if (this.safeSetItem(key, serialized)) {
+      this.safeSetItem(`${key}_ts`, String(Date.now()));
+    }
+    const idbKey = this.getKey("pagarbook", cid);
+    this.safeSetItem(idbKey, serialized);
+    this.idbSet(idbKey, payload);
+    return payload;
   }
 
   // ==========================================
@@ -1248,4 +1330,5 @@ class StorageManager {
 }
 
 export const storageManager = new StorageManager();
+registerOfflineStorageManager(storageManager);
 export default storageManager;

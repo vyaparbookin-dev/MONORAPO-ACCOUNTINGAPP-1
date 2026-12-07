@@ -131,8 +131,11 @@ const ExpensesPage = () => {
       }
 
       const response = await api.get("/api/expenses?limit=1000").catch(() => null);
-      const serverList = response?.recentExpenses || response?.expenses || response?.data?.recentExpenses || response?.data?.expenses || (Array.isArray(response?.data) ? response.data : (Array.isArray(response) ? response : []));
-      const validServerList = Array.isArray(serverList) ? serverList : [];
+      const serverList = response?.recentExpenses || response?.expenses || response?.data?.recentExpenses || response?.data?.expenses || (Array.isArray(response?.data) ? response.data : (Array.isArray(response) ? response : null));
+      const isLiveServer = Boolean(response && !response._isOfflineCached && Array.isArray(serverList));
+      const baseList = isLiveServer
+        ? serverList
+        : (Array.isArray(serverList) && serverList.length > 0 ? serverList : localList);
 
       // Only preserve offline/unsynced temporary items from local storage that aren't on server yet
       const unsyncedLocal = (Array.isArray(localList) ? localList : []).filter(item => {
@@ -141,7 +144,7 @@ const ExpensesPage = () => {
         const iTitle = String(item.title || "").trim().toLowerCase();
         const iAmt = Number(item.amount || 0);
         const iDate = toLocalDateStr(item.date || item.createdAt);
-        const isSynced = validServerList.some(s => {
+        const isSynced = (baseList || []).some(s => {
           if ((s._id || s.id) === (item._id || item.id)) return true;
           const sTitle = String(s.title || "").trim().toLowerCase();
           const sAmt = Number(s.amount || 0);
@@ -151,9 +154,11 @@ const ExpensesPage = () => {
         return !isSynced;
       });
 
-      const combined = deduplicateExpenses([...validServerList, ...unsyncedLocal]);
+      const combined = deduplicateExpenses([...(Array.isArray(baseList) ? baseList : []), ...unsyncedLocal]);
       setExpenses(combined);
-      storageManager.saveExpenses(coId, combined);
+      if (isLiveServer || unsyncedLocal.length > 0) {
+        storageManager.saveExpenses(coId, combined);
+      }
     } catch (err) {
       console.error("Failed to fetch expenses:", err);
     } finally {

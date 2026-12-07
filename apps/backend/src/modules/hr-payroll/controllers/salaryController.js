@@ -1,6 +1,8 @@
+import mongoose from "mongoose";
 import Salary from "../models/salary.js";
+import Staff from "../models/staff.js";
 import Expense from "../../../model/expenses.js";
-import { syncExpenseToSupabase, awaitDualWrite } from "../../../services/supabaseSyncService.js";
+import { syncExpenseToSupabase, mongoIdToUuid, awaitDualWrite } from "../../../services/supabaseSyncService.js";
 import { logActivity } from "../../../utils/logger.js";
 
 const normalizeSalaryPayload = (body = {}) => {
@@ -21,7 +23,16 @@ export const addSalary = async (req, res) => {
       return res.status(400).json({ success: false, message: "Company ID is missing" });
     }
     const salaryData = { ...normalizeSalaryPayload(req.body), companyId: req.companyId };
-    if (req.body.staffId) salaryData.staffId = req.body.staffId;
+    if (req.body.staffId) {
+      const rawStaffId = String(req.body.staffId).trim();
+      if (mongoose.Types.ObjectId.isValid(rawStaffId)) {
+        salaryData.staffId = rawStaffId;
+      } else {
+        const companyStaff = await Staff.find({ companyId: req.companyId }).select("_id").lean();
+        const uuidMatch = companyStaff.find(s => mongoIdToUuid(s._id) === rawStaffId);
+        if (uuidMatch) salaryData.staffId = uuidMatch._id;
+      }
+    }
     const salary = new Salary(salaryData);
     await salary.save();
 

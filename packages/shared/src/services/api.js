@@ -275,14 +275,7 @@ const getGuestMockData = (url, method = 'GET') => {
 
   // 3. Staff / Salary / PagarBook
   if (u.includes('staff') || u.includes('salary') || u.includes('pagarbook') || u.includes('attendance')) {
-    let localStaff = [];
-    try {
-      if (typeof localStorage !== 'undefined') {
-        const stored = localStorage.getItem('vb_local_staff') || localStorage.getItem('staff');
-        if (stored) localStaff = JSON.parse(stored) || [];
-      }
-    } catch (e) {}
-    const staffList = Array.isArray(localStaff) ? localStaff : [];
+    const staffList = readLocalJson([`vb_v2_${getCurrentCompanyId() || '6a8314470d93e58ad0920950'}_staff`, 'vb_local_staff', 'staff'], []);
     return {
       success: true,
       staff: staffList,
@@ -520,14 +513,7 @@ const getGuestMockData = (url, method = 'GET') => {
 
   // 14. Staff & PagarBook
   if (u.includes('staff') || u.includes('pagarbook')) {
-    let localStaff = [];
-    try {
-      if (typeof localStorage !== 'undefined') {
-        const stored = localStorage.getItem('vb_local_staff') || localStorage.getItem('staff');
-        if (stored) localStaff = JSON.parse(stored) || [];
-      }
-    } catch (e) {}
-    const sList = Array.isArray(localStaff) ? localStaff : [];
+    const sList = readLocalJson([`vb_v2_${getCurrentCompanyId() || '6a8314470d93e58ad0920950'}_staff`, 'vb_local_staff', 'staff'], []);
     return {
       success: true,
       staff: sList,
@@ -544,6 +530,7 @@ const getGuestMockData = (url, method = 'GET') => {
 };
 
 import axios from "axios";
+import { saveCachedResponse, getCachedResponse } from "./offlineCache";
 
 // --- Platform-Aware Storage (Tab-Scoped sessionStorage first, localStorage fallback) ---
 let getStorage, setStorage;
@@ -666,19 +653,35 @@ const rejectWithStatus = (err, status) => {
 
 // Response interceptor
 api.interceptors.response.use(
-  (res) => {
+  async (res) => {
     const payload = res.data || {};
+    const url = res.config?.url || '';
+    const method = (res.config?.method || 'GET').toLowerCase();
+    const companyId = res.config?.headers?.["x-company-id"] || getCurrentCompanyId();
 
     const isObject = typeof payload === 'object' && payload !== null;
+
+    // Never allow synthetic offline JSON (e.g. from legacy SW cache) to impersonate a live server response
+    if (isObject && payload.offline === true) {
+      if (method === 'get' && res.config?.allowOfflineCache !== false) {
+        const cached = await getCachedResponse(companyId, url, res.config?.params);
+        if (cached) return cached;
+      }
+      const offlineErr = new Error(payload.message || 'Offline mode active');
+      offlineErr.isNetworkFailure = true;
+      offlineErr.isOfflineError = true;
+      return Promise.reject(offlineErr);
+    }
+
     const hasDataProperty = isObject && 'data' in payload;
 
     if (isObject && !Array.isArray(payload)) {
       const arrayKey = Object.keys(payload).find(k => Array.isArray(payload[k]));
       if (arrayKey) {
-        ['filter', 'map', 'forEach', 'reduce', 'find', 'some', 'slice'].forEach(method => {
-          if (typeof payload[arrayKey][method] === 'function') {
-            Object.defineProperty(payload, method, {
-              value: function(...args) { return payload[arrayKey][method](...args); },
+        ['filter', 'map', 'forEach', 'reduce', 'find', 'some', 'slice'].forEach(methodName => {
+          if (typeof payload[arrayKey][methodName] === 'function') {
+            Object.defineProperty(payload, methodName, {
+              value: function(...args) { return payload[arrayKey][methodName](...args); },
               enumerable: false,
               configurable: true
             });
@@ -690,9 +693,16 @@ api.interceptors.response.use(
     if (isObject && !hasDataProperty) {
       Object.defineProperty(payload, 'data', { value: payload, enumerable: false, configurable: true });
     }
+
+    // Persist live GET responses in IndexedDB cache for offline availability
+    const isAuthRoute = url.includes('/auth') || url.includes('/login') || url.includes('/register');
+    if (method === 'get' && !isAuthRoute && res.config?.responseType !== 'blob' && isObject) {
+      saveCachedResponse(companyId, url, res.config?.params, payload).catch(() => {});
+    }
+
     return payload;
   },
-  (err) => {
+  async (err) => {
     const url = err.config?.url || '';
     const status = err.response?.status;
     console.warn("API Request Encountered Status:", url, status || err.message);
@@ -719,8 +729,7 @@ api.interceptors.response.use(
     }
 
     // Only use mock data for confirmed Guest / Demo sessions.
-    // Real authenticated users must receive genuine network/server errors so
-    // offline queues, local persistence, and error alerts trigger accurately.
+    // Real authenticated users get IndexedDB cached GET fallback when offline, or genuine error rejections for writes.
     const isNetworkFailure = !err.response || err.code === 'ERR_NETWORK' || err.code === 'ECONNABORTED';
     const guestOrDemoFallback = isGuestOrDemo && (status === 500 || status === 502 || status === 503 || status === 504 || status === 404 || isNetworkFailure);
 
@@ -735,6 +744,16 @@ api.interceptors.response.use(
       console.info("[API Resilience] Serving instant mock payload for Guest/Demo URL:", url);
       const mockPayload = getGuestMockData(url, err.config?.method?.toUpperCase());
       return Promise.resolve(mockPayload);
+    }
+
+    // Real authenticated GET fallback: serve persisted company-scoped IndexedDB cache when offline
+    const reqMethod = (err.config?.method || 'GET').toLowerCase();
+    if (!isGuestOrDemo && reqMethod === 'get' && (isNetworkFailure || status >= 500) && err.config?.allowOfflineCache !== false) {
+      const reqCompanyId = err.config?.headers?.["x-company-id"] || getCurrentCompanyId();
+      const cached = await getCachedResponse(reqCompanyId, url, err.config?.params);
+      if (cached) {
+        return Promise.resolve(cached);
+      }
     }
 
     if (isNetworkFailure) {

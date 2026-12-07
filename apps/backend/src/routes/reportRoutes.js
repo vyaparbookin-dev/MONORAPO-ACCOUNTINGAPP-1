@@ -26,7 +26,7 @@ router.get("/partywise", getPartyWiseReport);
 router.get("/restaurant-analytics", getRestaurantAnalytics);
 
 // Staff Performance Report
-router.get("/staff-performance", authorizeRoles("owner", "admin", "manager"), getStaffPerformanceReport);
+router.get("/staff-performance", authorizeRoles("owner", "admin", "manager", "accountant"), getStaffPerformanceReport);
 
 // Non-moving Stock Report
 router.get("/non-moving-items", authorizeRoles("owner", "admin", "manager"), getNonMovingItems);

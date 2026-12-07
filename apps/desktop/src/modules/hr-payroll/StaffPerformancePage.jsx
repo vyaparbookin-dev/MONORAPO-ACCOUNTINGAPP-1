@@ -6,10 +6,12 @@ import {
 } from "lucide-react";
 import api from "../../services/api";
 import Loader from "../../components/Loader";
+import { useCompany } from "../../contexts/CompanyContext";
 
 const COLORS = ['#3b82f6', '#10b981', '#f59e0b', '#ef4444', '#8b5cf6', '#6366f1'];
 
 export default function StaffPerformancePage() {
+  const { selectedCompany } = useCompany() || {};
   const [staffData, setStaffData] = useState([]);
   const [loading, setLoading] = useState(false);
   const [kpis, setKpis] = useState({ totalStaff: 0, totalRevenue: 0, topPerformer: 'N/A', totalCovers: 0, totalUpsells: 0 });
@@ -36,13 +38,13 @@ export default function StaffPerformancePage() {
 
   useEffect(() => {
     fetchPerformanceData();
-  }, []);
+  }, [selectedCompany?._id, selectedCompany?.id]);
 
   const fetchPerformanceData = async () => {
     try {
       setLoading(true);
-      const res = await api.get("/api/reports/staff-performance").catch(() => ({ data: [] }));
-      const performanceData = res.data && Array.isArray(res.data) ? res.data : [];
+      const res = await api.get("/api/reports/staff-performance").catch(() => null);
+      const performanceData = Array.isArray(res) ? res : (Array.isArray(res?.data) ? res.data : (Array.isArray(res?.staffPerformance) ? res.staffPerformance : []));
       setStaffData(performanceData);
 
       if (performanceData.length === 0) {

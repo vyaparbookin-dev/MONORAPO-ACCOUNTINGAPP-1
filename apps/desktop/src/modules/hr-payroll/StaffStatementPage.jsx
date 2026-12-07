@@ -1,24 +1,36 @@
 import React, { useState, useEffect } from "react";
 import api from "../../services/api";
+import storageManager from "../../services/storageManager";
+import { useCompany } from "../../contexts/CompanyContext";
 import { FileText, ArrowDownCircle, ArrowUpCircle, Printer, MessageCircle } from "lucide-react";
 
 export default function StaffStatementPage() {
+  const { selectedCompany } = useCompany() || {};
   const [staffList, setStaffList] = useState([]);
   const [selectedStaff, setSelectedStaff] = useState("");
   const [transactions, setTransactions] = useState([]);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
+    const coId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "default").trim();
+    const cachedStaff = storageManager.getStaff(coId);
+    if (Array.isArray(cachedStaff) && cachedStaff.length > 0) {
+      setStaffList(cachedStaff);
+    }
     const fetchStaff = async () => {
       try {
         const res = await api.get("/api/staff");
-        setStaffList(res.data?.staff || []);
+        const list = res?.staff || res?.data?.staff || (Array.isArray(res?.data) ? res.data : []);
+        if (Array.isArray(list)) {
+          setStaffList(list);
+          if (!res?._isOfflineCached && list.length > 0) storageManager.saveStaff(coId, list);
+        }
       } catch (err) {
         console.error("Failed to load staff", err);
       }
     };
     fetchStaff();
-  }, []);
+  }, [selectedCompany?._id, selectedCompany?.id]);
 
   const fetchStatement = async () => {
     if (!selectedStaff) return;

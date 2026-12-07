@@ -216,12 +216,28 @@ const InventoryPage = () => {
   }, [isCameraOpen]);
 
   const fetchInventory = async () => {
+    const coId = localStorage.getItem("selectedCompany") || localStorage.getItem("companyId") || "default";
     try {
       setLoading(true);
       setError(null);
+      if (!window.electron) {
+        try {
+          const { storageManager } = await import("../../services/storageManager");
+          const cachedProducts = storageManager.getProducts(coId);
+          if (Array.isArray(cachedProducts) && cachedProducts.length > 0) {
+            setInventory(cachedProducts);
+          }
+        } catch (e) {}
+      }
       if (window.electron && window.electron.db) {
         const localInventory = await window.electron.db.getInventory();
-        setInventory(localInventory || []);
+        if (Array.isArray(localInventory) && localInventory.length > 0) {
+          setInventory(localInventory);
+        } else {
+          const invRes = await api.get("/api/inventory").catch(() => null);
+          const list = invRes?.inventory || invRes?.data?.products || invRes?.data || (Array.isArray(invRes) ? invRes : []);
+          if (Array.isArray(list)) setInventory(list);
+        }
       } else {
         const [invRes, catRes, subCatRes, brandRes] = await Promise.all([
           api.get("/api/inventory"),
@@ -232,6 +248,12 @@ const InventoryPage = () => {
 
         const inventoryList = invRes.inventory || invRes.data?.products || invRes.data || (Array.isArray(invRes) ? invRes : []);
         setInventory(inventoryList);
+        if (!invRes?._isOfflineCached && Array.isArray(inventoryList)) {
+          try {
+            const { storageManager } = await import("../../services/storageManager");
+            storageManager.saveProducts(coId, inventoryList);
+          } catch (e) {}
+        }
 
         const productCats = inventoryList.map(p => p.category).filter(Boolean);
         const productSubCats = inventoryList.map(p => p.subCategory).filter(Boolean);
@@ -262,7 +284,15 @@ const InventoryPage = () => {
 
     } catch (err) {
       console.error("Failed to fetch inventory:", err);
-      if (!window.electron) setInventory([]);
+      if (!window.electron) {
+        try {
+          const { storageManager } = await import("../../services/storageManager");
+          const fallbackProducts = storageManager.getProducts(coId);
+          setInventory(Array.isArray(fallbackProducts) ? fallbackProducts : []);
+        } catch (e) {
+          setInventory([]);
+        }
+      }
     } finally {
       setLoading(false);
     }

@@ -7,7 +7,7 @@ import {
 } from "lucide-react";
 import api from "../services/api";
 import storageManager from "../services/storageManager";
-import { readLocalJson, writeLocalJson } from "@repo/shared";
+import { readLocalJson, writeLocalJson, syncQueue } from "@repo/shared";
 import { useCompany } from "../contexts/CompanyContext";
 
 export default function PagarBookHub({ onClose, initialStaffId = null }) {
@@ -28,13 +28,59 @@ export default function PagarBookHub({ onClose, initialStaffId = null }) {
     daysConsidered: new Date().getDate()
   };
 
-  const [summaryData, setSummaryData] = useState(() => {
-    const cached = readLocalJson(["vb_local_pagarbook_summary", "pagarbook_summary"], null);
-    return cached && typeof cached === "object" ? { ...defaultSummaryData, ...cached } : defaultSummaryData;
-  });
-  const [loading, setLoading] = useState(false);
   const { selectedCompany } = useCompany() || {};
   const companyName = selectedCompany?.name || selectedCompany?.companyName || "VyaparBook";
+
+  const resolveCompanyId = () =>
+    String(
+      selectedCompany?._id ||
+        selectedCompany?.id ||
+        (typeof sessionStorage !== "undefined" && sessionStorage.getItem("vb_tab_companyId")) ||
+        localStorage.getItem("selectedCompany") ||
+        localStorage.getItem("companyId") ||
+        "default"
+    ).trim();
+
+  const buildStaffFallbackList = (list = []) =>
+    (Array.isArray(list) ? list : []).map((s) => {
+      const isDaily = s.wageType === "daily";
+      const rate = Number(s.dailyRate || s.wageAmount || s.salary || 0);
+      return {
+        ...s,
+        _id: s._id || s.id,
+        dailyAttendanceMap: s.dailyAttendanceMap || {},
+        presentDays: s.presentDays || 0,
+        presentCount: s.presentCount || 0,
+        halfDays: s.halfDays || 0,
+        halfDayCount: s.halfDayCount || 0,
+        absentDays: s.absentDays || 0,
+        absentCount: s.absentCount || 0,
+        payableDays: s.payableDays || 0,
+        earnedSalary: s.earnedSalary || 0,
+        grossSalary: s.grossSalary || 0,
+        totalAdvance: s.totalAdvance || 0,
+        previousBalance: Number(s.previousBalance || 0),
+        netPayable: Number(s.netPayable ?? s.balance ?? 0),
+        baseSalary: rate,
+        perDaySalary: isDaily ? rate : Math.round(rate / 30),
+        advancesList: s.advancesList || [],
+        transactions: s.transactions || []
+      };
+    });
+
+  const [summaryData, setSummaryData] = useState(() => {
+    const coId = resolveCompanyId();
+    const cached = storageManager.getPagarBookSummary(coId, currentMonth, currentYear);
+    if (cached && typeof cached === "object" && Array.isArray(cached.staff) && cached.staff.length > 0) {
+      return { ...defaultSummaryData, ...cached };
+    }
+    const cachedStaff = storageManager.getStaff(coId);
+    if (Array.isArray(cachedStaff) && cachedStaff.length > 0) {
+      return { ...defaultSummaryData, staff: buildStaffFallbackList(cachedStaff) };
+    }
+    return defaultSummaryData;
+  });
+  const [loading, setLoading] = useState(false);
 
   // State Persistence on Refresh
   const [activeScreen, setActiveScreen] = useState(() => {
@@ -103,62 +149,69 @@ export default function PagarBookHub({ onClose, initialStaffId = null }) {
   }, [activeScreen, selectedStaffId, currentMonth, currentYear]);
 
   useEffect(() => {
-    fetchData();
-  }, [currentMonth, currentYear]);
+    fetchData(currentMonth, currentYear);
+  }, [currentMonth, currentYear, selectedCompany?._id, selectedCompany?.id]);
+
+  useEffect(() => {
+    if (!loading && activeScreen !== "home" && (!summaryData.staff || !summaryData.staff.some(s => s._id === selectedStaffId))) {
+      setActiveScreen("home");
+    }
+  }, [loading, activeScreen, summaryData.staff, selectedStaffId]);
 
   const fetchData = async (m = currentMonth, y = currentYear) => {
-    const coId = localStorage.getItem("companyId") || "default";
-    const cached = storageManager.getPagarBookSummary(coId, m, y) || readLocalJson(["vb_local_pagarbook_summary", "pagarbook_summary"], null);
-    if (cached && typeof cached === "object" && Array.isArray(cached.staff) && cached.staff.length > 0) {
-      setSummaryData({ ...defaultSummaryData, ...cached });
+    const coId = resolveCompanyId();
+    const cached = storageManager.getPagarBookSummary(coId, m, y);
+    const cachedStaff = storageManager.getStaff(coId);
+    const offlineFallbackSummary =
+      cached && typeof cached === "object" && Array.isArray(cached.staff) && cached.staff.length > 0
+        ? { ...defaultSummaryData, ...cached }
+        : Array.isArray(cachedStaff) && cachedStaff.length > 0
+        ? { ...defaultSummaryData, staff: buildStaffFallbackList(cachedStaff) }
+        : null;
+
+    if (offlineFallbackSummary) {
+      setSummaryData(offlineFallbackSummary);
       setLoading(false);
     } else {
       setLoading(true);
     }
 
     try {
-      const res = await api.get(`/api/staff/pagarbook-summary?month=${m}&year=${y}`).catch(() => api.get(`/staff/pagarbook-summary?month=${m}&year=${y}`));
-      const rawData = res?.data?.success ? res.data : (res?.success ? res : (res?.data || res));
+      let rawData = null;
+      try {
+        const res = await api.get(`/api/staff/pagarbook-summary?month=${m}&year=${y}`);
+        rawData = res?.data?.success ? res.data : (res?.success ? res : (res?.data || res));
+      } catch (summaryErr) {
+        console.warn("PagarBook summary fetch error, trying /api/staff fallback:", summaryErr?.message || summaryErr);
+      }
+
       let finalStaff = Array.isArray(rawData?.staff) ? rawData.staff : [];
 
-      // Fallback: If pagarbook-summary returned 0 staff, fetch staff list directly from /api/staff
+      // Fallback: If pagarbook-summary threw OR returned 0 staff, fetch staff list directly from /api/staff
       if (finalStaff.length === 0) {
         try {
-          const staffRes = await api.get("/api/staff").catch(() => api.get("/staff"));
-          const sList = Array.isArray(staffRes?.staff) 
-            ? staffRes.staff 
-            : (Array.isArray(staffRes?.data?.staff) 
-              ? staffRes.data.staff 
-              : (Array.isArray(staffRes?.data) ? staffRes.data : (Array.isArray(staffRes) ? staffRes : [])));
+          const staffRes = await api.get("/api/staff");
+          const sList = Array.isArray(staffRes?.staff)
+            ? staffRes.staff
+            : Array.isArray(staffRes?.data?.staff)
+            ? staffRes.data.staff
+            : Array.isArray(staffRes?.data)
+            ? staffRes.data
+            : Array.isArray(staffRes)
+            ? staffRes
+            : [];
           if (sList.length > 0) {
-            finalStaff = sList.map(s => {
-              const isDaily = s.wageType === 'daily';
-              const rate = Number(s.dailyRate || s.wageAmount || s.salary || 0);
-              return {
-                ...s,
-                dailyAttendanceMap: s.dailyAttendanceMap || {},
-                presentDays: s.presentDays || 0,
-                presentCount: s.presentCount || 0,
-                halfDays: s.halfDays || 0,
-                halfDayCount: s.halfDayCount || 0,
-                absentDays: s.absentDays || 0,
-                absentCount: s.absentCount || 0,
-                payableDays: s.payableDays || 0,
-                earnedSalary: s.earnedSalary || 0,
-                grossSalary: s.grossSalary || 0,
-                totalAdvance: s.totalAdvance || 0,
-                previousBalance: Number(s.previousBalance || 0),
-                netPayable: Number(s.netPayable ?? s.balance ?? 0),
-                baseSalary: rate,
-                perDaySalary: isDaily ? rate : Math.round(rate / 30),
-                advancesList: s.advancesList || [],
-                transactions: s.transactions || []
-              };
-            });
+            finalStaff = buildStaffFallbackList(sList);
           }
         } catch (sErr) {
           console.warn("PagarBook fallback staff list error:", sErr);
         }
+      }
+
+      // Never wipe valid cached staff with an empty offline fallback
+      if (finalStaff.length === 0 && offlineFallbackSummary && offlineFallbackSummary.staff.length > 0) {
+        setSummaryData(offlineFallbackSummary);
+        return;
       }
 
       if (rawData && (rawData.success || finalStaff.length > 0)) {
@@ -171,16 +224,23 @@ export default function PagarBookHub({ onClose, initialStaffId = null }) {
           totalCompanyNetPayable: rawData.totalCompanyNetPayable || finalStaff.reduce((sum, s) => sum + (s.netPayable || 0), 0)
         };
         setSummaryData(nextData);
-        writeLocalJson(["vb_local_pagarbook_summary", "pagarbook_summary"], nextData);
-        storageManager.savePagarBookSummary(coId, m, y, nextData);
-        if (finalStaff.length > 0) storageManager.saveStaff(coId, finalStaff);
-      } else if (cached && typeof cached === "object") {
-        setSummaryData({ ...defaultSummaryData, ...cached });
+        if (!rawData?._isOfflineCached) {
+          storageManager.savePagarBookSummary(coId, m, y, nextData);
+          if (finalStaff.length > 0) storageManager.saveStaff(coId, finalStaff);
+        }
+      } else if (finalStaff.length > 0) {
+        const nextData = { ...defaultSummaryData, staff: finalStaff };
+        setSummaryData(nextData);
+        storageManager.saveStaff(coId, finalStaff);
+      } else if (offlineFallbackSummary) {
+        setSummaryData(offlineFallbackSummary);
+      } else {
+        setSummaryData(defaultSummaryData);
       }
     } catch (err) {
       console.error("Failed to load staff summary:", err);
-      if (cached && typeof cached === "object") {
-        setSummaryData({ ...defaultSummaryData, ...cached });
+      if (offlineFallbackSummary) {
+        setSummaryData(offlineFallbackSummary);
       }
     } finally {
       setLoading(false);
@@ -270,29 +330,26 @@ export default function PagarBookHub({ onClose, initialStaffId = null }) {
           totalCompanyNetPayable: nextNet
         };
 
-        writeLocalJson(["vb_local_pagarbook_summary", "pagarbook_summary"], nextSummary);
-        const coId = localStorage.getItem("companyId") || "default";
+        const coId = resolveCompanyId();
         storageManager.savePagarBookSummary(coId, currentMonth, currentYear, nextSummary);
+        storageManager.saveStaff(coId, updatedStaff);
         return nextSummary;
       });
 
-      await api.post("/api/staff/quick-attendance", {
+      const attPayload = {
         staffId,
         status,
         date: targetDate,
         day: dayNum,
         month: currentMonth,
         year: currentYear
-      }).catch(() => api.post("/staff/quick-attendance", {
-        staffId,
-        status,
-        date: targetDate,
-        day: dayNum,
-        month: currentMonth,
-        year: currentYear
-      })).catch(err => console.warn("Offline attendance persisted locally:", err.message));
-
-      fetchData(currentMonth, currentYear);
+      };
+      try {
+        await api.post("/api/staff/quick-attendance", attPayload);
+        fetchData(currentMonth, currentYear);
+      } catch (attErr) {
+        await syncQueue.enqueue({ method: "POST", url: "/api/staff/quick-attendance", data: attPayload, forceQueue: true });
+      }
     } catch (err) {
       console.error("Error marking attendance:", err);
     }
@@ -500,19 +557,52 @@ export default function PagarBookHub({ onClose, initialStaffId = null }) {
         commissionPercent: Number(staffCommission) || 0
       };
 
+      const coId = resolveCompanyId();
       if (isEditingStaff && modalStaffId) {
-        await api.put(`/api/staff/${modalStaffId}`, payload).catch(() => api.put(`/staff/${modalStaffId}`, payload));
-        alert(`✅ ${staffName} का विवरण सफलतापूर्वक अपडेट हो गया!`);
+        try {
+          await api.put(`/api/staff/${modalStaffId}`, payload);
+          alert(`✅ ${staffName} का विवरण सफलतापूर्वक अपडेट हो गया!`);
+        } catch (saveErr) {
+          if (saveErr?.isOfflineError || saveErr?.isNetworkFailure || !navigator.onLine) {
+            await syncQueue.enqueue({ method: "PUT", url: `/api/staff/${modalStaffId}`, data: payload, entityId: modalStaffId, forceQueue: true });
+            const curStaff = storageManager.getStaff(coId);
+            const updatedList = (curStaff.length > 0 ? curStaff : (summaryData.staff || [])).map(s =>
+              String(s._id || s.id) === String(modalStaffId) ? { ...s, ...payload } : s
+            );
+            storageManager.saveStaff(coId, updatedList);
+            alert(`📶 ऑफ़लाइन: ${staffName} का विवरण लोकल सेव हो गया है और इंटरनेट आने पर सिंक हो जाएगा!`);
+          } else {
+            throw saveErr;
+          }
+        }
       } else {
-        await api.post("/api/staff", payload).catch(() => api.post("/staff", payload));
-        alert(`✅ नया स्टाफ '${staffName}' सफलतापूर्वक जुड़ गया!`);
+        try {
+          await api.post("/api/staff", payload);
+          alert(`✅ नया स्टाफ '${staffName}' सफलतापूर्वक जुड़ गया!`);
+        } catch (saveErr) {
+          if (saveErr?.isOfflineError || saveErr?.isNetworkFailure || !navigator.onLine) {
+            const tempId = `staff_${Date.now()}`;
+            await syncQueue.enqueue({ method: "POST", url: "/api/staff", data: payload, entityId: tempId, forceQueue: true });
+            const localStaffEntry = buildStaffFallbackList([{ ...payload, _id: tempId, id: tempId, isOfflineCreated: true }])[0];
+            const updatedList = [localStaffEntry, ...(summaryData.staff || storageManager.getStaff(coId) || [])];
+            storageManager.saveStaff(coId, updatedList);
+            const nextSummary = { ...summaryData, staff: updatedList };
+            setSummaryData(nextSummary);
+            storageManager.savePagarBookSummary(coId, currentMonth, currentYear, nextSummary);
+            alert(`📶 ऑफ़लाइन: नया स्टाफ '${staffName}' मोबाइल में सेव हो गया है और नेट आने पर सिंक हो जाएगा!`);
+            setShowStaffModal(false);
+            return;
+          } else {
+            throw saveErr;
+          }
+        }
       }
 
       setShowStaffModal(false);
       fetchData(currentMonth, currentYear);
     } catch (err) {
       console.error("Save staff error:", err);
-      alert(err.response?.data?.error || "स्टाफ सुरक्षित करने में त्रुटि आई।");
+      alert(err?.error || err?.message || err?.response?.data?.error || "स्टाफ सुरक्षित करने में त्रुटि आई।");
     } finally {
       setSavingStaff(false);
     }
@@ -571,6 +661,10 @@ export default function PagarBookHub({ onClose, initialStaffId = null }) {
     }
     setSavingAdvance(true);
     try {
+      const coId = resolveCompanyId();
+      const staffObj = (summaryData?.staff || []).find(s => (s._id || s.id) === selectedStaffId);
+      const staffName = staffObj?.name || "Staff";
+
       const isSettlement = (loanAdvanceTab === "settlement");
       const isBonus = (loanAdvanceTab === "bonus");
       const isLoan = (loanAdvanceTab === "loan");
@@ -630,19 +724,15 @@ export default function PagarBookHub({ onClose, initialStaffId = null }) {
       };
 
       let apiRes = null;
+      let queuedOffline = false;
+      const endpoint = isBonus ? "/api/staff/bonus" : "/api/staff/advance";
       try {
-        if (isBonus) {
-          apiRes = await api.post("/api/staff/bonus", payload).catch(() => api.post("/staff/bonus", payload));
-        } else {
-          apiRes = await api.post("/api/staff/advance", payload).catch(() => api.post("/staff/advance", payload));
-        }
+        apiRes = await api.post(endpoint, payload);
       } catch (postErr) {
-        console.warn("Online advance failed, saving offline locally:", postErr.message);
+        console.warn("Online advance failed, saving offline locally & queuing:", postErr?.message || postErr);
+        queuedOffline = true;
+        await syncQueue.enqueue({ method: "POST", url: endpoint, data: payload, forceQueue: true });
       }
-
-      const coId = localStorage.getItem("companyId") || "default";
-      const staffObj = (summaryData?.staff || []).find(s => (s._id || s.id) === selectedStaffId);
-      const staffName = staffObj?.name || "Staff";
 
       // ALWAYS record this Salary / Advance / Bonus payout into Shop Expenses locally too (online & offline sync)
       try {
@@ -661,9 +751,10 @@ export default function PagarBookHub({ onClose, initialStaffId = null }) {
           description: `PagarBook से दर्ज: ${staffName} (${finalNotes})`,
           staffId: selectedStaffId,
           staffTransactionId: apiRes?.data?.transaction?._id || undefined,
+          isOfflineCreated: queuedOffline,
           createdAt: new Date().toISOString()
         };
-        const existingLocal = JSON.parse(localStorage.getItem("vb_local_expenses") || "[]");
+        const existingLocal = storageManager.getExpenses(coId);
         const nextLocal = [shopExp, ...(Array.isArray(existingLocal) ? existingLocal : [])];
         storageManager.saveExpenses(coId, nextLocal);
         window.dispatchEvent(new CustomEvent("vb-expense-updated", { detail: shopExp }));
@@ -725,8 +816,8 @@ export default function PagarBookHub({ onClose, initialStaffId = null }) {
           return s;
         });
         const nextSummary = { ...prev, staff: updatedStaff };
-        writeLocalJson(["vb_local_pagarbook_summary", "pagarbook_summary"], nextSummary);
         storageManager.savePagarBookSummary(coId, currentMonth, currentYear, nextSummary);
+        storageManager.saveStaff(coId, updatedStaff);
         return nextSummary;
       });
 
