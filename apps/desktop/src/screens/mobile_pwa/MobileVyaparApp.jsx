@@ -4750,7 +4750,8 @@ function MobileVyaparAppContent() {
     setNewPartyName(party.name || "");
     setNewPartyPhone(party.phone || party.mobileNumber || "");
     setNewPartyAltPhone(party.alternatePhone || party.alternate_phone || "");
-    setNewPartyVillage(party.village || party.city || "");
+    const effEditVillage = party.village || party.city || (party.address && String(party.address).trim().toLowerCase() !== "local" ? party.address : "");
+    setNewPartyVillage(effEditVillage);
     setNewPartyAddress(party.address || "");
     const pType = party.type || party.partyType || "customer";
     setNewPartyType(pType);
@@ -10343,16 +10344,23 @@ function MobileVyaparAppContent() {
                               <span className="text-[10px] text-slate-400">, {p.alternatePhone || p.alternate_phone}</span>
                             )}
                           </div>
-                          {(p.village || p.city) && (
-                            <div className="text-[10px] font-bold text-indigo-700 flex items-center gap-1">
-                              🏘️ {p.village || p.city}
-                            </div>
-                          )}
-                          {p.address && p.address !== "Local" && p.address !== (p.village || p.city) && (
-                            <div className="text-[10px] text-slate-400 flex items-center gap-1">
-                              📍 {p.address}
-                            </div>
-                          )}
+                          {(() => {
+                            const effMobileVillage = String(p?.village || p?.city || (p?.address && String(p.address).trim().toLowerCase() !== "local" ? p.address : "") || "").trim();
+                            return (
+                              <>
+                                {effMobileVillage && (
+                                  <div className="text-[10px] font-bold text-indigo-700 flex items-center gap-1">
+                                    🏘️ {effMobileVillage}
+                                  </div>
+                                )}
+                                {p.address && String(p.address).trim().toLowerCase() !== "local" && p.address !== effMobileVillage && (
+                                  <div className="text-[10px] text-slate-400 flex items-center gap-1">
+                                    📍 {p.address}
+                                  </div>
+                                )}
+                              </>
+                            );
+                          })()}
                         </div>
                         <div className="text-right shrink-0 flex items-center gap-1.5">
                           <div>

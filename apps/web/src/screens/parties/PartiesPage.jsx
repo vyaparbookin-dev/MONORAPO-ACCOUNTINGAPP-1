@@ -1526,7 +1526,7 @@ export default function PartiesPage() {
       name: party.name || '',
       mobileNumber: party.mobileNumber || party.phone || '',
       alternatePhone: party.alternatePhone || party.alternate_phone || '',
-      village: party.village || party.city || '',
+      village: party.village || party.city || (party.address && party.address.trim().toLowerCase() !== 'local' ? party.address : ''),
       address: party.address || '',
       partyType: party.partyType || party.type || 'customer',
       contactCategory: party.contactCategory || 'customer',
@@ -4406,12 +4406,19 @@ export default function PartiesPage() {
                             <Phone size={12} className="text-gray-400 shrink-0" />
                             <span className="font-mono">{cleanPhone || '-'}</span>
                           </div>
-                          {(p.village || p.city) && (
-                            <div className="text-[11px] font-bold text-indigo-700 mt-0.5 truncate max-w-[180px]" title={p.village || p.city}>🏘️ {p.village || p.city}</div>
-                          )}
-                          {p.address && p.address !== (p.village || p.city) && (
-                            <div className="text-[11px] text-gray-500 mt-0.5 truncate max-w-[180px]" title={p.address}>📍 {p.address}</div>
-                          )}
+                          {(() => {
+                            const effVillage = getPartyVillageValue(p);
+                            return (
+                              <>
+                                {effVillage && (
+                                  <div className="text-[11px] font-bold text-indigo-700 mt-0.5 truncate max-w-[180px]" title={effVillage}>🏘️ {effVillage}</div>
+                                )}
+                                {p.address && p.address.trim().toLowerCase() !== 'local' && p.address !== effVillage && (
+                                  <div className="text-[11px] text-gray-500 mt-0.5 truncate max-w-[180px]" title={p.address}>📍 {p.address}</div>
+                                )}
+                              </>
+                            );
+                          })()}
                         </td>
 
                         {/* 3. Balance & Promise / Due Age */}
