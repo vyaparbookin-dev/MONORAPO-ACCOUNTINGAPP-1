@@ -2460,35 +2460,47 @@ export const listParties = async (req, res) => {
           return pDoc;
         });
 
-        // 🛡️ ENRICHMENT: Reconcile with MongoDB balances so if MongoDB has more recent or non-zero balances, they are never wiped
+        // 🛡️ ENRICHMENT: Reconcile with MongoDB balances, village & missing parties so MongoDB & Supabase stay consistent
         try {
-          const mParties = await Party.find(
-            { companyId: req.companyId, isActive: true },
-            { _id: 1, name: 1, currentBalance: 1, balance: 1, mobileNumber: 1, openingBalanceDate: 1, openingBalance: 1, createdAt: 1, balanceType: 1 }
+          const mAllParties = await Party.find(
+            { companyId: req.companyId },
+            { _id: 1, name: 1, currentBalance: 1, balance: 1, mobileNumber: 1, alternatePhone: 1, village: 1, city: 1, address: 1, partyType: 1, openingBalanceDate: 1, openingBalance: 1, createdAt: 1, updatedAt: 1, balanceType: 1, isActive: 1, notes: 1 }
           ).lean();
+          const mActive = mAllParties.filter(mp => mp.isActive !== false);
+          const mInactiveIds = new Set(mAllParties.filter(mp => mp.isActive === false).map(mp => mongoIdToUuid(mp._id)));
           const mMap = new Map();
-          mParties.forEach(mp => {
+          mActive.forEach(mp => {
             const mNorm = String(mp.name || '').trim().toLowerCase();
-            if (mNorm) mMap.set(mNorm, mp);
+            const mUuid = mongoIdToUuid(mp._id);
+            const mVil = String(mp.village || mp.city || mp.address || '').trim().toLowerCase();
+            if (mUuid) mMap.set(mUuid, mp);
             if (mp._id) mMap.set(String(mp._id), mp);
+            if (mNorm) mMap.set(`${mNorm}::${mVil}`, mp);
+            if (mNorm && !mMap.has(mNorm)) mMap.set(mNorm, mp);
           });
-          normalizedSbParties.forEach(sp => {
+          const seenMongoIds = new Set();
+          for (let idx = normalizedSbParties.length - 1; idx >= 0; idx--) {
+            const sp = normalizedSbParties[idx];
+            if (mInactiveIds.has(String(sp._id || sp.id))) {
+              normalizedSbParties.splice(idx, 1);
+              continue;
+            }
             const spNorm = String(sp.name || '').trim().toLowerCase();
-            const mp = mMap.get(String(sp._id || sp.id)) || mMap.get(spNorm);
+            const spVil = String(sp.village || sp.city || sp.address || '').trim().toLowerCase();
+            const mp = mMap.get(String(sp._id || sp.id)) || mMap.get(`${spNorm}::${spVil}`) || mMap.get(spNorm);
             if (mp) {
+              seenMongoIds.add(String(mp._id));
               sp.mongoId = String(mp._id);
-              if (mp.openingBalanceDate && !sp.openingBalanceDate) {
-                sp.openingBalanceDate = mp.openingBalanceDate;
-              }
-              if (mp.balanceType && !sp.balanceType) {
-                sp.balanceType = mp.balanceType;
-              }
-              if (mp.createdAt && !sp.createdAt) {
-                sp.createdAt = mp.createdAt;
-              }
+              if (mp.village && !sp.village) sp.village = mp.village;
+              if (mp.city && !sp.city) sp.city = mp.city;
+              if (mp.openingBalanceDate && !sp.openingBalanceDate) sp.openingBalanceDate = mp.openingBalanceDate;
+              if (mp.balanceType && !sp.balanceType) sp.balanceType = mp.balanceType;
+              if (mp.createdAt && !sp.createdAt) sp.createdAt = mp.createdAt;
               const mBal = Number(mp.currentBalance ?? mp.balance ?? 0);
               const sBal = Number(sp.currentBalance ?? sp.balance ?? 0);
-              if (mBal !== 0 && sBal === 0) {
+              const mTime = new Date(mp.updatedAt || mp.createdAt || 0).getTime();
+              const sTime = new Date(sp.updatedAt || sp.updated_at || sp.createdAt || 0).getTime();
+              if ((mBal !== 0 && sBal === 0) || (mBal !== sBal && mTime > sTime + 2000)) {
                 sp.currentBalance = mBal;
                 sp.balance = mBal;
                 if (supabase) {
@@ -2496,7 +2508,23 @@ export const listParties = async (req, res) => {
                 }
               }
             }
-          });
+          }
+          // Append any active MongoDB party missing from Supabase (e.g. same-name different-village party)
+          for (const mp of mActive) {
+            if (seenMongoIds.has(String(mp._id))) continue;
+            if (type && type !== "all" && type !== "personal" && mp.partyType !== type && mp.partyType !== "both") continue;
+            if (type === "personal" && mp.partyType !== "personal") continue;
+            const bal = Number(mp.currentBalance ?? mp.balance ?? 0);
+            normalizedSbParties.push({
+              ...mp,
+              _id: String(mp._id),
+              id: mongoIdToUuid(mp._id),
+              mongoId: String(mp._id),
+              currentBalance: bal,
+              balance: bal
+            });
+            syncPartyToSupabase(mp).catch(() => {});
+          }
         } catch (mErr) {
           console.warn("[listParties] Mongo enrichment note:", mErr.message);
         }

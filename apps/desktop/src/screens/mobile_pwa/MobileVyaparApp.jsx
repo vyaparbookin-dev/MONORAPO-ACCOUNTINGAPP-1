@@ -3605,6 +3605,8 @@ function MobileVyaparAppContent() {
           updatedAt: p.updatedAt || null,
           type: isSupplier ? "supplier" : (p.partyType || p.type || "customer"),
           partyType: isSupplier ? "supplier" : (p.partyType || p.type || "customer"),
+          village: p.village || p.city || "",
+          city: p.city || p.village || "",
           address: p.address || "",
           creditLimit: Number(p.creditLimit ?? 0),
           isCreditLimitActive: Boolean(p.isCreditLimitActive),

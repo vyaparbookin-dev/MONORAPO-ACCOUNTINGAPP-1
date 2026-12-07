@@ -61,6 +61,62 @@ export const setupHandlers = () => {
     }
   });
 
+  // Authoritative sync of SQLite customers from cloud server (purges deleted/stale rows & updates balances/villages)
+  ipcMain.handle('db:sync-customers', (_, serverCustomers = []) => {
+    try {
+      db.prepare(`CREATE TABLE IF NOT EXISTS customers (uuid TEXT PRIMARY KEY, name TEXT, gstin TEXT, phone TEXT, email TEXT, address TEXT, is_synced INTEGER DEFAULT 0, is_deleted INTEGER DEFAULT 0)`).run();
+      try { db.prepare(`ALTER TABLE customers ADD COLUMN balance REAL DEFAULT 0`).run(); } catch(e){}
+      try { db.prepare(`ALTER TABLE customers ADD COLUMN party_type TEXT DEFAULT 'customer'`).run(); } catch(e){}
+      try { db.prepare(`ALTER TABLE customers ADD COLUMN alternate_phone TEXT DEFAULT ''`).run(); } catch(e){}
+      try { db.prepare(`ALTER TABLE customers ADD COLUMN village TEXT DEFAULT ''`).run(); } catch(e){}
+      try { db.prepare(`ALTER TABLE customers ADD COLUMN city TEXT DEFAULT ''`).run(); } catch(e){}
+
+      if (!Array.isArray(serverCustomers) || serverCustomers.length === 0) {
+        return { success: true, synced: 0 };
+      }
+      const upsertStmt = db.prepare(`
+        INSERT OR REPLACE INTO customers (uuid, name, gstin, phone, alternate_phone, email, address, village, city, balance, party_type, is_synced, is_deleted)
+        VALUES (@uuid, @name, @gstin, @phone, @alternate_phone, @email, @address, @village, @city, @balance, @party_type, 1, 0)
+      `);
+      const activeIds = new Set();
+      const tx = db.transaction((list) => {
+        for (const customer of list) {
+          const uuid = String(customer.uuid || customer._id || customer.id || '');
+          if (!uuid) continue;
+          activeIds.add(uuid);
+          upsertStmt.run({
+            uuid,
+            name: customer.name || 'Unknown',
+            gstin: customer.gstin || customer.gstNumber || '',
+            phone: customer.phone || customer.mobileNumber || '',
+            alternate_phone: customer.alternatePhone || customer.alternate_phone || '',
+            email: customer.email || '',
+            address: customer.address || '',
+            village: customer.village || customer.city || '',
+            city: customer.city || customer.village || '',
+            balance: Number(customer.balance ?? customer.currentBalance ?? 0),
+            party_type: customer.partyType || customer.party_type || customer.type || 'customer'
+          });
+        }
+        // Mark synced/stale rows missing from authoritative server list as deleted
+        const existingRows = db.prepare('SELECT uuid FROM customers WHERE is_deleted = 0').all();
+        const delStmt = db.prepare('UPDATE customers SET is_deleted = 1 WHERE uuid = ?');
+        for (const row of existingRows) {
+          const rid = String(row.uuid || '');
+          const isTempLocal = rid.startsWith('pty_') || rid.startsWith('party_') || rid.startsWith('party-') || rid.startsWith('temp_');
+          if (!isTempLocal && !activeIds.has(rid)) {
+            delStmt.run(rid);
+          }
+        }
+      });
+      tx(serverCustomers);
+      return { success: true, synced: activeIds.size };
+    } catch (e) {
+      console.error("Customer sync error:", e);
+      return { success: false, error: e.message };
+    }
+  });
+
   // --- INVOICES ---
 
   // Get All Invoices (Bills)

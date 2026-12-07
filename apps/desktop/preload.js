@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('electron', {
   db: {
     getCustomers: () => ipcRenderer.invoke('db:get-customers'),
     addCustomer: (customer) => ipcRenderer.invoke('db:add-customer', customer),
+    syncCustomers: (customers) => ipcRenderer.invoke('db:sync-customers', customers),
     getInvoices: () => ipcRenderer.invoke('db:get-invoices'),
     saveInvoice: (data) => ipcRenderer.invoke('db:save-invoice', data),
     updateInvoice: (uuid, data) => ipcRenderer.invoke('db:update-invoice', uuid, data),

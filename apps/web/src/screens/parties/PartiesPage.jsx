@@ -1310,11 +1310,15 @@ export default function PartiesPage() {
         }
         setParties(merged);
 
-        // If running in Electron and SQLite was empty, seed SQLite in background
-        if (window.electron && window.electron.db?.addCustomer && Array.isArray(merged) && merged.length > 0) {
+        // Keep Desktop SQLite synchronized with authoritative server parties & purge deleted rows
+        if (window.electron && Array.isArray(merged) && merged.length > 0) {
           setTimeout(async () => {
-            for (const p of merged) {
-              try { await window.electron.db.addCustomer(p); } catch (e) {}
+            if (window.electron.db?.syncCustomers) {
+              try { await window.electron.db.syncCustomers(merged); } catch (e) {}
+            } else if (window.electron.db?.addCustomer) {
+              for (const p of merged) {
+                try { await window.electron.db.addCustomer(p); } catch (e) {}
+              }
             }
           }, 200);
         }
