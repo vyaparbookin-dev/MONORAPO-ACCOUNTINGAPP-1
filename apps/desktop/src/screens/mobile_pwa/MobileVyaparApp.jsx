@@ -550,6 +550,54 @@ function MobileVyaparAppContent() {
     }
   };
 
+  // Helper: Remap temporary offline party IDs across local transactions & pending queue items once synced
+  const remapOfflinePartyReferences = (oldId, serverId, partyName = '') => {
+    if (!oldId || !serverId || String(oldId) === String(serverId)) return;
+    const oldStr = String(oldId);
+    const newStr = String(serverId);
+    try {
+      const storedTxs = JSON.parse(localStorage.getItem("vb_local_party_txs") || "[]");
+      if (Array.isArray(storedTxs) && storedTxs.length > 0) {
+        let changed = false;
+        const nextTxs = storedTxs.map(t => {
+          if (!t) return t;
+          const tp = String(t.partyId?._id || t.partyId?.id || t.partyId || "");
+          if (tp === oldStr) {
+            changed = true;
+            return { ...t, partyId: newStr, ...(partyName && !t.partyName ? { partyName } : {}) };
+          }
+          return t;
+        });
+        if (changed) {
+          localStorage.setItem("vb_local_party_txs", JSON.stringify(nextTxs));
+          setAllPartyTransactions(nextTxs);
+        }
+      }
+    } catch (e) {}
+    try {
+      const q = readLocalJson(["vb_offline_sync_queue", "sync_queue"], []);
+      if (Array.isArray(q) && q.length > 0) {
+        let qChanged = false;
+        const nextQ = q.map(item => {
+          if (!item) return item;
+          let updatedItem = item;
+          if (item.payload && String(item.payload.partyId || '') === oldStr) {
+            qChanged = true;
+            updatedItem = { ...updatedItem, payload: { ...item.payload, partyId: newStr } };
+          }
+          if (item.data && String(item.data.partyId || '') === oldStr) {
+            qChanged = true;
+            updatedItem = { ...updatedItem, data: { ...item.data, partyId: newStr } };
+          }
+          return updatedItem;
+        });
+        if (qChanged) {
+          writeLocalJson(["vb_offline_sync_queue", "sync_queue"], nextQ);
+        }
+      }
+    } catch (e) {}
+  };
+
   // ☁️ Auto-sync stranded local party transactions (मैंने दिए / मुझे मिले) to Cloud Server
   const syncLocalPartyTransactionsToServer = async () => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) return { synced: 0, failed: 0 };
@@ -557,11 +605,13 @@ function MobileVyaparAppContent() {
       const stored = JSON.parse(localStorage.getItem("vb_local_party_txs") || "[]");
       if (!Array.isArray(stored) || stored.length === 0) return { synced: 0, failed: 0 };
 
-      // Find unsynced local-only transactions (non-Mongo/non-UUID or explicitly offline created)
+      // Find unsynced local-only payment/receipt transactions (exclude Purchase ledger entries synced via /api/purchase)
       const unsynced = stored.filter(t => {
         if (!t) return false;
         if (t.isSynced === true) return false;
+        if (t.source === 'Purchase' || t.type === 'purchase' || t.type === 'sale') return false;
         const id = String(t._id || t.id || '');
+        if (id.startsWith("pur_") || id.startsWith("open_")) return false;
         const isMongoId = id.length === 24 && !id.includes('-') && !id.includes('_') && /^[0-9a-fA-F]{24}$/.test(id);
         const isSbUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
         return (!isMongoId && !isSbUuid) || t.isOfflineCreated || t.isOffline || id.startsWith("tx_") || id.startsWith("ptx_") || id.startsWith("temp_");
@@ -641,6 +691,29 @@ function MobileVyaparAppContent() {
       if (syncedCount > 0) {
         localStorage.setItem("vb_local_party_txs", JSON.stringify(updatedStored));
         setAllPartyTransactions(updatedStored);
+        // Deduplicate: purge any matching PAYMENT_ENTRY from vb_offline_sync_queue so processOfflineSyncQueue won't double-post
+        try {
+          const syncedLocalIds = new Set(unsynced.filter(u => {
+            const origDate = String(u.date || '');
+            const origAmt = Number(u.amount || u.debit || u.credit || 0);
+            return updatedStored.some(us => us && us.isSynced === true && Number(us.amount || us.debit || us.credit || 0) === origAmt && String(us.date || '').slice(0, 10) === origDate.slice(0, 10));
+          }).map(u => String(u._id || u.id || '')));
+          const q = readLocalJson(["vb_offline_sync_queue", "sync_queue"], []);
+          if (Array.isArray(q) && q.length > 0) {
+            const filteredQ = q.filter(item => {
+              if (!item) return false;
+              const lid = String(item.localId || item.entityId || '');
+              if ((item.type === 'PAYMENT_ENTRY' || item.type === 'CREATE_PARTY_TX' || item.url === '/api/payment/entry') && lid && syncedLocalIds.has(lid)) {
+                return false;
+              }
+              return true;
+            });
+            if (filteredQ.length !== q.length) {
+              writeLocalJson(["vb_offline_sync_queue", "sync_queue"], filteredQ);
+              setSyncQueueCount(filteredQ.length);
+            }
+          }
+        } catch (qErr) {}
       }
       return { synced: syncedCount, failed: failedCount };
     } catch (e) {
@@ -656,6 +729,11 @@ function MobileVyaparAppContent() {
       const queue = Array.isArray(stored) ? stored : [];
       if (queue.length > 0) {
         const remaining = [];
+        const remappedPartyIds = {};
+        let currentStoredTxs = [];
+        try { currentStoredTxs = JSON.parse(localStorage.getItem("vb_local_party_txs") || "[]"); } catch (e) {}
+        let touchedTxs = false;
+
         for (const action of queue) {
           try {
             if (action.type === 'CREATE_BILL') {
@@ -663,13 +741,38 @@ function MobileVyaparAppContent() {
             } else if (action.type === 'CREATE_PURCHASE') {
               await api.post("/api/purchase", action.payload);
             } else if (action.type === 'CREATE_PARTY') {
-              await api.post("/api/party", action.payload).catch(() => api.post("/api/parties", action.payload));
+              const pRes = await api.post("/api/party", action.payload).catch(() => api.post("/api/parties", action.payload));
+              const sp = pRes?.party || pRes?.data?.party || pRes?.data;
+              const spId = sp?._id || sp?.id;
+              if (action.localId && spId && String(action.localId) !== String(spId)) {
+                remappedPartyIds[String(action.localId)] = String(spId);
+                remapOfflinePartyReferences(action.localId, spId, action.payload?.name || '');
+              }
             } else if (action.type === 'CREATE_ITEM') {
               await api.post("/api/inventory", action.payload).catch(() => api.post("/inventory", action.payload));
             } else if (action.type === 'CREATE_EXPENSE') {
               await api.post("/api/expenses", action.payload);
             } else if (action.type === 'CREATE_PARTY_TX' || action.type === 'PAYMENT_ENTRY') {
-              await api.post("/api/payment/entry", action.payload);
+              const localId = String(action.localId || '');
+              const alreadySynced = localId && Array.isArray(currentStoredTxs) && currentStoredTxs.some(t => t && String(t._id || t.id) === localId && t.isSynced === true);
+              if (!alreadySynced) {
+                const rawPid = String(action.payload?.partyId || '');
+                const resolvedPayload = (rawPid && remappedPartyIds[rawPid])
+                  ? { ...action.payload, partyId: remappedPartyIds[rawPid] }
+                  : action.payload;
+                const payRes = await api.post("/api/payment/entry", resolvedPayload);
+                const serverTx = payRes?.transaction || payRes?.data?.transaction || payRes?.data;
+                const serverTxId = serverTx?._id || serverTx?.id;
+                if (localId && Array.isArray(currentStoredTxs)) {
+                  currentStoredTxs = currentStoredTxs.map(t => {
+                    if (t && String(t._id || t.id) === localId) {
+                      touchedTxs = true;
+                      return { ...t, _id: serverTxId || t._id, id: serverTxId || t.id, partyId: resolvedPayload.partyId || t.partyId, isSynced: true, isOfflineCreated: false };
+                    }
+                    return t;
+                  });
+                }
+              }
             } else if (action.url) {
               await api({ method: action.method || 'POST', url: action.url, data: action.data });
             } else {
@@ -686,6 +789,12 @@ function MobileVyaparAppContent() {
               console.warn(`Dropping permanent ${st} sync item:`, syncErr?.message || syncErr);
             }
           }
+        }
+        if (touchedTxs) {
+          try {
+            localStorage.setItem("vb_local_party_txs", JSON.stringify(currentStoredTxs));
+            setAllPartyTransactions(currentStoredTxs);
+          } catch (e) {}
         }
         writeLocalJson(["vb_offline_sync_queue", "sync_queue"], remaining);
         setSyncQueueCount(remaining.length);
@@ -726,15 +835,21 @@ function MobileVyaparAppContent() {
               const res = await api.post("/api/party", {
                 name: up.name,
                 mobileNumber: up.phone || up.mobileNumber || "9999999999",
-                address: up.address || "Local",
+                alternatePhone: up.alternatePhone || up.alternate_phone || "",
+                village: up.village || up.city || "",
+                city: up.city || up.village || "",
+                address: up.address || up.village || "Local",
                 openingBalance: up.openingBalance || 0,
+                openingBalanceDate: up.openingBalanceDate || undefined,
                 currentBalance: up.currentBalance || up.balance || 0,
+                creditLimit: Number(up.creditLimit || 0),
                 partyType: up.type || up.partyType || "customer"
               });
               const serverParty = res?.party || res?.data?.party || res?.data;
               if (serverParty?._id) {
                 didPushAnyRecord = true;
                 const oldOfflineId = up._id || up.id;
+                remapOfflinePartyReferences(oldOfflineId, serverParty._id, up.name || serverParty.name || '');
                 if (oldOfflineId && oldOfflineId !== serverParty._id) {
                   storageManager.deleteParty(currentCoId, oldOfflineId);
                 }
@@ -2074,6 +2189,7 @@ function MobileVyaparAppContent() {
     }
     const activeCoId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
     if (activeCoId) {
+      // Immediately switch React state to this company's latest local snapshot & hydrate from IndexedDB if localStorage was evicted
       const lsParties = storageManager.getParties(activeCoId);
       if (Array.isArray(lsParties) && lsParties.length > 0) setParties(lsParties);
       const lsBills = storageManager.getBills(activeCoId);
@@ -3925,7 +4041,7 @@ function MobileVyaparAppContent() {
           }
         })
         .catch(() => {
-          enqueueOfflineSync({ type: 'CREATE_PARTY', payload: partyPostPayload });
+          enqueueOfflineSync({ type: 'CREATE_PARTY', payload: partyPostPayload, localId: newP.id });
         });
     }
 
@@ -4340,18 +4456,19 @@ function MobileVyaparAppContent() {
       } else {
         let res = null;
         let isSavedOffline = false;
+        const offlineTmpPartyId = `party-${Date.now()}`;
         try {
           res = await api.post("/api/party", payload).catch(() => api.post("/api/parties", payload));
         } catch (apiErr) {
           const isNetErr = !navigator.onLine || apiErr?.message === "Network Error" || apiErr?.code === "ERR_NETWORK" || !apiErr?.response;
           if (isNetErr) {
             isSavedOffline = true;
-            enqueueOfflineSync({ type: 'CREATE_PARTY', payload });
+            enqueueOfflineSync({ type: 'CREATE_PARTY', payload, localId: offlineTmpPartyId });
           } else {
             throw apiErr;
           }
         }
-        const savedId = res?.data?.party?._id || res?.data?._id || `party-${Date.now()}`;
+        const savedId = res?.data?.party?._id || res?.data?._id || offlineTmpPartyId;
         const createdOpDateIso = newPartyOpeningBalanceDate
           ? toSafeIsoDate(newPartyOpeningBalanceDate)
           : (Math.abs(rawBal) > 0 ? new Date().toISOString() : undefined);
@@ -6568,7 +6685,9 @@ function MobileVyaparAppContent() {
       // Also record local transaction so ledger updates instantly even offline
       const newTxDoc = {
         _id: actualTxId,
+        id: actualTxId,
         partyId,
+        partyName: selectedPartyDetail?.name || '',
         date: isoDate,
         createdAt: isoDate,
         details: notes,
@@ -6581,7 +6700,9 @@ function MobileVyaparAppContent() {
         source: 'PartyTransaction',
         paymentMethod: partyTxPaymentMode || 'CASH',
         billImageUrl: partyTxImages[0] || "",
-        billImageUrls: partyTxImages
+        billImageUrls: partyTxImages,
+        isSynced: Boolean(serverTx?._id),
+        isOfflineCreated: !serverTx
       };
       setAllPartyTransactions(prev => [newTxDoc, ...(prev || [])]);
       try {
@@ -6852,11 +6973,12 @@ function MobileVyaparAppContent() {
         notes: `माल मूल्य: ₹${goodsAmt.toLocaleString('en-IN')}${f1 > 0 ? ` | भाड़ा 1 (वेंडर गैरेज): ₹${f1.toLocaleString('en-IN')}` : ''}${f2 > 0 ? ` | भाड़ा 2 (लोकल गल्ला): ₹${f2.toLocaleString('en-IN')}` : ''} | असल कुल लागत: ₹${totalLandedCost.toLocaleString('en-IN')}`
       };
 
-      // 1. Sync to backend purchase API
+      // 1. Sync to backend purchase API (queue offline if unreachable)
       try {
         await api.post('/api/purchase', payload);
       } catch (apiErr) {
         console.warn('Purchase backend sync deferred or error:', apiErr);
+        enqueueOfflineSync({ type: 'CREATE_PURCHASE', payload });
       }
 
       // 2. Update local Party balance (Payable increases by supplierTotal - paidAmt)
@@ -6882,10 +7004,11 @@ function MobileVyaparAppContent() {
         return updated;
       });
 
-      // 3. Record in local supplier ledger (PartyTransaction)
+      // 3. Record in local supplier ledger (PartyTransaction - marked isSynced so CREATE_PURCHASE handles cloud sync cleanly without duplicate payment post)
       const purchaseTxDoc = {
         _id: `pur_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         partyId,
+        partyName: pName,
         date: pDate.toISOString(),
         details: `📦 माल खरीद #${genPurNo}${f1 > 0 ? ` (सहित वेंडर भाड़ा ₹${f1})` : ''}${vendorItemDesc.trim() ? ` - ${vendorItemDesc.trim()}` : ''}`,
         debit: 0,
@@ -6895,7 +7018,8 @@ function MobileVyaparAppContent() {
         source: 'Purchase',
         billNumber: genPurNo,
         billImageUrl: finalVendorImg || '',
-        billImageUrls: finalVendorImg ? [finalVendorImg] : []
+        billImageUrls: finalVendorImg ? [finalVendorImg] : [],
+        isSynced: true
       };
 
       if (finalVendorImg) {
@@ -6910,14 +7034,16 @@ function MobileVyaparAppContent() {
         const payTxDoc = {
           _id: `tx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
           partyId,
+          partyName: pName,
           date: pDate.toISOString(),
           details: `तुरंत भुगतान (${vendorPaymentMode === 'CASH' ? 'नकद' : vendorPaymentMode === 'UPI' ? 'UPI' : 'बैंक'}) #${genPurNo}`,
           debit: paidAmt,
           credit: 0,
           amount: paidAmt,
           type: 'payment',
-          source: 'PartyTransaction',
-          paymentMethod: vendorPaymentMode || 'CASH'
+          source: 'Purchase',
+          paymentMethod: vendorPaymentMode || 'CASH',
+          isSynced: true
         };
         newTxs.push(payTxDoc);
       }
@@ -7093,7 +7219,9 @@ function MobileVyaparAppContent() {
       }
       const newTxDoc = {
         _id: actualTxId,
+        id: actualTxId,
         partyId,
+        partyName: pName,
         date: txDate.toISOString(),
         details: notes,
         debit: amt,
@@ -7101,7 +7229,9 @@ function MobileVyaparAppContent() {
         amount: amt,
         type: 'payment',
         source: 'PartyTransaction',
-        paymentMethod: vendorPaymentMode || 'CASH'
+        paymentMethod: vendorPaymentMode || 'CASH',
+        isSynced: Boolean(serverTx?._id),
+        isOfflineCreated: !serverTx
       };
       setAllPartyTransactions(prev => [newTxDoc, ...(prev || [])]);
       try {

@@ -19,6 +19,8 @@ export const setupHandlers = () => {
       try { db.prepare(`ALTER TABLE customers ADD COLUMN balance REAL DEFAULT 0`).run(); } catch(e){}
       try { db.prepare(`ALTER TABLE customers ADD COLUMN party_type TEXT DEFAULT 'customer'`).run(); } catch(e){}
       try { db.prepare(`ALTER TABLE customers ADD COLUMN alternate_phone TEXT DEFAULT ''`).run(); } catch(e){}
+      try { db.prepare(`ALTER TABLE customers ADD COLUMN village TEXT DEFAULT ''`).run(); } catch(e){}
+      try { db.prepare(`ALTER TABLE customers ADD COLUMN city TEXT DEFAULT ''`).run(); } catch(e){}
       const stmt = db.prepare('SELECT * FROM customers WHERE is_deleted = 0 ORDER BY name ASC');
       return stmt.all();
     } catch(e) { console.error("Customer fetch error:", e); return []; }
@@ -31,10 +33,12 @@ export const setupHandlers = () => {
       try { db.prepare(`ALTER TABLE customers ADD COLUMN balance REAL DEFAULT 0`).run(); } catch(e){}
       try { db.prepare(`ALTER TABLE customers ADD COLUMN party_type TEXT DEFAULT 'customer'`).run(); } catch(e){}
       try { db.prepare(`ALTER TABLE customers ADD COLUMN alternate_phone TEXT DEFAULT ''`).run(); } catch(e){}
+      try { db.prepare(`ALTER TABLE customers ADD COLUMN village TEXT DEFAULT ''`).run(); } catch(e){}
+      try { db.prepare(`ALTER TABLE customers ADD COLUMN city TEXT DEFAULT ''`).run(); } catch(e){}
       const uuid = customer.uuid || customer._id || customer.id || uuidv4();
       const stmt = db.prepare(`
-        INSERT OR REPLACE INTO customers (uuid, name, gstin, phone, alternate_phone, email, address, balance, party_type, is_synced)
-        VALUES (@uuid, @name, @gstin, @phone, @alternate_phone, @email, @address, @balance, @party_type, 0)
+        INSERT OR REPLACE INTO customers (uuid, name, gstin, phone, alternate_phone, email, address, village, city, balance, party_type, is_synced)
+        VALUES (@uuid, @name, @gstin, @phone, @alternate_phone, @email, @address, @village, @city, @balance, @party_type, 0)
       `);
       
       stmt.run({ 
@@ -45,6 +49,8 @@ export const setupHandlers = () => {
         alternate_phone: customer.alternatePhone || customer.alternate_phone || '',
         email: customer.email || '',
         address: customer.address || '',
+        village: customer.village || customer.city || '',
+        city: customer.city || customer.village || '',
         balance: Number(customer.balance ?? customer.currentBalance ?? 0),
         party_type: customer.partyType || customer.party_type || customer.type || 'customer'
       });

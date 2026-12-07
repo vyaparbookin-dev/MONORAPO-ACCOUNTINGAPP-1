@@ -1247,12 +1247,12 @@ export default function PartiesPage() {
         setLoading(true);
       }
 
-      // Local-First: डेस्कटॉप ऐप के लिए लोकल SQLite से डेटा लें
-      let partiesLoaded = false;
+      // Local-First seed: डेस्कटॉप ऐप के लिए लोकल SQLite से तुरंत डेटा दिखाएं (ऑनलाइन होने पर सर्वर से भी सिंक जारी रहेगा)
+      let hasSqliteSeed = false;
       if (window.electron && window.electron.db) {
         try {
           const localParties = await window.electron.db.getCustomers();
-          if (localParties && localParties.length > 0) {
+          if (localParties && localParties.length > 0 && (!localCachedParties || localCachedParties.length === 0)) {
             setParties(localParties.map(p => ({
               ...p,
               id: p.uuid || p.id || p._id,
@@ -1263,16 +1263,19 @@ export default function PartiesPage() {
               partyType: p.party_type || p.partyType || p.type || 'customer',
               mobileNumber: p.phone || p.mobileNumber || '',
               phone: p.phone || p.mobileNumber || '',
-              alternatePhone: p.alternate_phone || p.alternatePhone || ''
+              alternatePhone: p.alternate_phone || p.alternatePhone || '',
+              village: p.village || p.city || '',
+              city: p.city || p.village || ''
             })));
-            partiesLoaded = true;
+            if (!isSilent) setLoading(false);
+            hasSqliteSeed = true;
           }
         } catch (dbErr) {
           console.warn("Electron SQLite fetch error:", dbErr);
         }
       }
 
-      if (!partiesLoaded) {
+      if (typeof navigator === 'undefined' || navigator.onLine !== false || !hasSqliteSeed) {
         const res = await api.get('/api/party').catch(() => api.get('/api/parties'));
         if (res && res.offline === true) {
           throw Object.assign(new Error('Offline fallback payload'), { isOfflineError: true, isNetworkFailure: true });
@@ -1421,14 +1424,19 @@ export default function PartiesPage() {
         creditLimit: parseFloat(formData.creditLimit) || 0
       };
 
-      // Desktop: लोकल SQLite में तुरंत सेव करें (Offline Guarantee)
+      // Desktop: लोकल SQLite में तुरंत सेव करें (Offline Guarantee + गांव सहित)
       if (window.electron && window.electron.db) {
         await window.electron.db.addCustomer({
           name: payload.name,
           gstin: '',
           phone: payload.mobileNumber,
+          alternatePhone: payload.alternatePhone,
           email: '',
-          address: payload.address
+          village: payload.village,
+          city: payload.city,
+          address: payload.address,
+          balance: payload.currentBalance,
+          partyType: payload.partyType
         });
       }
 
@@ -1813,6 +1821,7 @@ export default function PartiesPage() {
         _id: actualTxId,
         id: actualTxId,
         partyId,
+        partyName: paymentParty.name || '',
         date: txDate.toISOString(),
         createdAt: txDate.toISOString(),
         details: notes,
@@ -1822,12 +1831,27 @@ export default function PartiesPage() {
         type: paymentType === 'paid' ? 'payment' : 'receipt',
         source: 'PartiesPagePayment',
         paymentMethod: paymentMode,
-        isSynced: Boolean(serverTx?._id || serverTx?.id)
+        isSynced: Boolean(serverTx?._id || serverTx?.id),
+        isOfflineCreated: queuedPaymentOffline
       };
       try {
         const storedTxs = JSON.parse(localStorage.getItem("vb_local_party_txs") || "[]");
         localStorage.setItem("vb_local_party_txs", JSON.stringify([newTxDoc, ...storedTxs]));
       } catch (e) {}
+      if (currentCoId) {
+        try {
+          const cachedStmt = storageManager.getPartyStatement(currentCoId, partyId);
+          if (cachedStmt && Array.isArray(cachedStmt.transactions)) {
+            const nextCurBal = Number(paymentParty.currentBalance ?? paymentParty.balance ?? 0) + diff;
+            storageManager.savePartyStatement(currentCoId, partyId, {
+              ...cachedStmt,
+              closingBalance: nextCurBal,
+              party: { ...(cachedStmt.party || paymentParty), balance: nextCurBal, currentBalance: nextCurBal },
+              transactions: [newTxDoc, ...cachedStmt.transactions]
+            });
+          }
+        } catch (e) {}
+      }
 
       const formattedDate = txDate.toLocaleDateString('hi-IN', { day: 'numeric', month: 'short', year: 'numeric' });
       alert(
@@ -1896,10 +1920,50 @@ export default function PartiesPage() {
     const pId = party._id || party.id;
     const currentCoId = String(localStorage.getItem("companyId") || "").trim();
 
-    // 1. Check offline cached statement first
+    const mergeOfflineLedgerIntoStatement = (baseStmt) => {
+      try {
+        const localBills = (storageManager.getBills(currentCoId) || []).filter(b => {
+          const bpId = b.partyId?._id || b.partyId?.id || b.partyId || b.party;
+          return String(bpId) === String(pId) && b.isOfflineCreated === true && b.synced !== true;
+        });
+        const storedTxs = JSON.parse(localStorage.getItem("vb_local_party_txs") || "[]");
+        const unsyncedTxs = (Array.isArray(storedTxs) ? storedTxs : []).filter(t =>
+          t && String(t.partyId?._id || t.partyId?.id || t.partyId || "") === String(pId) && t.isSynced !== true
+        );
+        const existingIds = new Set((baseStmt?.transactions || []).map(x => String(x._id || x.id || '')));
+        const extraRows = [
+          ...localBills
+            .filter(b => !existingIds.has(String(b._id || b.id)))
+            .map(b => ({
+              _id: b._id || b.id,
+              id: b._id || b.id,
+              date: b.date || b.createdAt,
+              createdAt: b.date || b.createdAt,
+              details: `बिल संख्या #${b.billNumber || b.invoiceNumber || 'Offline'}`,
+              billNumber: b.billNumber || b.invoiceNumber,
+              debit: (party.partyType || party.type) === 'supplier' ? 0 : Number(b.totalAmount || b.grandTotal || b.total || 0),
+              credit: (party.partyType || party.type) === 'supplier' ? Number(b.totalAmount || b.grandTotal || b.total || 0) : 0,
+              amount: Number(b.totalAmount || b.grandTotal || b.total || 0),
+              type: 'sale',
+              source: 'Billing',
+              paymentMethod: b.paymentMode || b.paymentMethod || 'Cash'
+            })),
+          ...unsyncedTxs.filter(t => !existingIds.has(String(t._id || t.id)))
+        ];
+        if (extraRows.length === 0) return baseStmt;
+        return {
+          ...baseStmt,
+          transactions: [...extraRows, ...(baseStmt?.transactions || [])]
+        };
+      } catch (e) {
+        return baseStmt;
+      }
+    };
+
+    // 1. Check offline cached statement first (always overlay unsynced offline Udhar/Jama entries)
     const cachedStmt = storageManager.getPartyStatement(currentCoId, pId);
     if (cachedStmt) {
-      setStatementData(cachedStmt);
+      setStatementData(mergeOfflineLedgerIntoStatement(cachedStmt));
       setStatementLoading(false);
     } else {
       // 2. Synthesize instant offline statement from local bills and local transactions

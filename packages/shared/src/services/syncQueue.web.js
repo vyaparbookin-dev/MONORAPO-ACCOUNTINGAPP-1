@@ -169,11 +169,42 @@ const processQueue = async () => {
       continue;
     }
     try {
+      // Avoid double-posting a payment/receipt if MobileVyaparApp already synced it via vb_local_party_txs
+      if (request.entity === 'payment' && request.entityId && typeof localStorage !== 'undefined') {
+        const localTxs = readLocalJson('vb_local_party_txs', []);
+        if (Array.isArray(localTxs) && localTxs.some(t => t && String(t._id || t.id) === String(request.entityId) && t.isSynced === true)) {
+          await saveQueue([...deferredCustomItems, ...queue]);
+          continue;
+        }
+      }
+
       const res = await api({ method: request.method || 'POST', url: request.url, data: request.data });
-      const createdEntity = res?.data?.party || res?.party || res?.data?.staff || res?.staff || res?.data || res;
+      const createdEntity = res?.data?.party || res?.party || res?.data?.staff || res?.staff || res?.data?.transaction || res?.transaction || res?.data || res;
       const serverId = createdEntity?._id || createdEntity?.id;
       if (request.entityId && isTempOfflineId(request.entityId) && serverId) {
         remapQueuedTempId(queue, request.entityId, serverId);
+        // Mirror tempId -> serverId & synced flag into vb_local_party_txs to keep mobile ledger & sync idempotent
+        if (typeof localStorage !== 'undefined') {
+          try {
+            const localTxs = readLocalJson('vb_local_party_txs', []);
+            if (Array.isArray(localTxs) && localTxs.length > 0) {
+              let touched = false;
+              const updatedTxs = localTxs.map(t => {
+                if (!t) return t;
+                if (request.entity === 'payment' && (String(t._id || t.id) === String(request.entityId))) {
+                  touched = true;
+                  return { ...t, _id: serverId, id: serverId, isSynced: true, isOfflineCreated: false };
+                }
+                if (request.entity === 'party' && String(t.partyId?._id || t.partyId?.id || t.partyId || '') === String(request.entityId)) {
+                  touched = true;
+                  return { ...t, partyId: serverId };
+                }
+                return t;
+              });
+              if (touched) writeLocalJson('vb_local_party_txs', updatedTxs);
+            }
+          } catch (txErr) {}
+        }
       }
       syncedCount++;
       console.log(`Successfully synced: ${request.method} ${request.url}`);
