@@ -1183,6 +1183,121 @@ function MobileVyaparAppContent() {
       return [];
     }
   });
+
+  // 🔔 IN-APP APK / WEB UPDATE NOTIFIER (बिना डेटा डिलीट किए 1-क्लिक अपडेट)
+  const [appUpdateBanner, setAppUpdateBanner] = useState(null);
+  useEffect(() => {
+    let cancelled = false;
+    const checkAppUpdates = async () => {
+      if (typeof window === "undefined") return;
+      if (typeof navigator !== "undefined" && !navigator.onLine) return;
+
+      // 1. Check Native Android APK version via Bridge or User-Agent
+      const ua = navigator.userAgent || "";
+      const hasBridge = typeof window.VyaparAndroidBridge?.getAppVersionJson === "function";
+      const isAndroidApk = hasBridge || /VyaparBookApp\//i.test(ua);
+
+      if (isAndroidApk) {
+        try {
+          let installedCode = 0;
+          let installerPkg = "";
+          if (hasBridge) {
+            const info = JSON.parse(window.VyaparAndroidBridge.getAppVersionJson());
+            installedCode = Number(info?.versionCode || 0);
+            installerPkg = String(info?.installerPackage || "").toLowerCase();
+          } else {
+            const m = ua.match(/VyaparBookApp\/[\d.]+\/(\d+)/i);
+            // Older VyaparBookApp/1.0 APKs (<= v1.4.1) have no code suffix -> treat as <=113
+            installedCode = m ? Number(m[1]) : 113;
+          }
+
+          const resp = await fetch(`/app-version.json?t=${Date.now()}`, { cache: "no-store" });
+          if (resp.ok) {
+            const manifest = await resp.json();
+            const latestCode = Number(manifest?.latestVersionCode || 0);
+            const snoozeKey = `vb_update_snooze_${latestCode}`;
+            const snoozeUntil = Number(localStorage.getItem(snoozeKey) || 0);
+            if (!cancelled && latestCode > installedCode && Date.now() > snoozeUntil) {
+              const isIndusInstall = installerPkg.includes("indus") || installerPkg.includes("phonepe");
+              const targetUrl = isIndusInstall && manifest?.indusStoreUrl
+                ? manifest.indusStoreUrl
+                : (manifest?.apkUrl || "https://github.com/vyaparbookin-dev/MONORAPO-ACCOUNTINGAPP-1/releases/download/latest-apk/VyaparBook.apk");
+              setAppUpdateBanner({
+                kind: "apk",
+                versionName: manifest?.latestVersionName || "",
+                versionCode: latestCode,
+                notes: manifest?.releaseNotes || "नया अपडेट उपलब्ध है (डेटा सुरक्षित रहेगा)",
+                url: targetUrl,
+                isIndusInstall
+              });
+              return;
+            }
+          }
+        } catch (e) {}
+      }
+
+      // 2. Check Web/PWA Service Worker waiting bundle
+      try {
+        if ("serviceWorker" in navigator) {
+          const reg = await navigator.serviceWorker.getRegistration();
+          if (reg) {
+            reg.update().catch(() => {});
+            const notifySw = () => {
+              if (!cancelled) {
+                setAppUpdateBanner((prev) => prev?.kind === "apk" ? prev : {
+                  kind: "pwa",
+                  versionName: "नया वेब वर्ज़न",
+                  notes: "नए फ़ीचर व सुधार तैयार हैं — रीलोड करके तुरंत पाएं",
+                  reg
+                });
+              }
+            };
+            if (reg.waiting) notifySw();
+            reg.addEventListener("updatefound", () => {
+              const installing = reg.installing;
+              if (!installing) return;
+              installing.addEventListener("statechange", () => {
+                if (installing.state === "installed" && navigator.serviceWorker.controller) {
+                  notifySw();
+                }
+              });
+            });
+          }
+        }
+      } catch (e) {}
+    };
+
+    const tId = setTimeout(checkAppUpdates, 2500);
+    return () => {
+      cancelled = true;
+      clearTimeout(tId);
+    };
+  }, []);
+
+  const handleApplyAppUpdate = () => {
+    if (!appUpdateBanner) return;
+    if (appUpdateBanner.kind === "apk" && appUpdateBanner.url) {
+      if (typeof window.VyaparAndroidBridge?.openUpdateUrl === "function") {
+        window.VyaparAndroidBridge.openUpdateUrl(appUpdateBanner.url);
+      } else {
+        window.open(appUpdateBanner.url, "_blank", "noopener");
+      }
+    } else if (appUpdateBanner.kind === "pwa") {
+      try {
+        appUpdateBanner.reg?.waiting?.postMessage({ type: "SKIP_WAITING" });
+      } catch (e) {}
+      window.location.reload();
+    }
+  };
+
+  const handleDismissAppUpdate = () => {
+    if (appUpdateBanner?.kind === "apk" && appUpdateBanner?.versionCode) {
+      try {
+        localStorage.setItem(`vb_update_snooze_${appUpdateBanner.versionCode}`, String(Date.now() + 12 * 60 * 60 * 1000));
+      } catch (e) {}
+    }
+    setAppUpdateBanner(null);
+  };
   const [showPartyTxForm, setShowPartyTxForm] = useState(false);
   const [partyTxType, setPartyTxType] = useState('paid'); // 'paid' (मैंने दिए) or 'received' (मुझे मिले)
   const [partyTxAmount, setPartyTxAmount] = useState('');
@@ -1717,6 +1832,121 @@ function MobileVyaparAppContent() {
       return [];
     }
   });
+
+  // 🔔 IN-APP APK / WEB UPDATE NOTIFIER (बिना डेटा डिलीट किए 1-क्लिक अपडेट)
+  const [appUpdateBanner, setAppUpdateBanner] = useState(null);
+  useEffect(() => {
+    let cancelled = false;
+    const checkAppUpdates = async () => {
+      if (typeof window === "undefined") return;
+      if (typeof navigator !== "undefined" && !navigator.onLine) return;
+
+      // 1. Check Native Android APK version via Bridge or User-Agent
+      const ua = navigator.userAgent || "";
+      const hasBridge = typeof window.VyaparAndroidBridge?.getAppVersionJson === "function";
+      const isAndroidApk = hasBridge || /VyaparBookApp\//i.test(ua);
+
+      if (isAndroidApk) {
+        try {
+          let installedCode = 0;
+          let installerPkg = "";
+          if (hasBridge) {
+            const info = JSON.parse(window.VyaparAndroidBridge.getAppVersionJson());
+            installedCode = Number(info?.versionCode || 0);
+            installerPkg = String(info?.installerPackage || "").toLowerCase();
+          } else {
+            const m = ua.match(/VyaparBookApp\/[\d.]+\/(\d+)/i);
+            // Older VyaparBookApp/1.0 APKs (<= v1.4.1) have no code suffix -> treat as <=113
+            installedCode = m ? Number(m[1]) : 113;
+          }
+
+          const resp = await fetch(`/app-version.json?t=${Date.now()}`, { cache: "no-store" });
+          if (resp.ok) {
+            const manifest = await resp.json();
+            const latestCode = Number(manifest?.latestVersionCode || 0);
+            const snoozeKey = `vb_update_snooze_${latestCode}`;
+            const snoozeUntil = Number(localStorage.getItem(snoozeKey) || 0);
+            if (!cancelled && latestCode > installedCode && Date.now() > snoozeUntil) {
+              const isIndusInstall = installerPkg.includes("indus") || installerPkg.includes("phonepe");
+              const targetUrl = isIndusInstall && manifest?.indusStoreUrl
+                ? manifest.indusStoreUrl
+                : (manifest?.apkUrl || "https://github.com/vyaparbookin-dev/MONORAPO-ACCOUNTINGAPP-1/releases/download/latest-apk/VyaparBook.apk");
+              setAppUpdateBanner({
+                kind: "apk",
+                versionName: manifest?.latestVersionName || "",
+                versionCode: latestCode,
+                notes: manifest?.releaseNotes || "नया अपडेट उपलब्ध है (डेटा सुरक्षित रहेगा)",
+                url: targetUrl,
+                isIndusInstall
+              });
+              return;
+            }
+          }
+        } catch (e) {}
+      }
+
+      // 2. Check Web/PWA Service Worker waiting bundle
+      try {
+        if ("serviceWorker" in navigator) {
+          const reg = await navigator.serviceWorker.getRegistration();
+          if (reg) {
+            reg.update().catch(() => {});
+            const notifySw = () => {
+              if (!cancelled) {
+                setAppUpdateBanner((prev) => prev?.kind === "apk" ? prev : {
+                  kind: "pwa",
+                  versionName: "नया वेब वर्ज़न",
+                  notes: "नए फ़ीचर व सुधार तैयार हैं — रीलोड करके तुरंत पाएं",
+                  reg
+                });
+              }
+            };
+            if (reg.waiting) notifySw();
+            reg.addEventListener("updatefound", () => {
+              const installing = reg.installing;
+              if (!installing) return;
+              installing.addEventListener("statechange", () => {
+                if (installing.state === "installed" && navigator.serviceWorker.controller) {
+                  notifySw();
+                }
+              });
+            });
+          }
+        }
+      } catch (e) {}
+    };
+
+    const tId = setTimeout(checkAppUpdates, 2500);
+    return () => {
+      cancelled = true;
+      clearTimeout(tId);
+    };
+  }, []);
+
+  const handleApplyAppUpdate = () => {
+    if (!appUpdateBanner) return;
+    if (appUpdateBanner.kind === "apk" && appUpdateBanner.url) {
+      if (typeof window.VyaparAndroidBridge?.openUpdateUrl === "function") {
+        window.VyaparAndroidBridge.openUpdateUrl(appUpdateBanner.url);
+      } else {
+        window.open(appUpdateBanner.url, "_blank", "noopener");
+      }
+    } else if (appUpdateBanner.kind === "pwa") {
+      try {
+        appUpdateBanner.reg?.waiting?.postMessage({ type: "SKIP_WAITING" });
+      } catch (e) {}
+      window.location.reload();
+    }
+  };
+
+  const handleDismissAppUpdate = () => {
+    if (appUpdateBanner?.kind === "apk" && appUpdateBanner?.versionCode) {
+      try {
+        localStorage.setItem(`vb_update_snooze_${appUpdateBanner.versionCode}`, String(Date.now() + 12 * 60 * 60 * 1000));
+      } catch (e) {}
+    }
+    setAppUpdateBanner(null);
+  };
   const [bankAccounts, setBankAccounts] = useState(() => {
     try {
       if (typeof localStorage !== "undefined") {
@@ -8594,6 +8824,35 @@ function MobileVyaparAppContent() {
           </button>
         </div>
       </header>
+
+      {/* 🆕 1-CLICK IN-APP UPDATE NOTIFICATION BANNER (APK + PWA) */}
+      {appUpdateBanner && (
+        <div className="bg-gradient-to-r from-emerald-600 via-teal-600 to-indigo-600 text-white px-3.5 py-2 flex items-center justify-between gap-2 shadow-md sticky top-[53px] z-20 animate-in fade-in">
+          <div className="min-w-0">
+            <div className="text-[11px] font-black leading-tight flex items-center gap-1">
+              <span>🆕 नया ऐप अपडेट ({appUpdateBanner.versionName}) उपलब्ध है!</span>
+            </div>
+            <div className="text-[10px] text-emerald-50 truncate">{appUpdateBanner.notes}</div>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleApplyAppUpdate}
+              className="px-2.5 py-1 bg-white text-emerald-900 font-extrabold text-[10px] rounded-md shadow-xs cursor-pointer active:scale-95"
+            >
+              {appUpdateBanner.kind === "apk" ? "अभी अपडेट करें" : "अभी लागू करें"}
+            </button>
+            <button
+              type="button"
+              onClick={handleDismissAppUpdate}
+              className="px-1.5 py-1 text-[10px] font-bold text-white/85 hover:text-white cursor-pointer"
+              aria-label="बाद में"
+            >
+              बाद में
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* ⚡ OFFLINE / SYNC STATUS BANNER */}
       {!isOnline && (

@@ -1,6 +1,6 @@
 {
   "name": "red-accounting-desktop",
-  "version": "1.2.5",
+  "version": "1.2.6",
   "description": "Desktop client for Red Accounting",
   "author": "Red Accounting Team",
   "main": "main.cjs",
@@ -50,10 +50,8 @@
     "productName": "Red Accounting Book",
     "publish": [
       {
-        "provider": "github",
-        "owner": "vyaparbookin-dev",
-        "repo": "MONORAPO-ACCOUNTINGAPP-1",
-        "releaseType": "release"
+        "provider": "generic",
+        "url": "https://github.com/vyaparbookin-dev/MONORAPO-ACCOUNTINGAPP-1/releases/download/desktop-latest"
       }
     ],
     "files": [
@@ -70,7 +68,8 @@
     },
     "win": {
       "target": "nsis",
-      "icon": "icon.ico"
+      "icon": "icon.ico",
+      "artifactName": "Red-Accounting-Book-Setup-${version}.${ext}"
     },
     "nsis": {
       "oneClick": false,

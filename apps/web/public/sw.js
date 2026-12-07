@@ -88,8 +88,8 @@ self.addEventListener('fetch', (event) => {
   // so Axios receives true network errors offline instead of synthetic JSON payloads!
   if (!url.protocol.startsWith('http') || url.origin !== self.location.origin) return;
 
-  // Never intercept service worker script itself so updates always pass directly to network
-  if (url.pathname === '/sw.js') return;
+  // Never intercept service worker or live version manifest so updates always pass directly to network
+  if (url.pathname === '/sw.js' || url.pathname === '/app-version.json') return;
 
   // Same-origin /api/* should never return fake 200 offline JSON
   if (url.pathname.startsWith('/api/')) return;

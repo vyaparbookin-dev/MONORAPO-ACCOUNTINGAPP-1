@@ -44,15 +44,30 @@ jobs:
           name: Red-Accounting-Book-Windows-Installer
           path: |
             apps/desktop/dist_electron/*.exe
+            apps/desktop/dist_electron/*.blockmap
             apps/desktop/dist_electron/latest.yml
           if-no-files-found: warn
 
-      - name: 🚀 Release Windows App to GitHub (if tagged)
+      - name: 🚀 Publish Desktop Auto-Update Release (desktop-latest)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: desktop-latest
+          name: "Red Accounting Book Desktop (Latest Windows Release)"
+          body: "Automatic latest Windows Desktop installer and electron-updater latest.yml feed."
+          files: |
+            apps/desktop/dist_electron/*.exe
+            apps/desktop/dist_electron/*.blockmap
+            apps/desktop/dist_electron/latest.yml
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 🚀 Release Windows App to GitHub Tag (if tagged)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: |
             apps/desktop/dist_electron/*.exe
+            apps/desktop/dist_electron/*.blockmap
             apps/desktop/dist_electron/latest.yml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

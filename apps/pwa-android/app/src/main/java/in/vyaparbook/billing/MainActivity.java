@@ -6,6 +6,7 @@ import android.app.AlertDialog;
 import android.app.Dialog;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.graphics.Bitmap;
 import android.net.ConnectivityManager;
 import android.net.Network;
@@ -20,7 +21,10 @@ import android.provider.MediaStore;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.JsResult;
+
+import org.json.JSONObject;
 import android.webkit.SslErrorHandler;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -185,10 +189,21 @@ public class MainActivity extends AppCompatActivity {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         }
 
-        // Clean Chrome-compatible User Agent (avoids Google OAuth 403 disallowed_useragent on "; wv")
+        // Clean Chrome-compatible User Agent with real app version & versionCode for update detection
+        String verName = "1.0";
+        long verCode = 1;
+        try {
+            PackageInfo pInfo = getPackageManager().getPackageInfo(getPackageName(), 0);
+            if (pInfo != null) {
+                verName = pInfo.versionName != null ? pInfo.versionName : "1.0";
+                verCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? pInfo.getLongVersionCode() : pInfo.versionCode;
+            }
+        } catch (Exception ignored) {}
         String rawUa = settings.getUserAgentString();
         String cleanUa = (rawUa != null ? rawUa.replace("; wv)", ")").replace("; wv", "") : "Mozilla/5.0");
-        settings.setUserAgentString(cleanUa + " VyaparBookApp/1.0");
+        settings.setUserAgentString(cleanUa + " VyaparBookApp/" + verName + "/" + verCode);
+
+        webView.addJavascriptInterface(new VyaparAndroidBridge(), "VyaparAndroidBridge");
 
         webView.setWebViewClient(new WebViewClient() {
             @Override
@@ -356,6 +371,47 @@ public class MainActivity extends AppCompatActivity {
                 return true;
             }
         });
+    }
+
+    private class VyaparAndroidBridge {
+        @JavascriptInterface
+        public String getAppVersionJson() {
+            try {
+                PackageInfo pInfo = getPackageManager().getPackageInfo(getPackageName(), 0);
+                String verName = pInfo != null && pInfo.versionName != null ? pInfo.versionName : "1.0";
+                long verCode = pInfo == null ? 1 : (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? pInfo.getLongVersionCode() : pInfo.versionCode);
+                String installer = "";
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        installer = getPackageManager().getInstallSourceInfo(getPackageName()).getInstallingPackageName();
+                    } else {
+                        installer = getPackageManager().getInstallerPackageName(getPackageName());
+                    }
+                } catch (Exception ignored) {}
+                JSONObject obj = new JSONObject();
+                obj.put("versionName", verName);
+                obj.put("versionCode", verCode);
+                obj.put("packageName", getPackageName());
+                obj.put("installerPackage", installer != null ? installer : "");
+                return obj.toString();
+            } catch (Exception e) {
+                return "{\"versionName\":\"1.0\",\"versionCode\":1,\"packageName\":\"" + getPackageName() + "\",\"installerPackage\":\"\"}";
+            }
+        }
+
+        @JavascriptInterface
+        public void openUpdateUrl(String targetUrl) {
+            if (targetUrl == null) return;
+            String trimmed = targetUrl.trim();
+            if (!trimmed.startsWith("https://") && !trimmed.startsWith("market://")) return;
+            runOnUiThread(() -> {
+                try {
+                    Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(trimmed));
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(intent);
+                } catch (Exception ignored) {}
+            });
+        }
     }
 
     private File createImageFile() throws IOException {

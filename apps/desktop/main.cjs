@@ -197,9 +197,11 @@ app.whenReady().then(() => {
   // Check updates safely without throwing unhandled rejection offline or 404
   try {
     if (app.isPackaged) {
-      autoUpdater.checkForUpdatesAndNotify().catch((err) => {
-        log.warn('Auto updater check skipped:', err?.message || err);
-      });
+      setTimeout(() => {
+        autoUpdater.checkForUpdatesAndNotify().catch((err) => {
+          log.warn('Auto updater check skipped:', err?.message || err);
+        });
+      }, 3000);
     }
   } catch (err) {
     log.warn('Auto updater init note:', err?.message || err);
