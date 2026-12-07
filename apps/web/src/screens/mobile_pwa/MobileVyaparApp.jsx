@@ -1186,93 +1186,166 @@ function MobileVyaparAppContent() {
 
   // 🔔 IN-APP APK / WEB UPDATE NOTIFIER (बिना डेटा डिलीट किए 1-क्लिक अपडेट)
   const [appUpdateBanner, setAppUpdateBanner] = useState(null);
-  useEffect(() => {
-    let cancelled = false;
-    const checkAppUpdates = async () => {
-      if (typeof window === "undefined") return;
-      if (typeof navigator !== "undefined" && !navigator.onLine) return;
-
-      // 1. Check Native Android APK version via Bridge or User-Agent
-      const ua = navigator.userAgent || "";
-      const hasBridge = typeof window.VyaparAndroidBridge?.getAppVersionJson === "function";
-      const isAndroidApk = hasBridge || /VyaparBookApp\//i.test(ua);
-
-      if (isAndroidApk) {
-        try {
-          let installedCode = 0;
-          let installerPkg = "";
-          if (hasBridge) {
-            const info = JSON.parse(window.VyaparAndroidBridge.getAppVersionJson());
-            installedCode = Number(info?.versionCode || 0);
-            installerPkg = String(info?.installerPackage || "").toLowerCase();
-          } else {
-            const m = ua.match(/VyaparBookApp\/[\d.]+\/(\d+)/i);
-            // Older VyaparBookApp/1.0 APKs (<= v1.4.1) have no code suffix -> treat as <=113
-            installedCode = m ? Number(m[1]) : 113;
-          }
-
-          const resp = await fetch(`/app-version.json?t=${Date.now()}`, { cache: "no-store" });
-          if (resp.ok) {
-            const manifest = await resp.json();
-            const latestCode = Number(manifest?.latestVersionCode || 0);
-            const snoozeKey = `vb_update_snooze_${latestCode}`;
-            const snoozeUntil = Number(localStorage.getItem(snoozeKey) || 0);
-            if (!cancelled && latestCode > installedCode && Date.now() > snoozeUntil) {
-              const isIndusInstall = installerPkg.includes("indus") || installerPkg.includes("phonepe");
-              const targetUrl = isIndusInstall && manifest?.indusStoreUrl
-                ? manifest.indusStoreUrl
-                : (manifest?.apkUrl || "https://github.com/vyaparbookin-dev/MONORAPO-ACCOUNTINGAPP-1/releases/download/latest-apk/VyaparBook.apk");
-              setAppUpdateBanner({
-                kind: "apk",
-                versionName: manifest?.latestVersionName || "",
-                versionCode: latestCode,
-                notes: manifest?.releaseNotes || "नया अपडेट उपलब्ध है (डेटा सुरक्षित रहेगा)",
-                url: targetUrl,
-                isIndusInstall
-              });
-              return;
-            }
-          }
-        } catch (e) {}
-      }
-
-      // 2. Check Web/PWA Service Worker waiting bundle
+  const [appVersionMeta, setAppVersionMeta] = useState(() => {
+    const ua = typeof navigator !== "undefined" ? (navigator.userAgent || "") : "";
+    const hasBridge = typeof window !== "undefined" && typeof window.VyaparAndroidBridge?.getAppVersionJson === "function";
+    if (hasBridge) {
       try {
-        if ("serviceWorker" in navigator) {
-          const reg = await navigator.serviceWorker.getRegistration();
-          if (reg) {
-            reg.update().catch(() => {});
-            const notifySw = () => {
-              if (!cancelled) {
-                setAppUpdateBanner((prev) => prev?.kind === "apk" ? prev : {
-                  kind: "pwa",
-                  versionName: "नया वेब वर्ज़न",
-                  notes: "नए फ़ीचर व सुधार तैयार हैं — रीलोड करके तुरंत पाएं",
-                  reg
-                });
-              }
-            };
-            if (reg.waiting) notifySw();
-            reg.addEventListener("updatefound", () => {
-              const installing = reg.installing;
-              if (!installing) return;
-              installing.addEventListener("statechange", () => {
-                if (installing.state === "installed" && navigator.serviceWorker.controller) {
-                  notifySw();
-                }
-              });
+        const info = JSON.parse(window.VyaparAndroidBridge.getAppVersionJson());
+        return {
+          installedLabel: `v${info.versionName || "1.4.2"} (Build ${info.versionCode || 114})`,
+          installedCode: Number(info.versionCode || 114),
+          isAndroidApk: true,
+          latestLabel: "जांच बाकी...",
+          updateAvailable: false,
+          checking: false
+        };
+      } catch (e) {}
+    }
+    if (/VyaparBookApp\//i.test(ua)) {
+      const m = ua.match(/VyaparBookApp\/([\d.]+)(?:\/(\d+))?/i);
+      const vName = m?.[1] || "1.0";
+      const vCode = m?.[2] ? Number(m[2]) : 113;
+      return {
+        installedLabel: m?.[2] ? `v${vName} (Build ${vCode})` : "v1.4.1 या पुराना APK",
+        installedCode: vCode,
+        isAndroidApk: true,
+        latestLabel: "जांच बाकी...",
+        updateAvailable: false,
+        checking: false
+      };
+    }
+    return {
+      installedLabel: "Web / PWA (लाइव)",
+      installedCode: null,
+      isAndroidApk: false,
+      latestLabel: "लाइव वर्ज़न",
+      updateAvailable: false,
+      checking: false
+    };
+  });
+
+  const checkAppUpdates = useCallback(async (isManual = false) => {
+    if (typeof window === "undefined") return;
+    setAppVersionMeta((prev) => ({ ...prev, checking: true }));
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      setAppVersionMeta((prev) => ({ ...prev, checking: false, latestLabel: "ऑफ़लाइन मोड" }));
+      return;
+    }
+
+    // 1. Check Native Android APK version via Bridge or User-Agent
+    const ua = navigator.userAgent || "";
+    const hasBridge = typeof window.VyaparAndroidBridge?.getAppVersionJson === "function";
+    const isAndroidApk = hasBridge || /VyaparBookApp\//i.test(ua);
+
+    if (isAndroidApk) {
+      try {
+        let installedCode = 0;
+        let installedLabel = "v1.4.1 या पुराना APK";
+        let installerPkg = "";
+        if (hasBridge) {
+          const info = JSON.parse(window.VyaparAndroidBridge.getAppVersionJson());
+          installedCode = Number(info?.versionCode || 0);
+          installedLabel = `v${info?.versionName || "1.4.2"} (Build ${installedCode})`;
+          installerPkg = String(info?.installerPackage || "").toLowerCase();
+        } else {
+          const m = ua.match(/VyaparBookApp\/([\d.]+)(?:\/(\d+))?/i);
+          installedCode = m?.[2] ? Number(m[2]) : 113;
+          installedLabel = m?.[2] ? `v${m[1]} (Build ${installedCode})` : "v1.4.1 या पुराना APK";
+        }
+
+        const resp = await fetch(`/app-version.json?t=${Date.now()}`, { cache: "no-store" });
+        if (resp.ok) {
+          const manifest = await resp.json();
+          const latestCode = Number(manifest?.latestVersionCode || 0);
+          const latestLabel = manifest?.latestVersionName
+            ? `v${manifest.latestVersionName} (Build ${latestCode})`
+            : `Build ${latestCode}`;
+          const isOutdated = latestCode > installedCode;
+          const snoozeKey = `vb_update_snooze_${latestCode}`;
+          const snoozeUntil = Number(localStorage.getItem(snoozeKey) || 0);
+          const isIndusInstall = installerPkg.includes("indus") || installerPkg.includes("phonepe");
+          const targetUrl = isIndusInstall && manifest?.indusStoreUrl
+            ? manifest.indusStoreUrl
+            : (manifest?.apkUrl || "https://github.com/vyaparbookin-dev/MONORAPO-ACCOUNTINGAPP-1/releases/download/latest-apk/VyaparBook.apk");
+
+          setAppVersionMeta({
+            installedLabel,
+            installedCode,
+            isAndroidApk: true,
+            latestLabel,
+            latestVersionName: manifest?.latestVersionName || "",
+            updateAvailable: isOutdated,
+            checking: false
+          });
+
+          if (isOutdated && (isManual || Date.now() > snoozeUntil)) {
+            setAppUpdateBanner({
+              kind: "apk",
+              versionName: manifest?.latestVersionName || "",
+              versionCode: latestCode,
+              notes: manifest?.releaseNotes || "नया अपडेट उपलब्ध है (डेटा सुरक्षित रहेगा)",
+              url: targetUrl,
+              isIndusInstall
             });
+          } else if (isManual && !isOutdated) {
+            alert(`✅ आपका मोबाइल ऐप पहले से सबसे नए वर्ज़न (${installedLabel}) पर है!`);
           }
+          return;
         }
       } catch (e) {}
-    };
+    }
 
-    const tId = setTimeout(checkAppUpdates, 2500);
-    return () => {
-      cancelled = true;
-      clearTimeout(tId);
-    };
+    // 2. Web / PWA: Fetch app-version.json for display & check Service Worker
+    try {
+      const resp = await fetch(`/app-version.json?t=${Date.now()}`, { cache: "no-store" });
+      if (resp.ok) {
+        const manifest = await resp.json();
+        setAppVersionMeta((prev) => ({
+          ...prev,
+          latestLabel: manifest?.latestVersionName ? `v${manifest.latestVersionName}` : "लाइव",
+          checking: false
+        }));
+      }
+    } catch (e) {}
+
+    try {
+      if ("serviceWorker" in navigator) {
+        const reg = await navigator.serviceWorker.getRegistration();
+        if (reg) {
+          await reg.update().catch(() => {});
+          const notifySw = () => {
+            setAppVersionMeta((prev) => ({ ...prev, updateAvailable: true, checking: false }));
+            setAppUpdateBanner((prev) => prev?.kind === "apk" ? prev : {
+              kind: "pwa",
+              versionName: "नया वेब वर्ज़न",
+              notes: "नए फ़ीचर व सुधार तैयार हैं — रीलोड करके तुरंत पाएं",
+              reg
+            });
+          };
+          if (reg.waiting) notifySw();
+          reg.addEventListener("updatefound", () => {
+            const installing = reg.installing;
+            if (!installing) return;
+            installing.addEventListener("statechange", () => {
+              if (installing.state === "installed" && navigator.serviceWorker.controller) {
+                notifySw();
+              }
+            });
+          });
+        }
+      }
+    } catch (e) {}
+    setAppVersionMeta((prev) => ({ ...prev, checking: false }));
+    if (isManual && !isAndroidApk) {
+      alert("✅ आपका Web/PWA ऐप सबसे नए वर्ज़न पर अपडेटेड है!");
+    }
   }, []);
+
+  useEffect(() => {
+    const tId = setTimeout(() => { checkAppUpdates(false); }, 2500);
+    return () => clearTimeout(tId);
+  }, [checkAppUpdates]);
 
   const handleApplyAppUpdate = () => {
     if (!appUpdateBanner) return;
@@ -10742,6 +10815,42 @@ function MobileVyaparAppContent() {
                   </button>
                 )}
               </div>
+            </div>
+
+            {/* 📱 App Version & Update Status Card (हमेशा दिखने वाला वर्ज़न कार्ड) */}
+            <div className="p-3.5 bg-white border border-slate-200 rounded-2xl shadow-sm space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <div className="text-xs font-black text-slate-900">📱 ऐप वर्ज़न (App Version)</div>
+                  <div className="text-[11px] font-bold text-slate-600 mt-0.5">
+                    मौजूदा: <span className="text-indigo-700 font-black">{appVersionMeta.installedLabel}</span>
+                  </div>
+                  <div className="text-[11px] font-bold text-slate-500">
+                    नया उपलब्ध: <span className={appVersionMeta.updateAvailable ? "text-emerald-700 font-black" : "text-slate-700 font-bold"}>{appVersionMeta.latestLabel}</span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => checkAppUpdates(true)}
+                  disabled={appVersionMeta.checking}
+                  className="px-2.5 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-extrabold text-[11px] border border-indigo-200 cursor-pointer shrink-0 active:scale-95"
+                >
+                  {appVersionMeta.checking ? "जांच रहे..." : "🔄 अपडेट चेक"}
+                </button>
+              </div>
+              {appVersionMeta.updateAvailable || appUpdateBanner ? (
+                <button
+                  type="button"
+                  onClick={handleApplyAppUpdate}
+                  className="w-full py-2 bg-gradient-to-r from-emerald-600 to-teal-600 text-white font-black text-xs rounded-xl shadow-sm cursor-pointer active:scale-95"
+                >
+                  ⬇️ नया अपडेट ({appUpdateBanner?.versionName || appVersionMeta.latestVersionName || appVersionMeta.latestLabel}) अभी इंस्टॉल करें
+                </button>
+              ) : (
+                <div className="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1">
+                  ✅ आपका ऐप सबसे नए वर्ज़न पर चल रहा है
+                </div>
+              )}
             </div>
 
             {/* Quick Actions List */}

@@ -215,6 +215,69 @@ export default function DashboardLayout() {
     window.location.href = "/login";
   };
 
+  // 📦 App Version & Live Update Checker (Desktop Electron + Web PWA)
+  const [appVerInfo, setAppVerInfo] = useState({
+    currentVersion: '',
+    status: 'idle', // idle | checking | available | up-to-date | downloading | downloaded | error
+    availableVersion: null,
+    downloadedVersion: null,
+    percent: 0,
+    platform: typeof window !== 'undefined' && window.electron ? 'desktop' : 'web'
+  });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    let cancelled = false;
+    if (window.electron?.getAppVersion) {
+      window.electron.getAppVersion().then((st) => {
+        if (!cancelled && st) setAppVerInfo((prev) => ({ ...prev, ...st, platform: 'desktop' }));
+      }).catch(() => {});
+      if (window.electron.on) {
+        window.electron.on('app-update-status', (st) => {
+          if (!cancelled && st) setAppVerInfo((prev) => ({ ...prev, ...st, platform: 'desktop' }));
+        });
+      }
+    } else {
+      fetch(`/app-version.json?t=${Date.now()}`, { cache: 'no-store' })
+        .then((r) => (r.ok ? r.json() : null))
+        .then((m) => {
+          if (!cancelled && m?.latestVersionName) {
+            setAppVerInfo((prev) => ({
+              ...prev,
+              currentVersion: `Web (${m.latestVersionName})`,
+              status: 'up-to-date',
+              platform: 'web'
+            }));
+          }
+        })
+        .catch(() => {});
+    }
+    return () => { cancelled = true; };
+  }, []);
+
+  const handleManualUpdateCheck = async () => {
+    if (window.electron?.checkForUpdates) {
+      setAppVerInfo((prev) => ({ ...prev, status: 'checking' }));
+      try {
+        const res = await window.electron.checkForUpdates();
+        if (res) setAppVerInfo((prev) => ({ ...prev, ...res, platform: 'desktop' }));
+      } catch (e) {}
+    } else if ('serviceWorker' in navigator) {
+      setAppVerInfo((prev) => ({ ...prev, status: 'checking' }));
+      try {
+        const reg = await navigator.serviceWorker.getRegistration();
+        if (reg) await reg.update();
+      } catch (e) {}
+      setAppVerInfo((prev) => ({ ...prev, status: 'up-to-date' }));
+    }
+  };
+
+  const handleInstallDesktopUpdate = async () => {
+    if (window.electron?.applyAppUpdate) {
+      await window.electron.applyAppUpdate();
+    }
+  };
+
   // Unified Industry-Tailored Menu Generator (100% shared across Web & Desktop)
   const SIDEBAR_ICON_MAP = {
     Home,
@@ -348,6 +411,50 @@ export default function DashboardLayout() {
               <LogOut className="w-4 h-4 flex-shrink-0" />
               {sidebarOpen && <span>Logout</span>}
             </button>
+          </div>
+
+          {/* App Version & 1-Click Update Status Card */}
+          <div className="px-2 py-1.5 rounded-lg bg-slate-800/80 border border-slate-700/70 text-[10px]">
+            {sidebarOpen ? (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-slate-300 font-bold truncate">
+                    {appVerInfo.platform === 'desktop'
+                      ? `💻 वर्ज़न: v${appVerInfo.currentVersion || '1.2.7'}`
+                      : `🌐 ${appVerInfo.currentVersion || 'Web App (Live)'}`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleManualUpdateCheck}
+                    className="text-[9px] text-indigo-300 hover:text-white font-bold px-1.5 py-0.5 rounded bg-slate-700/80 cursor-pointer shrink-0"
+                    title="अपडेट चेक करें"
+                  >
+                    {appVerInfo.status === 'checking' ? '...' : '🔄 Check'}
+                  </button>
+                </div>
+                {(appVerInfo.status === 'available' || appVerInfo.status === 'downloaded') && (
+                  <button
+                    type="button"
+                    onClick={handleInstallDesktopUpdate}
+                    className="w-full py-1 px-2 rounded bg-emerald-500 hover:bg-emerald-600 text-white font-extrabold text-[10px] cursor-pointer text-center shadow-xs"
+                  >
+                    {appVerInfo.status === 'downloaded'
+                      ? `🔄 v${appVerInfo.downloadedVersion} इंस्टॉल (Restart)`
+                      : `🆕 v${appVerInfo.availableVersion} अपडेट करें`}
+                  </button>
+                )}
+                {appVerInfo.status === 'downloading' && (
+                  <div className="text-amber-300 font-bold">⏳ डाउनलोड हो रहा है: {appVerInfo.percent || 0}%</div>
+                )}
+                {appVerInfo.status === 'up-to-date' && (
+                  <div className="text-emerald-400 font-semibold">✅ लेटेस्ट वर्ज़न चालू है</div>
+                )}
+              </div>
+            ) : (
+              <div className="text-center text-[9px] font-bold text-slate-300" title={`Version v${appVerInfo.currentVersion || '1.2.7'}`}>
+                {appVerInfo.availableVersion || appVerInfo.downloadedVersion ? '🆕' : `v${appVerInfo.currentVersion || '1.2'}`}
+              </div>
+            )}
           </div>
 
           {/* Inline Sleek Sidebar Collapse/Expand Button */}

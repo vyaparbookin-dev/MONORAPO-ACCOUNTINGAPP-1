@@ -14,6 +14,26 @@ log.info('App starting...');
 autoUpdater.autoDownload = false;
 autoUpdater.autoInstallOnAppQuit = true;
 
+let desktopUpdaterState = {
+  currentVersion: app.getVersion(),
+  status: 'idle', // idle | checking | available | up-to-date | downloading | downloaded | error
+  availableVersion: null,
+  downloadedVersion: null,
+  percent: 0,
+  message: ''
+};
+
+const emitUpdaterStatus = (patch = {}) => {
+  desktopUpdaterState = { ...desktopUpdaterState, currentVersion: app.getVersion(), ...patch };
+  try {
+    for (const w of BrowserWindow.getAllWindows()) {
+      if (w && !w.isDestroyed()) {
+        w.webContents.send('app-update-status', desktopUpdaterState);
+      }
+    }
+  } catch (e) {}
+};
+
 function showDiagnosticError(win, errorDetails) {
   const errHtml = `
     <!DOCTYPE html>
@@ -194,10 +214,45 @@ app.whenReady().then(() => {
     }
   })();
 
+  // IPC handlers for App Version & In-App Update Status Card
+  ipcMain.handle('get-app-version', () => ({
+    ...desktopUpdaterState,
+    currentVersion: app.getVersion(),
+    platform: 'desktop'
+  }));
+
+  ipcMain.handle('check-app-updates', async () => {
+    emitUpdaterStatus({ status: 'checking', message: 'अपडेट चेक हो रहा है...' });
+    if (!app.isPackaged) {
+      emitUpdaterStatus({ status: 'up-to-date', message: 'डेवलपमेंट मोड (v' + app.getVersion() + ')' });
+      return desktopUpdaterState;
+    }
+    try {
+      await autoUpdater.checkForUpdates();
+    } catch (err) {
+      emitUpdaterStatus({ status: 'error', message: err?.message || 'अपडेट सर्वर उपलब्ध नहीं' });
+    }
+    return desktopUpdaterState;
+  });
+
+  ipcMain.handle('download-app-update', async () => {
+    if (desktopUpdaterState.downloadedVersion) {
+      setImmediate(() => autoUpdater.quitAndInstall(false, true));
+      return { started: true, installing: true };
+    }
+    if (!app.isPackaged) return { started: false };
+    emitUpdaterStatus({ status: 'downloading', percent: 0, message: 'डाउनलोड शुरू हो रहा है...' });
+    autoUpdater.downloadUpdate().catch((err) => {
+      emitUpdaterStatus({ status: 'error', message: err?.message || 'डाउनलोड त्रुटि' });
+    });
+    return { started: true };
+  });
+
   // Check updates safely without throwing unhandled rejection offline or 404
   try {
     if (app.isPackaged) {
       setTimeout(() => {
+        emitUpdaterStatus({ status: 'checking', message: 'अपडेट चेक हो रहा है...' });
         autoUpdater.checkForUpdatesAndNotify().catch((err) => {
           log.warn('Auto updater check skipped:', err?.message || err);
         });
@@ -223,10 +278,12 @@ app.on('window-all-closed', () => {
 // --- Auto Updater Events (Silent on 404/network errors) ---
 autoUpdater.on('checking-for-update', () => {
   log.info('Checking for update...');
+  emitUpdaterStatus({ status: 'checking', message: 'अपडेट चेक हो रहा है...' });
 });
 
 autoUpdater.on('update-available', (info) => {
   log.info('Update available: ' + info.version);
+  emitUpdaterStatus({ status: 'available', availableVersion: info.version, message: `v${info.version} उपलब्ध` });
   dialog.showMessageBox({
     type: 'info',
     title: '🆕 नया अपडेट उपलब्ध है!',
@@ -237,6 +294,7 @@ autoUpdater.on('update-available', (info) => {
     cancelId: 1,
   }).then((result) => {
     if (result.response === 0) {
+      emitUpdaterStatus({ status: 'downloading', percent: 0, message: 'डाउनलोड शुरू...' });
       autoUpdater.downloadUpdate();
     }
   });
@@ -244,21 +302,25 @@ autoUpdater.on('update-available', (info) => {
 
 autoUpdater.on('update-not-available', () => {
   log.info('Update not available. Current version is latest.');
+  emitUpdaterStatus({ status: 'up-to-date', availableVersion: null, message: 'आपका ऐप सबसे नए वर्ज़न पर है' });
 });
 
 autoUpdater.on('error', (err) => {
   // Silent log only - do not show alert dialogs for 404 release artifacts
   log.warn('Auto-updater background note:', err?.message || err);
+  emitUpdaterStatus({ status: 'error', message: err?.message || 'इंटरनेट या सर्वर उपलब्ध नहीं' });
 });
 
 autoUpdater.on('download-progress', (progressObj) => {
-  let msg = `Download Speed: ${Math.round(progressObj.bytesPerSecond / 1024)} KB/s`;
-  msg += ` | Downloaded: ${Math.round(progressObj.percent)}%`;
+  const pct = Math.round(progressObj.percent || 0);
+  let msg = `Download Speed: ${Math.round(progressObj.bytesPerSecond / 1024)} KB/s | Downloaded: ${pct}%`;
   log.info(msg);
+  emitUpdaterStatus({ status: 'downloading', percent: pct, message: `डाउनलोड हो रहा है: ${pct}%` });
 });
 
 autoUpdater.on('update-downloaded', (info) => {
   log.info('Update downloaded! Version: ' + info.version);
+  emitUpdaterStatus({ status: 'downloaded', downloadedVersion: info.version, percent: 100, message: `v${info.version} इंस्टॉल के लिए तैयार!` });
   dialog.showMessageBox({
     type: 'info',
     title: '✅ अपडेट Download हो गया!',
@@ -269,7 +331,7 @@ autoUpdater.on('update-downloaded', (info) => {
     cancelId: 1,
   }).then((result) => {
     if (result.response === 0) {
-      autoUpdater.quitAndInstall();
+      autoUpdater.quitAndInstall(false, true);
     }
   });
 });
