@@ -13,6 +13,14 @@ import {
 
 import { deduplicateBills } from "../../utils/deduplicateBills";
 import { getWebSafeImageUrl } from "../../utils/photoStorage";
+import {
+  getPartyVillageLabel,
+  matchesPartyDateFilter,
+  sortPartiesByMode,
+  buildCityWiseSummary,
+  exportPartiesListExcelOrPrint,
+  getPartyDaysOld
+} from "../../utils/partyLedgerHelpers";
 
 const PartyWiseReportPage = () => {
   const navigate = useNavigate();
@@ -20,6 +28,13 @@ const PartyWiseReportPage = () => {
   const [loading, setLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [villageFilter, setVillageFilter] = useState("all");
+  const [reportSortOrder, setReportSortOrder] = useState("newest");
+  const [reportDatePreset, setReportDatePreset] = useState("all");
+  const [reportStartDate, setReportStartDate] = useState("");
+  const [reportEndDate, setReportEndDate] = useState("");
+  const [listViewMode, setListViewMode] = useState("detailed"); // 'detailed' | 'balance'
+  const [reportBalanceTab, setReportBalanceTab] = useState("all"); // 'all' | 'to_collect' | 'to_pay'
+  const [showCitySummary, setShowCitySummary] = useState(true);
 
   // Statement Modal State
   const [statementParty, setStatementParty] = useState(null);
@@ -259,11 +274,33 @@ const PartyWiseReportPage = () => {
     }
   };
 
-  const fetchReport = async () => {
+  const computePresetRange = (presetVal = reportDatePreset, sVal = reportStartDate, eVal = reportEndDate) => {
+    const now = new Date();
+    const toYmd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    if (presetVal === "today") {
+      const t = toYmd(now);
+      return { startDate: t, endDate: t };
+    }
+    if (presetVal === "7d") {
+      const s = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6);
+      return { startDate: toYmd(s), endDate: toYmd(now) };
+    }
+    if (presetVal === "month") {
+      const s = new Date(now.getFullYear(), now.getMonth(), 1);
+      return { startDate: toYmd(s), endDate: toYmd(now) };
+    }
+    if (presetVal === "custom") {
+      return { startDate: sVal || undefined, endDate: eVal || undefined };
+    }
+    return {};
+  };
+
+  const fetchReport = async (overrideRange) => {
     setLoading(true);
     try {
+      const rangeParams = overrideRange !== undefined ? overrideRange : computePresetRange();
       const [res, partiesRes] = await Promise.all([
-        api.get("/api/reports/partywise").catch(() => null),
+        api.get("/api/reports/partywise", { params: rangeParams }).catch(() => null),
         api.get("/api/parties").catch(() => null)
       ]);
 
@@ -328,6 +365,21 @@ const PartyWiseReportPage = () => {
             partyType: p.partyType || p.type || "customer",
             village: p.village || p.city || "",
             address: p.address || "",
+            openingBalance: Number(p.openingBalance || 0),
+            openingBalanceDate: p.openingBalanceDate || null,
+            createdAt: p.createdAt || null,
+            updatedAt: p.updatedAt || null,
+            oldestActivityDate: p.oldestActivityDate || p.openingBalanceDate || p.createdAt || null,
+            lastActivityDate: p.lastActivityDate || p.updatedAt || p.createdAt || null,
+            daysOld: typeof p.daysOld === "number" ? p.daysOld : undefined,
+            lastActivityDays: typeof p.lastActivityDays === "number" ? p.lastActivityDays : undefined,
+            periodSales: Number(p.periodSales ?? totalSales ?? 0),
+            periodPurchase: Number(p.periodPurchase ?? totalPurchase ?? 0),
+            periodDebit: Number(p.periodDebit ?? 0),
+            periodCredit: Number(p.periodCredit ?? 0),
+            periodNet: Number(p.periodNet ?? 0),
+            hasActivityInPeriod: typeof p.hasActivityInPeriod === "boolean" ? p.hasActivityInPeriod : undefined,
+            txCountInPeriod: Number(p.txCountInPeriod || 0),
             totalPurchase,
             totalSales,
             balance
@@ -594,25 +646,37 @@ const PartyWiseReportPage = () => {
     }
   };
 
-  const getItemVillageLabel = (it) => String(it?.village || (it?.address && it.address !== "Local" ? it.address : "") || "").trim();
+  const getItemVillageLabel = (it) => getPartyVillageLabel(it, "");
   const uniqueVillages = Array.from(new Set(report.map(getItemVillageLabel).filter(Boolean))).sort((a, b) => a.localeCompare(b));
 
-  const filteredReport = report.filter(item => {
-    const vMatch = villageFilter === "all" || getItemVillageLabel(item).toLowerCase() === villageFilter.toLowerCase();
-    if (!vMatch) return false;
-    if (!searchQuery.trim()) return true;
+  const reportMatchingPreVillage = useMemo(() => {
     const q = searchQuery.toLowerCase().trim();
-    return (
-      (item.partyName || "").toLowerCase().includes(q) ||
-      (item.phone || "").includes(q) ||
-      (item.village || "").toLowerCase().includes(q) ||
-      (item.address || "").toLowerCase().includes(q)
-    );
-  });
+    return report.filter(item => {
+      if (reportBalanceTab === "to_collect" && !(Number(item.balance || 0) > 0.01)) return false;
+      if (reportBalanceTab === "to_pay" && !(Number(item.balance || 0) < -0.01)) return false;
+      if (!matchesPartyDateFilter(item, reportDatePreset, reportStartDate, reportEndDate)) return false;
+      if (!q) return true;
+      return (
+        (item.partyName || "").toLowerCase().includes(q) ||
+        (item.phone || "").includes(q) ||
+        (item.village || "").toLowerCase().includes(q) ||
+        (item.address || "").toLowerCase().includes(q)
+      );
+    });
+  }, [report, reportBalanceTab, reportDatePreset, reportStartDate, reportEndDate, searchQuery]);
 
-  const totalToCollect = report.filter(r => r.balance > 0).reduce((sum, r) => sum + r.balance, 0);
-  const totalToPay = Math.abs(report.filter(r => r.balance < 0).reduce((sum, r) => sum + r.balance, 0));
-  const totalSalesAll = report.reduce((sum, r) => sum + (r.totalSales || 0), 0);
+  const citySummaryRows = useMemo(() => buildCityWiseSummary(reportMatchingPreVillage), [reportMatchingPreVillage]);
+
+  const filteredReport = useMemo(() => {
+    const vList = reportMatchingPreVillage.filter(item =>
+      villageFilter === "all" || getItemVillageLabel(item).toLowerCase() === villageFilter.toLowerCase()
+    );
+    return sortPartiesByMode(vList, reportSortOrder);
+  }, [reportMatchingPreVillage, villageFilter, reportSortOrder]);
+
+  const totalToCollect = filteredReport.filter(r => r.balance > 0).reduce((sum, r) => sum + r.balance, 0);
+  const totalToPay = Math.abs(filteredReport.filter(r => r.balance < 0).reduce((sum, r) => sum + r.balance, 0));
+  const totalSalesAll = filteredReport.reduce((sum, r) => sum + (reportDatePreset !== "all" ? (r.periodSales || 0) : (r.totalSales || 0)), 0);
 
   return (
     <div className="space-y-6 max-w-6xl mx-auto p-4">
@@ -719,16 +783,228 @@ const PartyWiseReportPage = () => {
 
       {loading && <Loader />}
 
+      {/* Custom Date, Newer/Oldest Switch, List Mode & Export Controls */}
+      <div className="bg-white p-3.5 rounded-2xl border border-slate-200 shadow-xs space-y-3 print:hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {/* Type & Newer/Oldest Switch */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            {[
+              { id: "all", label: `सभी (${report.length})` },
+              { id: "to_collect", label: "🟢 लेने हैं" },
+              { id: "to_pay", label: "🔴 देने हैं" }
+            ].map(bt => (
+              <button
+                key={bt.id}
+                type="button"
+                onClick={() => setReportBalanceTab(bt.id)}
+                className={`px-2.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition ${
+                  reportBalanceTab === bt.id ? "bg-indigo-600 text-white shadow-xs" : "bg-slate-100 text-slate-700 hover:bg-slate-200"
+                }`}
+              >
+                {bt.label}
+              </button>
+            ))}
+
+            <div className="inline-flex bg-slate-100 p-0.5 rounded-xl border border-slate-200 ml-1">
+              <button
+                type="button"
+                onClick={() => setReportSortOrder("newest")}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer transition ${
+                  reportSortOrder === "newest" ? "bg-indigo-600 text-white shadow-xs" : "text-slate-600"
+                }`}
+              >
+                🆕 नया पहले (Newer)
+              </button>
+              <button
+                type="button"
+                onClick={() => setReportSortOrder("oldest")}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer transition ${
+                  reportSortOrder === "oldest" ? "bg-amber-600 text-white shadow-xs" : "text-slate-600"
+                }`}
+              >
+                🕰️ सबसे पुराना पहले (Oldest)
+              </button>
+              <button
+                type="button"
+                onClick={() => setReportSortOrder("highest_bal")}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer transition ${
+                  reportSortOrder === "highest_bal" ? "bg-emerald-600 text-white shadow-xs" : "text-slate-600"
+                }`}
+              >
+                💰 बड़ी रकम ₹
+              </button>
+            </div>
+          </div>
+
+          {/* List Mode Toggle + Excel/Print Exports */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="inline-flex bg-slate-100 p-0.5 rounded-xl border border-slate-200">
+              <button
+                type="button"
+                onClick={() => setListViewMode("detailed")}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer ${
+                  listViewMode === "detailed" ? "bg-slate-800 text-white" : "text-slate-600"
+                }`}
+              >
+                📋 Detailed List
+              </button>
+              <button
+                type="button"
+                onClick={() => setListViewMode("balance")}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer ${
+                  listViewMode === "balance" ? "bg-teal-700 text-white" : "text-slate-600"
+                }`}
+              >
+                💰 Only Balance List
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => exportPartiesListExcelOrPrint({
+                parties: filteredReport,
+                mode: listViewMode,
+                title: "पार्टी-वार स्टेटमेंट रिपोर्ट",
+                villageLabel: villageFilter === "all" ? "सभी गाँव / शहर" : villageFilter,
+                dateLabel: reportDatePreset === "custom" ? `${reportStartDate || "शुरुआत"} से ${reportEndDate || "आज"}` : reportDatePreset,
+                sortLabel: reportSortOrder,
+                action: "excel"
+              })}
+              className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+            >
+              <FileSpreadsheet size={13} /> Excel डाउनलोड
+            </button>
+            <button
+              type="button"
+              onClick={() => exportPartiesListExcelOrPrint({
+                parties: filteredReport,
+                mode: listViewMode,
+                title: "पार्टी-वार स्टेटमेंट रिपोर्ट",
+                villageLabel: villageFilter === "all" ? "सभी गाँव / शहर" : villageFilter,
+                dateLabel: reportDatePreset === "custom" ? `${reportStartDate || "शुरुआत"} से ${reportEndDate || "आज"}` : reportDatePreset,
+                sortLabel: reportSortOrder,
+                action: "print"
+              })}
+              className="px-2.5 py-1.5 bg-slate-700 hover:bg-slate-800 text-white rounded-xl text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+            >
+              <Printer size={13} /> PDF / Print
+            </button>
+          </div>
+        </div>
+
+        {/* Custom Date Range for All Parties Statement */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] font-black text-slate-600 flex items-center gap-1"><Calendar size={13} className="text-indigo-600" /> सभी पार्टियों की अवधि:</span>
+            {[
+              { id: "all", label: "सभी समय" },
+              { id: "today", label: "आज" },
+              { id: "7d", label: "पिछले 7 दिन" },
+              { id: "month", label: "इस महीने" },
+              { id: "custom", label: "📅 कस्टम तारीख चुनें" }
+            ].map(dp => (
+              <button
+                key={dp.id}
+                type="button"
+                onClick={() => {
+                  setReportDatePreset(dp.id);
+                  if (dp.id !== "custom") {
+                    fetchReport(computePresetRange(dp.id, reportStartDate, reportEndDate));
+                  }
+                }}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition ${
+                  reportDatePreset === dp.id ? "bg-indigo-600 text-white shadow-xs" : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                }`}
+              >
+                {dp.label}
+              </button>
+            ))}
+            {reportDatePreset === "custom" && (
+              <div className="flex items-center gap-1.5 bg-indigo-50 px-2.5 py-1 rounded-xl border border-indigo-200">
+                <input
+                  type="date"
+                  value={reportStartDate}
+                  onChange={e => setReportStartDate(e.target.value)}
+                  className="border border-slate-200 rounded px-1.5 py-0.5 text-xs bg-white text-slate-700 outline-none"
+                />
+                <span className="text-[11px] font-bold text-slate-500">से</span>
+                <input
+                  type="date"
+                  value={reportEndDate}
+                  onChange={e => setReportEndDate(e.target.value)}
+                  className="border border-slate-200 rounded px-1.5 py-0.5 text-xs bg-white text-slate-700 outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => fetchReport(computePresetRange("custom", reportStartDate, reportEndDate))}
+                  className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[11px] font-bold cursor-pointer"
+                >
+                  हिसाब निकालें
+                </button>
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowCitySummary(prev => !prev)}
+            className="text-xs font-extrabold text-indigo-700 hover:underline cursor-pointer"
+          >
+            {showCitySummary ? "🔽 शहर/गाँव सारांश छिपाएं" : `▶️ शहर/गाँव सारांश देखें (${citySummaryRows.length})`}
+          </button>
+        </div>
+
+        {/* City/Village Summary Table inside Report */}
+        {showCitySummary && citySummaryRows.length > 0 && (
+          <div className="bg-slate-50 rounded-xl border border-slate-200 p-2.5 overflow-x-auto">
+            <table className="w-full text-[11px] bg-white rounded-lg overflow-hidden border border-slate-200">
+              <thead className="bg-slate-100 text-slate-700 font-bold">
+                <tr>
+                  <th className="px-2.5 py-1.5 text-left">शहर / गाँव</th>
+                  <th className="px-2.5 py-1.5 text-center">कुल पार्टियां</th>
+                  <th className="px-2.5 py-1.5 text-center">पुराना दिन रेंज</th>
+                  <th className="px-2.5 py-1.5 text-right">नया बाकी (≤30 दिन)</th>
+                  <th className="px-2.5 py-1.5 text-right">पुराना बाकी (&gt;30 दिन)</th>
+                  <th className="px-2.5 py-1.5 text-right">कुल लेने हैं ₹</th>
+                  <th className="px-2.5 py-1.5 text-right">कुल देने हैं ₹</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {citySummaryRows.map(c => (
+                  <tr
+                    key={c.village}
+                    onClick={() => setVillageFilter(villageFilter.toLowerCase() === c.village.toLowerCase() ? "all" : c.village)}
+                    className={`cursor-pointer ${villageFilter.toLowerCase() === c.village.toLowerCase() ? "bg-indigo-50 font-bold" : "hover:bg-slate-50"}`}
+                  >
+                    <td className="px-2.5 py-1.5 font-black text-slate-800">🏘️ {c.village}</td>
+                    <td className="px-2.5 py-1.5 text-center">{c.totalParties} ({c.dueParties} लेने / {c.payParties} देने)</td>
+                    <td className="px-2.5 py-1.5 text-center text-amber-700 font-bold">{c.minDaysOld} – {c.maxDaysOld} दिन</td>
+                    <td className="px-2.5 py-1.5 text-right text-indigo-700 font-bold">₹{Math.round(c.newBalance30d).toLocaleString("en-IN")}</td>
+                    <td className="px-2.5 py-1.5 text-right text-amber-700 font-bold">₹{Math.round(c.oldBalanceOver30d).toLocaleString("en-IN")}</td>
+                    <td className="px-2.5 py-1.5 text-right text-emerald-700 font-black">₹{Math.round(c.totalToCollect).toLocaleString("en-IN")}</td>
+                    <td className="px-2.5 py-1.5 text-right text-rose-600 font-bold">₹{Math.round(c.totalToPay).toLocaleString("en-IN")}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
       {/* Table */}
       <div className="bg-white rounded-2xl border border-slate-200 shadow-xs overflow-x-auto">
         <table className="w-full text-xs">
           <thead className="bg-slate-50 text-slate-600 font-bold border-b border-slate-200">
             <tr>
               <th className="px-4 py-3 text-left">पार्टी नाम (Party Name)</th>
-              <th className="px-4 py-3 text-left">प्रकार (Type)</th>
-              <th className="px-4 py-3 text-right">कुल खरीद (Purchase)</th>
-              <th className="px-4 py-3 text-right">कुल बिक्री (Sales)</th>
-              <th className="px-4 py-3 text-right text-emerald-800">अनुमानित लाभ ({partyMarginPercent}%)</th>
+              <th className="px-4 py-3 text-left">प्रकार / अवधि (Age)</th>
+              {listViewMode === "detailed" && (
+                <>
+                  <th className="px-4 py-3 text-right">{reportDatePreset !== "all" ? "अवधि खरीद / जमा" : "कुल खरीद (Purchase)"}</th>
+                  <th className="px-4 py-3 text-right">{reportDatePreset !== "all" ? "अवधि बिक्री / बिल" : "कुल बिक्री (Sales)"}</th>
+                  <th className="px-4 py-3 text-right text-emerald-800">अनुमानित लाभ ({partyMarginPercent}%)</th>
+                </>
+              )}
               <th className="px-4 py-3 text-right">शुद्ध बकाया (Balance)</th>
               <th className="px-4 py-3 text-center print:hidden">खाता / रिपोर्ट</th>
             </tr>
@@ -736,14 +1012,18 @@ const PartyWiseReportPage = () => {
           <tbody className="divide-y divide-slate-100">
             {filteredReport.length === 0 && !loading && (
               <tr>
-                <td colSpan={7} className="py-12 text-center text-slate-400 font-medium">
+                <td colSpan={listViewMode === "detailed" ? 7 : 4} className="py-12 text-center text-slate-400 font-medium">
                   कोई पार्टी रिकॉर्ड नहीं मिला
                 </td>
               </tr>
             )}
-            {filteredReport.map((item) => (
-              <tr 
-                key={item._id} 
+            {filteredReport.map((item) => {
+              const daysOld = item.balance !== 0 ? getPartyDaysOld(item) : 0;
+              const shownPurchase = reportDatePreset !== "all" ? (item.periodPurchase || item.periodCredit || 0) : (item.totalPurchase || 0);
+              const shownSales = reportDatePreset !== "all" ? (item.periodSales || item.periodDebit || 0) : (item.totalSales || 0);
+              return (
+              <tr
+                key={item._id}
                 onClick={() => handleOpenStatement(item)}
                 className="hover:bg-indigo-50/50 transition cursor-pointer group"
                 title="पूरा लेजर विवरण देखने के लिए क्लिक करें"
@@ -754,7 +1034,7 @@ const PartyWiseReportPage = () => {
                   </div>
                   {item.phone && <div className="text-[10px] text-slate-400">📞 {item.phone}</div>}
                   {item.village && <div className="text-[10px] font-bold text-indigo-700">🏘️ {item.village}</div>}
-                  {item.address && item.address !== item.village && <div className="text-[10px] text-slate-400">📍 {item.address}</div>}
+                  {listViewMode === "detailed" && item.address && item.address !== item.village && <div className="text-[10px] text-slate-400">📍 {item.address}</div>}
                 </td>
                 <td className="px-4 py-3">
                   <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold uppercase ${
@@ -764,16 +1044,23 @@ const PartyWiseReportPage = () => {
                   }`}>
                     {item.partyType === 'personal' ? '👤 पर्सनल' : item.partyType === 'supplier' ? '🏢 सप्लायर' : '🛒 ग्राहक'}
                   </span>
+                  {item.balance !== 0 && (
+                    <div className="text-[10px] font-bold text-amber-700 mt-1">⏳ {daysOld > 0 ? `${daysOld} दिन पुराना` : "आज का"}</div>
+                  )}
                 </td>
-                <td className="px-4 py-3 text-right font-medium text-slate-600">₹{(item.totalPurchase || 0).toLocaleString('en-IN')}</td>
-                <td className="px-4 py-3 text-right font-black text-indigo-700">₹{(item.totalSales || 0).toLocaleString('en-IN')}</td>
-                <td className="px-4 py-3 text-right font-black text-emerald-700">₹{((item.totalSales || 0) * (partyMarginPercent / 100)).toLocaleString('en-IN', { maximumFractionDigits: 0 })}</td>
+                {listViewMode === "detailed" && (
+                  <>
+                    <td className="px-4 py-3 text-right font-medium text-slate-600">₹{shownPurchase.toLocaleString('en-IN')}</td>
+                    <td className="px-4 py-3 text-right font-black text-indigo-700">₹{shownSales.toLocaleString('en-IN')}</td>
+                    <td className="px-4 py-3 text-right font-black text-emerald-700">₹{(shownSales * (partyMarginPercent / 100)).toLocaleString('en-IN', { maximumFractionDigits: 0 })}</td>
+                  </>
+                )}
                 <td className={`px-4 py-3 text-right font-black ${
                   item.balance > 0 ? 'text-emerald-700' : item.balance < 0 ? 'text-rose-600' : 'text-slate-600'
                 }`}>
                   {item.balance > 0 ? `₹${item.balance.toLocaleString('en-IN')} (लेने हैं)` :
                    item.balance < 0 ? `₹${Math.abs(item.balance).toLocaleString('en-IN')} (देने हैं)` :
-                   '₹0 (चुक्ता)'}
+                   '₹0 (चुकता)'}
                 </td>
                 <td className="px-4 py-3 text-center print:hidden">
                   <div className="flex items-center justify-center gap-1.5">
@@ -802,7 +1089,8 @@ const PartyWiseReportPage = () => {
                   </div>
                 </td>
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
       </div>
