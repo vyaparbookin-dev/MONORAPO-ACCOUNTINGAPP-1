@@ -31,7 +31,7 @@ export default function MainDashboard({ navigation }) {
   const [summary, setSummary] = useState({ 
     toCollect: 0, 
     toPay: 0, 
-    stockValue: 1826505, 
+    stockValue: 0, 
     totalBalance: 0, 
     lowStockCount: 0, 
     recentSales: 0,
@@ -46,36 +46,41 @@ export default function MainDashboard({ navigation }) {
     try {
       // 1. Primary: Fetch Live Data from Backend
       const [billsRes, partiesRes, invRes] = await Promise.all([
-        getData('/billing?limit=10').catch(() => null),
+        getData('/billing?limit=all').catch(() => null),
         getData('/party').catch(() => null),
-        getData('/inventory').catch(() => null)
+        getData('/inventory?limit=all').catch(() => null)
       ]);
 
-      let toCollect = 0, toPay = 0, totalBal = 0, stockVal = 1826505, lowStock = 0, recentSales = 0;
+      let toCollect = 0, toPay = 0, totalBal = 0, stockVal = 0, lowStock = 0, recentSales = 0;
       let todaySales = 0, todayCash = 0, todayCredit = 0;
       let rBills = [];
 
       if (billsRes || partiesRes || invRes) {
-        rBills = billsRes?.data?.bills || billsRes?.bills || billsRes?.data || [];
-        recentSales = rBills.reduce((sum, b) => sum + (Number(b.finalAmount) || Number(b.total) || 0), 0);
+        const allBills = billsRes?.data?.bills || billsRes?.bills || billsRes?.data || [];
+        rBills = allBills.slice(0, 10);
+        const weekCutoff = Date.now() - 7 * 86400000;
+        recentSales = allBills
+          .filter(b => new Date(b.date || b.createdAt || 0).getTime() >= weekCutoff && b.status !== 'cancelled')
+          .reduce((sum, b) => sum + (Number(b.finalAmount) || Number(b.total) || 0), 0);
 
         // Daily Breakdown
         const todayStr = new Date().toDateString();
-        rBills.forEach(b => {
+        allBills.forEach(b => {
+          if (b.status === 'cancelled') return;
           const bDate = new Date(b.date || b.createdAt).toDateString();
           const amt = Number(b.finalAmount) || Number(b.total) || 0;
           if (bDate === todayStr) {
             todaySales += amt;
-            if (b.paymentMode === 'cash' || b.paymentType === 'cash') todayCash += amt;
+            if (b.paymentMode === 'cash' || b.paymentType === 'cash' || b.status === 'paid') todayCash += amt;
             else todayCredit += amt;
           }
         });
 
         const partiesList = partiesRes?.data?.parties || partiesRes?.parties || partiesRes?.data || [];
         partiesList.forEach(p => {
-          const bal = Number(p.balance || p.currentBalance || 0);
-          if ((p.partyType === 'customer' || p.partyType === 'both') && bal > 0) toCollect += bal;
-          if ((p.partyType === 'supplier' || p.partyType === 'both') && bal > 0) toPay += bal;
+          const bal = Number(p.currentBalance ?? p.balance ?? p.openingBalance ?? 0);
+          if (bal > 0) toCollect += bal;
+          else if (bal < 0) toPay += Math.abs(bal);
           totalBal += bal;
         });
 
@@ -84,7 +89,7 @@ export default function MainDashboard({ navigation }) {
           stockVal = productList.reduce((acc, it) => {
             const s = Number(it.currentStock ?? it.stock ?? it.openingStock ?? 0);
             const p = Number(it.sellingPrice ?? it.price ?? 0);
-            return acc + (s > 0 ? s * p : p);
+            return acc + (s > 0 ? s * p : 0);
           }, 0);
           lowStock = productList.filter(it => (Number(it.currentStock ?? it.stock ?? 0) <= (it.minimumStock || 10))).length;
         }

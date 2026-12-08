@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { ArrowUpRight, ArrowDownLeft, TrendingUp, AlertCircle, Clock, RefreshCw, Calendar, DollarSign, Package, Receipt } from "lucide-react";
 import api from "../../services/api";
 import { readCompanyScopedBills } from "../../utils/companyScopedStorage";
 import { deduplicateBills } from "../../utils/deduplicateBills";
 import { deduplicateExpenses } from "../../utils/deduplicateExpenses";
 import { deduplicatePurchases } from "../../utils/deduplicatePurchases";
+import { getPartyNetBalance } from "../../utils/partyLedgerHelpers";
 import storageManager from "../../services/storageManager";
 
 const safeParseDate = (dateVal) => {
@@ -35,17 +37,31 @@ const safeParseDate = (dateVal) => {
 };
 
 export default function DashboardScreen() {
+  const navigate = useNavigate();
   const [stats, setStats] = useState({
     totalRevenue: 0,
+    cashRevenue: 0,
+    udharRevenue: 0,
     totalExpenses: 0,
+    expenseGrowthPercent: null,
+    expenseBreakdown: [],
     totalCOGS: 0,
     cogsSource: 'estimated',
     grossProfit: 0,
     netProfit: 0,
+    netProfitGrowthPercent: null,
+    revenueGrowthPercent: null,
+    isRevenuePositive: true,
     pendingPayments: 0,
     pendingAmount: 0,
+    pendingBillsDue: 0,
+    pendingBillsOnlyCount: 0,
+    pendingPartiesCount: 0,
+    pendingPartiesReceivable: 0,
+    toPayAmount: 0,
     completedPayments: 0,
     activeProducts: 0,
+    inventoryStockValue: 0,
     monthlyData: [],
     lowStockItems: 0,
     pendingBillsCount: 0,
@@ -66,14 +82,15 @@ export default function DashboardScreen() {
       if (isRefresh) setRefreshing(true);
       else setLoading(true);
 
-      // Parallel API calls for faster loading
-      const [billsRes, expensesRes, invSummaryRes, approvalsRes, purchasesRes, plRes] = await Promise.all([
-        api.get("/api/billing?limit=500").catch(() => ({ data: { bills: [] } })),
-        api.get("/api/expenses").catch(() => ({ data: { expenses: [] } })),
+      // Parallel live API calls without artificial 200/500 row truncation
+      const [billsRes, expensesRes, invSummaryRes, approvalsRes, purchasesRes, plRes, partiesRes] = await Promise.all([
+        api.get("/api/billing?limit=all").catch(() => ({ data: { bills: [] } })),
+        api.get("/api/expenses?limit=all").catch(() => ({ data: { expenses: [] } })),
         api.get("/api/inventory/summary").catch(() => ({ data: { summary: {} } })),
         api.get("/api/approvals").catch(() => ({ data: { data: {} } })),
-        api.get("/api/purchase?limit=500").catch(() => ({ data: { purchases: [] } })),
-        api.get("/api/reports/profit-loss").catch(() => ({ data: { data: {} } }))
+        api.get("/api/purchase?limit=all").catch(() => ({ data: { purchases: [] } })),
+        api.get("/api/reports/profit-loss").catch(() => ({ data: { data: {} } })),
+        api.get("/api/party").catch(() => api.get("/api/parties").catch(() => ({ data: { parties: [] } })))
       ]);
 
       const companyId = localStorage.getItem("selectedCompany") || localStorage.getItem("companyId") || "";
@@ -112,10 +129,28 @@ export default function DashboardScreen() {
 
       const invSummary = invSummaryRes?.data?.summary || invSummaryRes?.summary || {};
       const approvalsData = approvalsRes?.data?.data || approvalsRes?.data || {};
+      const cachedProducts = storageManager.getProducts(companyId) || [];
 
-      // Explicit deduplication guard for Rajkamal / 7.23L udhar duplicate
+      // Live Parties list (authoritative source for Udhar Receivable & Payable)
+      const pRaw = partiesRes?.data || partiesRes || {};
+      const serverParties = Array.isArray(pRaw.parties)
+        ? pRaw.parties
+        : Array.isArray(pRaw.data?.parties)
+        ? pRaw.data.parties
+        : Array.isArray(pRaw.data)
+        ? pRaw.data
+        : Array.isArray(pRaw)
+        ? pRaw
+        : [];
+      if (!partiesRes?._isOfflineCached && serverParties.length > 0) {
+        storageManager.saveParties(companyId, serverParties);
+      }
+      const partiesData = serverParties.length > 0 ? serverParties : (storageManager.getParties(companyId) || []);
+
+      // Explicit deduplication guard for Rajkamal / 7.23L udhar duplicate & cancelled bills exclusion
       let seen723 = false;
       const sanitizedBills = (billsData || []).filter(b => {
+        if (String(b?.status || "").toLowerCase() === "cancelled") return false;
         const amt = Number(b.amount ?? b.finalAmount ?? b.total ?? 0);
         const name = String(b.customerName || b.partyName || "").toLowerCase();
         if (amt === 723000 || ((name.includes("rajkamal") || name.includes("राजकमल")) && amt >= 700000)) {
@@ -194,30 +229,52 @@ export default function DashboardScreen() {
       const grossProfit = Math.max(0, totalRevenue - totalCOGS);
       const netProfit = grossProfit - totalExpenses;
 
-      const pendingBills = filteredBills.filter((b) => b.status !== "paid" && b.paymentStatus !== "paid");
-      const pendingPayments = pendingBills.length;
-      const pendingAmount = pendingBills.reduce((sum, b) => 
-        sum + Number(b.finalAmount || b.totalAmount || b.total || 0), 0);
+      // ALL-TIME live pending receivables (all unpaid/partial bills + party ledger Udhar, never capped by 30 days)
+      const allPendingBillsList = sanitizedBills.filter((b) => {
+        const ps = String(b.paymentStatus || "").toLowerCase();
+        const st = String(b.status || "").toLowerCase();
+        if (st === "paid" || ps === "paid" || st === "cancelled") return false;
+        const tot = Number(b.finalAmount || b.totalAmount || b.total || b.grandTotal || b.amount || 0);
+        const paid = Number(b.paidAmount || b.amountPaid || 0);
+        return tot - paid > 0.5;
+      });
+      const pendingBillsDue = allPendingBillsList.reduce((sum, b) => {
+        const tot = Number(b.finalAmount || b.totalAmount || b.total || b.grandTotal || b.amount || 0);
+        const paid = Number(b.paidAmount || b.amountPaid || 0);
+        return sum + Math.max(0, tot - paid);
+      }, 0);
+
+      const receivableParties = (partiesData || []).filter((p) => getPartyNetBalance(p) > 0.5);
+      const pendingPartiesReceivable = receivableParties.reduce((sum, p) => sum + getPartyNetBalance(p), 0);
+      const toPayAmount = (partiesData || []).filter((p) => getPartyNetBalance(p) < -0.5).reduce((sum, p) => sum + Math.abs(getPartyNetBalance(p)), 0);
+
+      const pendingPartiesCount = receivableParties.length;
+      const pendingBillsOnlyCount = allPendingBillsList.length;
+      const pendingPayments = pendingPartiesCount > 0 ? pendingPartiesCount : pendingBillsOnlyCount;
+      const pendingAmount = pendingPartiesReceivable > 0 ? pendingPartiesReceivable : pendingBillsDue;
+
       const completedPayments = filteredBills.filter((b) => b.status === "paid" || b.paymentStatus === "paid").length;
-      const activeProducts = invSummary.totalProducts || 0;
-      const lowStockItems = invSummary.lowStockItems || 0;
+      const activeProducts = invSummary.totalProducts || cachedProducts.length || 0;
+      const inventoryStockValue = invSummary.totalValue || cachedProducts.reduce((s, p) => s + (Math.max(0, Number(p.currentStock || 0)) * Number(p.costPrice || p.sellingPrice || 0)), 0);
+      const lowStockItems = invSummary.lowStockItems ?? cachedProducts.filter(p => Number(p.currentStock || 0) <= Number(p.minimumStock || 10)).length;
       const pendingBillsCount = (approvalsData.bills || []).length;
       const pendingExpensesCount = (approvalsData.expenses || []).length;
 
-      // Calculate previous period revenue for dynamic growth comparison
-      const previousRangeBills = filterPreviousBillsByDate(billsData, dateRange);
+      // Previous period comparison for live Revenue, Expenses & Net Profit growth %
+      const previousRangeBills = filterPreviousBillsByDate(sanitizedBills, dateRange);
+      const previousRangeExpenses = filterPreviousBillsByDate(expensesData, dateRange);
+      const previousRangePurchases = filterPreviousBillsByDate(purchasesData, dateRange);
       const prevRevenue = previousRangeBills.reduce((sum, b) => 
-        sum + (b.finalAmount || b.totalAmount || b.total || 0), 0);
-      
-      let revenueGrowthPercent = 0;
-      let isRevenuePositive = true;
-      if (prevRevenue > 0) {
-        revenueGrowthPercent = ((totalRevenue - prevRevenue) / prevRevenue) * 100;
-        isRevenuePositive = revenueGrowthPercent >= 0;
-      } else {
-        isRevenuePositive = totalRevenue >= 0;
-        revenueGrowthPercent = totalRevenue > 0 ? 12.5 : 0;
-      }
+        sum + Number(b.finalAmount || b.totalAmount || b.total || b.grandTotal || b.amount || 0), 0);
+      const prevExpenses = previousRangeExpenses.reduce((sum, e) => sum + Number(e.amount || 0), 0);
+      const prevPurchases = previousRangePurchases.reduce((sum, p) => sum + Number(p.finalAmount || p.totalAmount || p.total || 0), 0);
+      const prevCOGS = prevPurchases > 0 ? prevPurchases : Math.round(prevRevenue * 0.85);
+      const prevNetProfit = Math.max(0, prevRevenue - prevCOGS) - prevExpenses;
+
+      const revenueGrowthPercent = prevRevenue > 0 ? ((totalRevenue - prevRevenue) / prevRevenue) * 100 : null;
+      const isRevenuePositive = revenueGrowthPercent !== null ? revenueGrowthPercent >= 0 : totalRevenue >= 0;
+      const expenseGrowthPercent = prevExpenses > 0 ? ((totalExpenses - prevExpenses) / prevExpenses) * 100 : null;
+      const netProfitGrowthPercent = Math.abs(prevNetProfit) > 0 ? ((netProfit - prevNetProfit) / Math.abs(prevNetProfit)) * 100 : null;
 
       // Compute real Expense Breakdown by category from actual filteredExpenses (replacing static placeholders)
       const expCatMap = new Map();
@@ -251,11 +308,19 @@ export default function DashboardScreen() {
         grossProfit,
         netProfit,
         revenueGrowthPercent,
+        expenseGrowthPercent,
+        netProfitGrowthPercent,
         isRevenuePositive,
         pendingPayments,
         pendingAmount,
+        pendingBillsDue,
+        pendingBillsOnlyCount,
+        pendingPartiesCount,
+        pendingPartiesReceivable,
+        toPayAmount,
         completedPayments,
         activeProducts,
+        inventoryStockValue,
         monthlyData,
         lowStockItems,
         pendingBillsCount,
@@ -444,18 +509,20 @@ export default function DashboardScreen() {
         </div>
       )}
 
-      {/* KPI Cards - Enhanced */}
+      {/* KPI Cards - Live & Clickable to Source */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-4">
         <KPICard
           label="Total Revenue"
           value={`₹${stats.totalRevenue.toLocaleString('en-IN')}`}
           subtext={`नकद: ₹${(stats.cashRevenue || 0).toLocaleString('en-IN')} | उधार: ₹${(stats.udharRevenue || 0).toLocaleString('en-IN')}`}
-          change={`${(stats.revenueGrowthPercent ?? 12.5) >= 0 ? '+' : ''}${(stats.revenueGrowthPercent ?? 12.5).toFixed(1)}%`}
+          change={stats.revenueGrowthPercent !== null && stats.revenueGrowthPercent !== undefined ? `${stats.revenueGrowthPercent >= 0 ? '+' : ''}${stats.revenueGrowthPercent.toFixed(1)}%` : undefined}
           changeType={(stats.revenueGrowthPercent ?? 0) >= 0 ? "positive" : "negative"}
           icon={(stats.revenueGrowthPercent ?? 0) >= 0 ? <ArrowUpRight className="text-emerald-600" size={20} /> : <ArrowDownLeft className="text-rose-600" size={20} />}
           bgColor={(stats.revenueGrowthPercent ?? 0) >= 0 ? "bg-gradient-to-br from-emerald-50 to-emerald-100" : "bg-gradient-to-br from-rose-50 to-rose-100"}
           borderColor={(stats.revenueGrowthPercent ?? 0) >= 0 ? "border-emerald-200" : "border-rose-200"}
           iconBg={(stats.revenueGrowthPercent ?? 0) >= 0 ? "bg-emerald-100" : "bg-rose-100"}
+          linkLabel="बिल देखें →"
+          onClick={() => navigate("/billing")}
         />
 
         <KPICard
@@ -466,50 +533,64 @@ export default function DashboardScreen() {
           bgColor="bg-gradient-to-br from-amber-50 to-amber-100"
           borderColor="border-amber-200"
           iconBg="bg-amber-100"
+          linkLabel="खरीद / स्टॉक →"
+          onClick={() => navigate(stats.cogsSource === 'purchases' ? "/inventory/purchase" : "/inventory")}
         />
 
         <KPICard
           label="Total Expenses"
           value={`₹${stats.totalExpenses.toLocaleString('en-IN')}`}
           subtext="दुकान खर्च (खर्चा)"
-          change="+8.2%"
-          changeType="negative"
+          change={stats.expenseGrowthPercent !== null && stats.expenseGrowthPercent !== undefined ? `${stats.expenseGrowthPercent >= 0 ? '+' : ''}${stats.expenseGrowthPercent.toFixed(1)}%` : undefined}
+          changeType={(stats.expenseGrowthPercent ?? 0) <= 0 ? "positive" : "negative"}
           icon={<ArrowDownLeft className="text-rose-600" size={20} />}
           bgColor="bg-gradient-to-br from-rose-50 to-rose-100"
           borderColor="border-rose-200"
           iconBg="bg-rose-100"
+          linkLabel="खर्च खाता →"
+          onClick={() => navigate("/expenses")}
         />
 
         <KPICard
           label="Net Profit"
           value={`₹${netProfit.toLocaleString('en-IN')}`}
           subtext={`Gross: ₹${grossProfit.toLocaleString('en-IN')}`}
-          change={netProfit >= 0 ? "+15.3%" : "-5.2%"}
+          change={stats.netProfitGrowthPercent !== null && stats.netProfitGrowthPercent !== undefined ? `${stats.netProfitGrowthPercent >= 0 ? '+' : ''}${stats.netProfitGrowthPercent.toFixed(1)}%` : undefined}
           changeType={netProfit >= 0 ? "positive" : "negative"}
           icon={<TrendingUp className={netProfit >= 0 ? "text-green-600" : "text-red-600"} size={20} />}
           bgColor={netProfit >= 0 ? "bg-gradient-to-br from-blue-50 to-blue-100" : "bg-gradient-to-br from-red-50 to-red-100"}
           borderColor={netProfit >= 0 ? "border-blue-200" : "border-red-200"}
           iconBg={netProfit >= 0 ? "bg-blue-100" : "bg-red-100"}
+          linkLabel="P&L रिपोर्ट →"
+          onClick={() => navigate("/reports/profitloss")}
         />
 
         <KPICard
           label="Pending Payments"
-          value={stats.pendingPayments}
-          subtext={`₹${(stats.pendingAmount || 0).toLocaleString('en-IN')} बकाया`}
+          value={`₹${(stats.pendingAmount || 0).toLocaleString('en-IN')}`}
+          subtext={
+            stats.pendingPartiesCount > 0
+              ? `${stats.pendingPartiesCount} पार्टियां • ${stats.pendingBillsOnlyCount || 0} बकाया बिल (₹${(stats.pendingBillsDue || 0).toLocaleString('en-IN')})`
+              : `${stats.pendingPayments} बकाया बिल`
+          }
           icon={<Clock className="text-orange-600" size={20} />}
           bgColor="bg-gradient-to-br from-orange-50 to-orange-100"
           borderColor="border-orange-200"
           iconBg="bg-orange-100"
+          linkLabel="पार्टी बकाया →"
+          onClick={() => navigate("/parties")}
         />
 
         <KPICard
           label="Active Products"
           value={stats.activeProducts}
-          subtext={`${stats.lowStockItems} low stock`}
+          subtext={`${stats.lowStockItems} low stock${stats.inventoryStockValue > 0 ? ` • स्टॉक ₹${Math.round(stats.inventoryStockValue).toLocaleString('en-IN')}` : ''}`}
           icon={<Package className="text-purple-600" size={20} />}
           bgColor="bg-gradient-to-br from-purple-50 to-purple-100"
           borderColor="border-purple-200"
           iconBg="bg-purple-100"
+          linkLabel="इन्वेंट्री देखें →"
+          onClick={() => navigate("/inventory")}
         />
       </div>
 
@@ -527,9 +608,13 @@ export default function DashboardScreen() {
                 <p className="text-sm text-gray-500">{bills.length} transactions found</p>
               </div>
             </div>
-            <a href="/billing" className="text-blue-600 hover:text-blue-700 font-medium text-sm flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => navigate("/billing")}
+              className="text-blue-600 hover:text-blue-700 font-medium text-sm flex items-center gap-1 cursor-pointer"
+            >
               View All <ArrowUpRight size={14} />
-            </a>
+            </button>
           </div>
 
           <div className="overflow-x-auto">
@@ -547,14 +632,15 @@ export default function DashboardScreen() {
                 {bills.length > 0 ? (
                   bills.map((bill, index) => (
                     <tr 
-                      key={bill._id} 
-                      className="border-b border-gray-100 hover:bg-blue-50/30 transition-colors duration-150"
+                      key={bill._id || bill.id || index} 
+                      onClick={() => navigate(`/billing/${bill._id || bill.id}`)}
+                      className="border-b border-gray-100 hover:bg-blue-50/50 transition-colors duration-150 cursor-pointer"
                       style={{ animationDelay: `${index * 50}ms` }}
                     >
                       <td className="px-6 py-4">
-                        <a href={`/billing/${bill._id}`} className="text-blue-600 hover:underline font-semibold">
+                        <span className="text-blue-600 hover:underline font-semibold">
                           {bill.billNumber}
-                        </a>
+                        </span>
                       </td>
                       <td className="px-6 py-4">
                         <div>
@@ -563,7 +649,7 @@ export default function DashboardScreen() {
                         </div>
                       </td>
                       <td className="px-6 py-4">
-                        <span className="font-bold text-gray-900">₹{bill.total?.toLocaleString()}</span>
+                        <span className="font-bold text-gray-900">₹{Number(bill.finalAmount || bill.totalAmount || bill.total || 0).toLocaleString('en-IN')}</span>
                       </td>
                       <td className="px-6 py-4">
                         <StatusBadge status={bill.status} />
@@ -584,9 +670,13 @@ export default function DashboardScreen() {
                         </div>
                         <p className="text-gray-600 font-medium">No invoices found</p>
                         <p className="text-gray-400 text-sm mt-1">Create your first invoice to get started</p>
-                        <a href="/billing" className="mt-4 px-4 py-2 bg-blue-600 text-white rounded-lg font-medium hover:bg-blue-700 transition">
+                        <button
+                          type="button"
+                          onClick={() => navigate("/billing")}
+                          className="mt-4 px-4 py-2 bg-blue-600 text-white rounded-lg font-medium hover:bg-blue-700 transition cursor-pointer"
+                        >
                           Create Invoice
-                        </a>
+                        </button>
                       </div>
                     </td>
                   </tr>
@@ -607,11 +697,12 @@ export default function DashboardScreen() {
               Quick Actions
             </h3>
             <div className="space-y-3">
-              <ActionButton label="Create Invoice" href="/billing" icon="📄" color="blue" />
-              <ActionButton label="Add Product" href="/inventory" icon="📦" color="green" />
-              <ActionButton label="Data Masters" href="/inventory/masters" icon="🗂️" color="indigo" />
-              <ActionButton label="Record Expense" href="/expenses" icon="💰" color="orange" />
-              <ActionButton label="View Reports" href="/reports" icon="📊" color="purple" />
+              <ActionButton label="Create Invoice" onClick={() => navigate("/billing")} icon="📄" color="blue" />
+              <ActionButton label="Party Udhar / Ledger" onClick={() => navigate("/parties")} icon="📒" color="indigo" />
+              <ActionButton label="Add Product" onClick={() => navigate("/inventory")} icon="📦" color="green" />
+              <ActionButton label="Data Masters" onClick={() => navigate("/inventory/masters")} icon="🗂️" color="indigo" />
+              <ActionButton label="Record Expense" onClick={() => navigate("/expenses")} icon="💰" color="orange" />
+              <ActionButton label="View Reports" onClick={() => navigate("/reports")} icon="📊" color="purple" />
             </div>
           </div>
 
@@ -624,21 +715,48 @@ export default function DashboardScreen() {
             </h3>
             <div className="space-y-3">
               {stats.lowStockItems > 0 && (
-              <div className="flex items-start gap-3 p-3 bg-white/60 rounded-lg border border-orange-100">
-                <span className="text-orange-600 text-lg">⚠️</span>
-                <div>
-                  <p className="text-gray-800 font-medium text-sm">Low Stock Alert</p>
-                  <p className="text-gray-600 text-xs">{stats.lowStockItems} products have low stock</p>
+              <div
+                onClick={() => navigate("/inventory")}
+                className="flex items-start justify-between gap-3 p-3 bg-white/75 hover:bg-white rounded-lg border border-orange-200 cursor-pointer transition shadow-2xs"
+              >
+                <div className="flex items-start gap-3">
+                  <span className="text-orange-600 text-lg">⚠️</span>
+                  <div>
+                    <p className="text-gray-800 font-medium text-sm">Low Stock Alert</p>
+                    <p className="text-gray-600 text-xs">{stats.lowStockItems} products have low stock</p>
+                  </div>
                 </div>
+                <span className="text-xs font-bold text-orange-700 self-center">देखें →</span>
               </div>
               )}
               {stats.pendingBillsCount > 0 && (
-              <div className="flex items-start gap-3 p-3 bg-white/60 rounded-lg border border-blue-100">
-                <span className="text-blue-600 text-lg">📋</span>
-                <div>
-                  <p className="text-gray-800 font-medium text-sm">Pending Invoice Approvals</p>
-                  <p className="text-gray-600 text-xs">{stats.pendingBillsCount} invoices pending approval</p>
+              <div
+                onClick={() => navigate("/approvals")}
+                className="flex items-start justify-between gap-3 p-3 bg-white/75 hover:bg-white rounded-lg border border-blue-200 cursor-pointer transition shadow-2xs"
+              >
+                <div className="flex items-start gap-3">
+                  <span className="text-blue-600 text-lg">📋</span>
+                  <div>
+                    <p className="text-gray-800 font-medium text-sm">Pending Invoice Approvals</p>
+                    <p className="text-gray-600 text-xs">{stats.pendingBillsCount} invoices pending approval</p>
+                  </div>
                 </div>
+                <span className="text-xs font-bold text-blue-700 self-center">देखें →</span>
+              </div>
+              )}
+              {stats.pendingExpensesCount > 0 && (
+              <div
+                onClick={() => navigate("/approvals")}
+                className="flex items-start justify-between gap-3 p-3 bg-white/75 hover:bg-white rounded-lg border border-rose-200 cursor-pointer transition shadow-2xs"
+              >
+                <div className="flex items-start gap-3">
+                  <span className="text-rose-600 text-lg">💸</span>
+                  <div>
+                    <p className="text-gray-800 font-medium text-sm">Pending Expense Approvals</p>
+                    <p className="text-gray-600 text-xs">{stats.pendingExpensesCount} expenses pending approval</p>
+                  </div>
+                </div>
+                <span className="text-xs font-bold text-rose-700 self-center">देखें →</span>
               </div>
               )}
             </div>
@@ -648,12 +766,15 @@ export default function DashboardScreen() {
 
       {/* Charts Section - Enhanced */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* Monthly Revenue Chart - Dynamic */}
-        <div className="bg-white rounded-2xl shadow-sm border border-gray-200 p-6">
+        {/* Monthly Revenue Chart - Clickable */}
+        <div
+          onClick={() => navigate("/reports/analytics")}
+          className="bg-white rounded-2xl shadow-sm border border-gray-200 p-6 cursor-pointer hover:shadow-md hover:border-blue-300 transition"
+        >
           <div className="flex items-center justify-between mb-6">
             <div>
               <h3 className="text-lg font-semibold text-gray-900">Monthly Revenue</h3>
-              <p className="text-sm text-gray-500">Revenue over last 6 months</p>
+              <p className="text-sm text-gray-500">Revenue over last 6 months (क्लिक करके ग्राफ देखें →)</p>
             </div>
             <div className="flex items-center gap-2 text-sm">
               <span className="w-3 h-3 bg-blue-500 rounded-full"></span>
@@ -693,11 +814,14 @@ export default function DashboardScreen() {
           </div>
         </div>
 
-        {/* Expense Breakdown - Enhanced */}
-        <div className="bg-white rounded-2xl shadow-sm border border-gray-200 p-6">
+        {/* Expense Breakdown - Clickable */}
+        <div
+          onClick={() => navigate("/expenses")}
+          className="bg-white rounded-2xl shadow-sm border border-gray-200 p-6 cursor-pointer hover:shadow-md hover:border-rose-300 transition"
+        >
           <div className="mb-6">
             <h3 className="text-lg font-semibold text-gray-900">Expense Breakdown</h3>
-            <p className="text-sm text-gray-500">Monthly expense distribution</p>
+            <p className="text-sm text-gray-500">Monthly expense distribution (क्लिक करके खर्च खोलें →)</p>
           </div>
           
           <div className="space-y-5">
@@ -729,10 +853,13 @@ export default function DashboardScreen() {
   );
 }
 
-// Enhanced KPICard Component
-function KPICard({ label, value, change, changeType, subtext, icon, bgColor, borderColor, iconBg }) {
+// Enhanced KPICard Component (Clickable to Source Screen)
+function KPICard({ label, value, change, changeType, subtext, icon, bgColor, borderColor, iconBg, onClick, linkLabel }) {
   return (
-    <div className={`${bgColor} rounded-2xl border ${borderColor} p-5 hover:shadow-md transition-shadow duration-200`}>
+    <div
+      onClick={onClick}
+      className={`${bgColor} rounded-2xl border ${borderColor} p-5 hover:shadow-lg transition-all duration-200 ${onClick ? "cursor-pointer hover:-translate-y-0.5 active:scale-[0.99]" : ""}`}
+    >
       <div className="flex items-start justify-between mb-3">
         <span className="text-xs font-semibold text-gray-600 uppercase tracking-wide">{label}</span>
         <div className={`${iconBg} p-2 rounded-lg`}>
@@ -741,13 +868,18 @@ function KPICard({ label, value, change, changeType, subtext, icon, bgColor, bor
       </div>
       <div className="mb-3">
         <p className="text-2xl font-bold text-gray-900">{value}</p>
-        {subtext && <p className="text-xs text-gray-500 mt-1">{subtext}</p>}
+        {subtext && <p className="text-xs text-gray-600 mt-1">{subtext}</p>}
       </div>
-      {change && (
-        <p className={`text-xs font-bold ${changeType === 'positive' ? 'text-emerald-700' : 'text-rose-600'}`}>
-          {change} vs last period
-        </p>
-      )}
+      <div className="flex items-center justify-between gap-2">
+        {change ? (
+          <p className={`text-xs font-bold ${changeType === 'positive' ? 'text-emerald-700' : 'text-rose-600'}`}>
+            {change} vs last period
+          </p>
+        ) : <span />}
+        {linkLabel && (
+          <span className="text-[11px] font-bold text-indigo-700 hover:underline ml-auto">{linkLabel}</span>
+        )}
+      </div>
     </div>
   );
 }
@@ -772,7 +904,7 @@ function StatusBadge({ status }) {
 }
 
 // Enhanced ActionButton
-function ActionButton({ label, href, icon, color }) {
+function ActionButton({ label, onClick, icon, color }) {
   const colors = {
     blue: "hover:bg-blue-50 text-blue-700 border-blue-200 hover:border-blue-300",
     green: "hover:bg-green-50 text-green-700 border-green-200 hover:border-green-300",
@@ -782,14 +914,15 @@ function ActionButton({ label, href, icon, color }) {
   };
 
   return (
-    <a
-      href={href}
-      className={`flex items-center gap-3 p-3 rounded-xl border border-gray-200 ${colors[color]} transition-all duration-200 font-medium hover:shadow-sm`}
+    <button
+      type="button"
+      onClick={onClick}
+      className={`w-full text-left flex items-center gap-3 p-3 rounded-xl border border-gray-200 ${colors[color]} transition-all duration-200 font-medium hover:shadow-sm cursor-pointer group`}
     >
       <span className="text-xl">{icon}</span>
       {label}
-      <span className="ml-auto opacity-0 group-hover:opacity-100 transition-opacity">→</span>
-    </a>
+      <span className="ml-auto opacity-60 group-hover:opacity-100 transition-opacity">→</span>
+    </button>
   );
 }
 

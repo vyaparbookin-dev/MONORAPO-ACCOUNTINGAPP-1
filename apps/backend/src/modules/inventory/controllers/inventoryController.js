@@ -866,9 +866,9 @@ export const getInventorySummary = async (req, res) => {
     }
 
     let products = await Product.find({ isActive: true, companyId: req.companyId }).lean();
-    if (!Array.isArray(products) || products.length === 0) {
-      const sbProducts = await getProductsFromSupabase({ companyId: req.companyId, limit: "all" }).catch(() => null);
-      if (Array.isArray(sbProducts) && sbProducts.length > 0) products = sbProducts;
+    const sbProducts = await getProductsFromSupabase({ companyId: req.companyId, limit: "all" }).catch(() => null);
+    if (Array.isArray(sbProducts) && (!Array.isArray(products) || sbProducts.length > products.length || products.length === 0)) {
+      products = sbProducts;
     }
     
     const totalProducts = products.length;

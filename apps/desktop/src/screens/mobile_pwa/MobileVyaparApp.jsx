@@ -376,12 +376,12 @@ function MobileVyaparAppContent() {
 
   const handleExitGuestMode = () => {
     clearAuthSession();
-    window.location.hash = "#/login";
+    window.location.href = "/login";
   };
 
   const handleLogout = () => {
     clearAuthSession();
-    window.location.hash = "#/login";
+    window.location.href = "/login";
   };
 
   const companyDisplayName = selectedCompany?.name || selectedCompany?.companyName || selectedCompany?.businessName || "VyaparBook";
@@ -2798,7 +2798,7 @@ function MobileVyaparAppContent() {
         localList = storageManager.getExpenses(currentCoId);
       }
 
-      const res1 = await api.get("/api/expenses?limit=1000").then(
+      const res1 = await api.get("/api/expenses?limit=all").then(
         value => ({ status: "fulfilled", value }),
         reason => ({ status: "rejected", reason })
       );
@@ -3487,12 +3487,12 @@ function MobileVyaparAppContent() {
     try {
       fetchGharKharchData(true);
       const [billsRes, partiesRes, invRes, catRes, brandRes, daybookRes] = await Promise.allSettled([
-        api.get("/api/billing?limit=500"),
+        api.get("/api/billing?limit=all"),
         api.get("/api/party").catch(() => api.get("/api/parties")),
-        api.get("/api/inventory").catch(() => api.get("/inventory")),
+        api.get("/api/inventory?limit=all").catch(() => api.get("/inventory?limit=all")),
         api.get("/api/category").catch(() => ({ data: [] })),
         api.get("/api/brand").catch(() => ({ data: [] })),
-        api.get("/api/daybook?period=all&limit=500").catch(() => null)
+        api.get("/api/daybook?period=all&limit=all").catch(() => null)
       ]);
 
       const currentCoId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
@@ -9947,25 +9947,52 @@ function MobileVyaparAppContent() {
                 </div>
               </div>
 
-              {/* 5 Core Metrics Grid: Total Sales, Cash Sales, Udhar Wasooli, New Udhar, Expenses */}
+              {/* 5 Core Metrics Grid: Total Sales, Cash Sales, Udhar Wasooli, New Udhar, Expenses (All Clickable) */}
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-1 text-center">
-                <div className="bg-slate-50 p-2.5 rounded-xl border border-slate-100">
-                  <div className="text-[10px] font-bold text-slate-500">कुल बिक्री (Sales)</div>
+                <div
+                  onClick={() => {
+                    setTransactionTab("sales");
+                    setShowAllTransactions(true);
+                    document.getElementById("recent-tx-section")?.scrollIntoView({ behavior: "smooth" });
+                  }}
+                  className="bg-slate-50 hover:bg-slate-100 p-2.5 rounded-xl border border-slate-100 cursor-pointer transition active:scale-95"
+                >
+                  <div className="text-[10px] font-bold text-slate-500">कुल बिक्री (Sales) →</div>
                   <div className="font-black text-sm text-[#0F172A] mt-0.5 font-mono">₹ {activePeriodSales.toLocaleString('en-IN')}</div>
                   <div className="text-[9px] text-slate-400 mt-0.5">{activePeriodBills.length} बिल दर्ज</div>
                 </div>
-                <div className="bg-emerald-50/60 p-2.5 rounded-xl border border-emerald-100">
-                  <div className="text-[10px] font-bold text-emerald-700">💵 नकद बिक्री</div>
+                <div
+                  onClick={() => {
+                    setTransactionTab("sales");
+                    setShowDayBookModal(true);
+                  }}
+                  className="bg-emerald-50/60 hover:bg-emerald-100/70 p-2.5 rounded-xl border border-emerald-100 cursor-pointer transition active:scale-95"
+                >
+                  <div className="text-[10px] font-bold text-emerald-700">💵 नकद बिक्री →</div>
                   <div className="font-black text-sm text-[#059669] mt-0.5 font-mono">₹ {activePeriodPureCashSales.toLocaleString('en-IN')}</div>
                   <div className="text-[9px] text-emerald-600/80 mt-0.5">सीधा कैश सेल</div>
                 </div>
-                <div className="bg-teal-50/60 p-2.5 rounded-xl border border-teal-100">
-                  <div className="text-[10px] font-bold text-teal-700">🤝 उधारी वसूली</div>
+                <div
+                  onClick={() => {
+                    setSearchQuery("");
+                    setPartyFilterTab("to_collect");
+                    handleTabChange("parties");
+                  }}
+                  className="bg-teal-50/60 hover:bg-teal-100/70 p-2.5 rounded-xl border border-teal-100 cursor-pointer transition active:scale-95"
+                >
+                  <div className="text-[10px] font-bold text-teal-700">🤝 उधारी वसूली →</div>
                   <div className="font-black text-sm text-teal-800 mt-0.5 font-mono">₹ {activePeriodUdharCollected.toLocaleString('en-IN')}</div>
                   <div className="text-[9px] text-teal-600/80 mt-0.5">पुराना जमा मिला</div>
                 </div>
-                <div className="bg-rose-50/60 p-2.5 rounded-xl border border-rose-100">
-                  <div className="text-[10px] font-bold text-rose-700">📒 नया उधार</div>
+                <div
+                  onClick={() => {
+                    setSearchQuery("");
+                    setPartyFilterTab("to_collect");
+                    handleTabChange("parties");
+                  }}
+                  className="bg-rose-50/60 hover:bg-rose-100/70 p-2.5 rounded-xl border border-rose-100 cursor-pointer transition active:scale-95"
+                >
+                  <div className="text-[10px] font-bold text-rose-700">📒 नया उधार →</div>
                   <div className="font-black text-sm text-[#DC2626] mt-0.5 font-mono">₹ {activePeriodGrossCredit.toLocaleString('en-IN')}</div>
                   <div className="text-[9px] text-rose-600/80 mt-0.5">आज उधार दिया</div>
                 </div>
