@@ -229,6 +229,14 @@ export default function PartiesPage() {
   const [directWaSending, setDirectWaSending] = useState(false);
   const [directWaSuccessMsg, setDirectWaSuccessMsg] = useState('');
   const [quickShareToast, setQuickShareToast] = useState('');
+  const quickToastTimerRef = useRef(null);
+  const addNameInputRef = useRef(null);
+  const editNameInputRef = useRef(null);
+  const showNonBlockingToast = useCallback((msg, duration = 4500) => {
+    setQuickShareToast(String(msg || ''));
+    if (quickToastTimerRef.current) clearTimeout(quickToastTimerRef.current);
+    quickToastTimerRef.current = setTimeout(() => setQuickShareToast(''), duration);
+  }, []);
   const [showQuickSharePhoneModal, setShowQuickSharePhoneModal] = useState(false);
   const [quickShareParty, setQuickShareParty] = useState(null);
   const [quickSharePhone, setQuickSharePhone] = useState('');
@@ -1400,7 +1408,7 @@ export default function PartiesPage() {
       });
 
       if (isDuplicate) {
-        alert(`⚠️ इस नाम ("${trimmedName}") और पते ("${trimmedAddr}") से पहले से एक पार्टी मौजूद है!\nकृपया अलग नाम या पता दर्ज करें।`);
+        showNonBlockingToast(`⚠️ इस नाम ("${trimmedName}") और पते ("${trimmedAddr}") से पहले से एक पार्टी मौजूद है! कृपया अलग नाम या पता दर्ज करें।`, 5500);
         return;
       }
 
@@ -1454,7 +1462,7 @@ export default function PartiesPage() {
             storageManager.saveParty(currentCoId, { ...payload, ...createdParty, isSynced: true, isOfflineCreated: false });
           } catch (e) {}
         }
-        alert(`✅ पार्टी '${payload.name}' सफलतापूर्वक जुड़ गई!`);
+        showNonBlockingToast(`✅ पार्टी '${payload.name}' सफलतापूर्वक जुड़ गई!`, 3500);
       } catch (apiErr) {
         if (isNetworkRequestError(apiErr)) {
           savedOffline = true;
@@ -1480,7 +1488,7 @@ export default function PartiesPage() {
             entityId: localTempId,
             forceQueue: true
           });
-          alert(`📡 इंटरनेट कनेक्शन नहीं मिला — पार्टी '${payload.name}' (${payload.village || payload.address}) आपके डिवाइस में सुरक्षित सेव हो गई है और नेट आते ही ऑटोमैटिक सर्वर पर सिंक हो जाएगी!`);
+          showNonBlockingToast(`📡 इंटरनेट नहीं है — '${payload.name}' (${payload.village || payload.address}) लोकल सेव हो गई है, नेट आते ही सिंक होगी!`, 5500);
         } else {
           throw apiErr;
         }
@@ -1509,11 +1517,11 @@ export default function PartiesPage() {
     } catch (error) {
       const errMsg = error?.response?.data?.error || error?.response?.data?.message || error?.error || error?.message || (typeof error === "string" ? error : "अज्ञात त्रुटि");
       if (String(errMsg).includes("पहले से सक्रिय") || String(errMsg).includes("पहले से मौजूद")) {
-        alert(`ℹ️ सूचना: ${errMsg}\nयह खाता पहले ही सुरक्षित किया जा चुका है।`);
+        showNonBlockingToast(`ℹ️ ${errMsg} — यह खाता पहले ही सुरक्षित है।`, 5000);
         setShowModal(false);
         fetchParties();
       } else {
-        alert('पार्टी जोड़ने में त्रुटि आई: ' + errMsg);
+        showNonBlockingToast('❌ पार्टी जोड़ने में त्रुटि: ' + errMsg, 5500);
       }
     }
   };
@@ -1576,7 +1584,7 @@ export default function PartiesPage() {
       });
 
       if (isDuplicate) {
-        alert(`⚠️ इस नाम ("${trimmedName}") और पते ("${trimmedAddr}") से पहले से एक पार्टी मौजूद है!\nकृपया अलग नाम या पता दर्ज करें।`);
+        showNonBlockingToast(`⚠️ इस नाम ("${trimmedName}") और पते ("${trimmedAddr}") से पहले से एक पार्टी मौजूद है! कृपया अलग नाम या पता दर्ज करें।`, 5500);
         setUpdatingParty(false);
         return;
       }
@@ -1641,6 +1649,34 @@ export default function PartiesPage() {
           };
           if (currentCoId) {
             try { storageManager.saveParty(currentCoId, updatedLocal); } catch (e) {}
+            try {
+              const cachedStmt = storageManager.getPartyStatement(currentCoId, pId);
+              if (cachedStmt) {
+                storageManager.savePartyStatement(currentCoId, pId, {
+                  ...cachedStmt,
+                  openingBalance: payload.openingBalance,
+                  closingBalance: newCurrentBal,
+                  party: { ...(cachedStmt.party || {}), ...updatedLocal }
+                });
+              }
+            } catch (e) {}
+          }
+          if (window.electron && window.electron.db && typeof window.electron.db.addCustomer === 'function') {
+            try {
+              await window.electron.db.addCustomer({
+                id: pId,
+                name: payload.name,
+                gstin: '',
+                phone: payload.mobileNumber,
+                alternatePhone: payload.alternatePhone,
+                email: '',
+                village: payload.village,
+                city: payload.city,
+                address: payload.address,
+                balance: payload.currentBalance,
+                partyType: payload.partyType
+              });
+            } catch (e) {}
           }
           setParties(prev => prev.map(p => ((p._id || p.id) === pId ? updatedLocal : p)));
           await syncQueue.enqueue({
@@ -1666,7 +1702,7 @@ export default function PartiesPage() {
               forceQueue: true
             });
           }
-          alert(`📡 इंटरनेट नहीं है — पार्टी '${payload.name}' के बदलाव लोकल सेव हो गए हैं और नेट आते ही सिंक हो जाएंगे!`);
+          showNonBlockingToast(`📡 इंटरनेट नहीं है — '${payload.name}' के बदलाव लोकल सेव हो गए हैं, नेट आते ही सिंक होंगे!`, 5000);
           setShowEditModal(false);
           setEditingParty(null);
           if (statementParty && ((statementParty._id || statementParty.id) === pId)) {
@@ -1686,7 +1722,25 @@ export default function PartiesPage() {
         }).catch(() => {});
       }
 
-      alert(`✅ पार्टी '${payload.name}' सफलतापूर्वक अपडेट हो गई!`);
+      if (window.electron && window.electron.db && typeof window.electron.db.addCustomer === 'function') {
+        try {
+          await window.electron.db.addCustomer({
+            id: pId,
+            name: payload.name,
+            gstin: '',
+            phone: payload.mobileNumber,
+            alternatePhone: payload.alternatePhone,
+            email: '',
+            village: payload.village,
+            city: payload.city,
+            address: payload.address,
+            balance: payload.currentBalance,
+            partyType: payload.partyType
+          });
+        } catch (e) {}
+      }
+
+      showNonBlockingToast(`✅ पार्टी '${payload.name}' सफलतापूर्वक अपडेट हो गई!`, 3500);
       setShowEditModal(false);
       setEditingParty(null);
       fetchParties();
@@ -1858,10 +1912,11 @@ export default function PartiesPage() {
       }
 
       const formattedDate = txDate.toLocaleDateString('hi-IN', { day: 'numeric', month: 'short', year: 'numeric' });
-      alert(
+      showNonBlockingToast(
         queuedPaymentOffline
-          ? `📡 इंटरनेट नहीं है — ₹${amt.toLocaleString('en-IN')} का भुगतान लोकल सेव हो गया है और नेट आते ही सर्वर पर सिंक हो जाएगा!`
-          : `✅ ₹${amt.toLocaleString('en-IN')} का भुगतान (${paymentType === 'paid' ? 'मैंने दिए / किस्त' : 'मुझे मिले / किस्त'}) दिनांक ${formattedDate} को सफलतापूर्वक दर्ज हुआ!`
+          ? `📡 इंटरनेट नहीं है — ₹${amt.toLocaleString('en-IN')} लोकल सेव हो गया है और नेट आते ही सिंक हो जाएगा!`
+          : `✅ ₹${amt.toLocaleString('en-IN')} (${paymentType === 'paid' ? 'मैंने दिए' : 'मुझे मिले'}) ${formattedDate} को दर्ज हुआ!`,
+        4500
       );
       setShowPaymentModal(false);
       setPaymentParty(null);
@@ -1869,7 +1924,7 @@ export default function PartiesPage() {
         handleOpenStatement(statementParty);
       }
     } catch (error) {
-      alert('Error recording payment: ' + (error.response?.data?.error || error.message));
+      showNonBlockingToast('❌ भुगतान दर्ज करने में त्रुटि: ' + (error.response?.data?.error || error.message), 5500);
     } finally {
       setSavingPayment(false);
     }
@@ -1955,9 +2010,14 @@ export default function PartiesPage() {
           ...unsyncedTxs.filter(t => !existingIds.has(String(t._id || t.id)))
         ];
         if (extraRows.length === 0) return baseStmt;
+        const mergedTxs = [...extraRows, ...(baseStmt?.transactions || [])];
+        const mergedTotalDebit = mergedTxs.reduce((acc, t) => acc + (Number(t.debit) || 0), 0);
+        const mergedTotalCredit = mergedTxs.reduce((acc, t) => acc + (Number(t.credit) || 0), 0);
         return {
           ...baseStmt,
-          transactions: [...extraRows, ...(baseStmt?.transactions || [])]
+          totalDebit: Math.max(Number(baseStmt?.totalDebit || 0), mergedTotalDebit),
+          totalCredit: Math.max(Number(baseStmt?.totalCredit || 0), mergedTotalCredit),
+          transactions: mergedTxs
         };
       } catch (e) {
         return baseStmt;
@@ -1967,7 +2027,16 @@ export default function PartiesPage() {
     // 1. Check offline cached statement first (always overlay unsynced offline Udhar/Jama entries)
     const cachedStmt = storageManager.getPartyStatement(currentCoId, pId);
     if (cachedStmt) {
-      setStatementData(mergeOfflineLedgerIntoStatement(cachedStmt));
+      const mergedCached = mergeOfflineLedgerIntoStatement(cachedStmt);
+      const cachedTxs = mergedCached?.transactions || [];
+      const calcDeb = cachedTxs.reduce((acc, t) => acc + (Number(t.debit) || 0), 0);
+      const calcCred = cachedTxs.reduce((acc, t) => acc + (Number(t.credit) || 0), 0);
+      setStatementData({
+        ...mergedCached,
+        totalDebit: Math.max(Number(mergedCached?.totalDebit || 0), calcDeb),
+        totalCredit: Math.max(Number(mergedCached?.totalCredit || 0), calcCred),
+        openingBalance: Number(mergedCached?.openingBalance ?? party.openingBalance ?? 0)
+      });
       setStatementLoading(false);
     } else {
       // 2. Synthesize instant offline statement from local bills and local transactions
@@ -1979,7 +2048,23 @@ export default function PartiesPage() {
         });
 
         const storedTxs = JSON.parse(localStorage.getItem("vb_local_party_txs") || "[]");
-        const partyTxs = storedTxs.filter(t => String(t.partyId) === String(pId));
+        const partyTxs = storedTxs.filter(t => String(t.partyId?._id || t.partyId?.id || t.partyId || "") === String(pId));
+
+        const rawOpBal = Math.abs(Number(party.openingBalance || 0));
+        const isPartySupplier = (party.partyType || party.type) === 'supplier' || party.balanceType === 'PAY';
+        const opRows = rawOpBal > 0 ? [{
+          _id: 'open_' + pId,
+          id: 'open_' + pId,
+          date: party.openingBalanceDate || party.createdAt || new Date().toISOString(),
+          createdAt: party.openingBalanceDate || party.createdAt || new Date().toISOString(),
+          type: isPartySupplier ? 'purchase' : 'sale',
+          refNo: 'OPENING',
+          billNumber: 'OPENING-BAL',
+          details: isPartySupplier ? 'प्रारंभिक शेष / पुराना बाकी (देने हैं)' : 'प्रारंभिक शेष / पुराना बाकी हिसाब (लेने हैं)',
+          debit: isPartySupplier ? 0 : rawOpBal,
+          credit: isPartySupplier ? rawOpBal : 0,
+          source: 'OpeningBalance'
+        }] : [];
 
         const synthesizedTxs = [
           ...partyBills.map(b => ({
@@ -1996,10 +2081,13 @@ export default function PartiesPage() {
             source: 'Billing',
             paymentMethod: b.paymentMode || b.paymentMethod || 'Cash'
           })),
-          ...partyTxs
+          ...partyTxs,
+          ...opRows
         ];
 
-        if (synthesizedTxs.length > 0 || party.openingBalance) {
+        if (synthesizedTxs.length > 0 || rawOpBal > 0) {
+          const synthTotalDebit = synthesizedTxs.reduce((acc, t) => acc + (Number(t.debit) || 0), 0);
+          const synthTotalCredit = synthesizedTxs.reduce((acc, t) => acc + (Number(t.credit) || 0), 0);
           const synthesizedData = {
             party: {
               ...party,
@@ -2009,6 +2097,8 @@ export default function PartiesPage() {
             },
             openingBalance: party.openingBalance || 0,
             closingBalance: party.currentBalance || party.balance || 0,
+            totalDebit: synthTotalDebit,
+            totalCredit: synthTotalCredit,
             transactions: synthesizedTxs
           };
           setStatementData(synthesizedData);
@@ -2025,8 +2115,9 @@ export default function PartiesPage() {
       const res = await api.get(`/api/party/${pId}/statement`);
       const data = res?.data || res;
       if (data) {
-        setStatementData(data);
-        storageManager.savePartyStatement(currentCoId, pId, data);
+        const finalStmt = mergeOfflineLedgerIntoStatement(data);
+        setStatementData(finalStmt);
+        storageManager.savePartyStatement(currentCoId, pId, finalStmt);
       }
     } catch (err) {
       console.warn("Statement online fetch note (offline cache is active):", err.message);
@@ -2137,6 +2228,38 @@ export default function PartiesPage() {
 
   const filteredNet = filteredDebit - filteredCredit;
 
+  const statementTotalDebit = useMemo(() => {
+    const rawTxs = Array.isArray(statementData?.transactions) ? statementData.transactions : [];
+    const sumFromRaw = rawTxs.reduce((acc, t) => acc + (Number(t.debit) || 0), 0);
+    if (rawTxs.length > 0) {
+      return Math.max(Number(statementData?.totalDebit || 0), sumFromRaw);
+    }
+    return Math.max(Number(statementData?.totalDebit || 0), filteredDebit);
+  }, [statementData, filteredDebit]);
+
+  const statementTotalCredit = useMemo(() => {
+    const rawTxs = Array.isArray(statementData?.transactions) ? statementData.transactions : [];
+    const sumFromRaw = rawTxs.reduce((acc, t) => acc + (Number(t.credit) || 0), 0);
+    if (rawTxs.length > 0) {
+      return Math.max(Number(statementData?.totalCredit || 0), sumFromRaw);
+    }
+    return Math.max(Number(statementData?.totalCredit || 0), filteredCredit);
+  }, [statementData, filteredCredit]);
+
+  const statementOpeningBalance = useMemo(() => {
+    const direct = Number(statementData?.openingBalance ?? statementData?.party?.openingBalance ?? statementParty?.openingBalance ?? 0);
+    if (direct > 0) return direct;
+    const allRows = (Array.isArray(statementData?.transactions) && statementData.transactions.length > 0)
+      ? statementData.transactions
+      : filteredStatementTransactions;
+    const openRow = allRows.find(t =>
+      t?.source === 'OpeningBalance' ||
+      t?.refNo === 'OPENING' ||
+      String(t?._id || t?.id || '').startsWith('open_')
+    );
+    return openRow ? Math.max(Number(openRow.debit || 0), Number(openRow.credit || 0)) : 0;
+  }, [statementData, statementParty, filteredStatementTransactions]);
+
   // ⏳ Comprehensive Aging & Bill Delay Metrics (Supports Customers & Suppliers)
   const agingStats = useMemo(() => {
     let oldestOverdueDays = 0;
@@ -2204,30 +2327,100 @@ export default function PartiesPage() {
     if (!editingTx) return;
     const amt = parseFloat(editingTxAmount);
     if (!editingTxAmount || isNaN(amt) || amt <= 0) {
-      alert("कृपया मान्य राशि (₹) दर्ज करें!");
+      showNonBlockingToast("⚠️ कृपया मान्य राशि (₹) दर्ज करें!", 4000);
       return;
     }
     setSavingTx(true);
     try {
       const txId = editingTx._id || editingTx.id;
+      const currentCoId = String(localStorage.getItem("companyId") || "").trim();
 
       // 🛡️ Dedicated Handling for Editing Opening Balance row directly in statement
       if (String(txId).startsWith("open_") || editingTx.source === "OpeningBalance" || editingTx.refNo === "OPENING") {
         const pId = statementParty?._id || statementParty?.id || String(txId).replace("open_", "");
         const isSupplier = statementParty?.partyType === "supplier" || statementParty?.type === "supplier";
         const dir = editingTxType === "paid" ? (isSupplier ? "positive" : "negative") : (isSupplier ? "negative" : "positive");
-        const res = await api.post(`/api/party/${pId}/opening-balance`, {
+        const oldOpAmt = Math.abs(Number(editingTx.debit || 0) || Number(editingTx.credit || 0) || Number(statementParty?.openingBalance || 0));
+        const wasPositive = Number(editingTx.debit || 0) > 0;
+        const oldOpSigned = wasPositive ? oldOpAmt : -oldOpAmt;
+        const newOpSigned = dir === "positive" ? amt : -amt;
+        const curBal = Number(statementParty?.currentBalance ?? statementParty?.balance ?? 0);
+        const nextCurBal = curBal - oldOpSigned + newOpSigned;
+        const openPayload = {
           amount: amt,
           date: editingTxDate,
           direction: dir,
           notes: editingTxDetails.trim()
-        });
-        alert(res?.data?.message || "✅ पुराना हिसाब व तारीख सफलतापूर्वक सुरक्षित हो गई!");
-        setEditingTx(null);
-        if (statementParty) {
-          handleOpenStatement({ ...statementParty, openingBalanceDate: editingTxDate, openingBalance: amt });
+        };
+
+        let offlineOpen = false;
+        let serverMsg = "✅ पुराना हिसाब व तारीख सफलतापूर्वक सुरक्षित हो गई!";
+        try {
+          const res = await api.post(`/api/party/${pId}/opening-balance`, openPayload);
+          if (res?.data?.message) serverMsg = res.data.message;
+        } catch (openErr) {
+          if (isNetworkRequestError(openErr)) {
+            offlineOpen = true;
+            await syncQueue.enqueue({
+              method: 'POST',
+              url: `/api/party/${pId}/opening-balance`,
+              data: openPayload,
+              entity: 'party_opening',
+              entityId: pId,
+              forceQueue: true
+            });
+          } else {
+            throw openErr;
+          }
         }
-        fetchParties();
+
+        const updatedParty = statementParty ? {
+          ...statementParty,
+          openingBalanceDate: editingTxDate,
+          openingBalance: amt,
+          currentBalance: nextCurBal,
+          balance: nextCurBal,
+          balanceType: newOpSigned < 0 ? "PAY" : "RECEIVE"
+        } : null;
+        if (updatedParty && currentCoId) {
+          try { storageManager.saveParty(currentCoId, updatedParty); } catch (e) {}
+          try {
+            const cachedStmt = storageManager.getPartyStatement(currentCoId, pId);
+            if (cachedStmt) {
+              const updatedTxs = (cachedStmt.transactions || []).map(t => {
+                if ((t._id || t.id) === txId || t.source === "OpeningBalance" || t.refNo === "OPENING") {
+                  return {
+                    ...t,
+                    date: editingTxDate,
+                    debit: dir === "positive" ? amt : 0,
+                    credit: dir === "negative" ? amt : 0,
+                    details: editingTxDetails.trim() || t.details
+                  };
+                }
+                return t;
+              });
+              storageManager.savePartyStatement(currentCoId, pId, {
+                ...cachedStmt,
+                openingBalance: amt,
+                closingBalance: nextCurBal,
+                party: updatedParty,
+                transactions: updatedTxs
+              });
+            }
+          } catch (e) {}
+        }
+        setParties(prev => prev.map(p => ((p._id || p.id) === pId ? { ...p, openingBalance: amt, openingBalanceDate: editingTxDate, currentBalance: nextCurBal, balance: nextCurBal } : p)));
+        showNonBlockingToast(
+          offlineOpen
+            ? `📡 इंटरनेट नहीं है — पुराना हिसाब (₹${amt.toLocaleString('en-IN')}) लोकल सेव हो गया है, नेट आते ही सिंक होगा!`
+            : serverMsg,
+          4500
+        );
+        setEditingTx(null);
+        if (updatedParty) {
+          handleOpenStatement(updatedParty);
+        }
+        if (!offlineOpen) fetchParties();
         return;
       }
 
@@ -2239,15 +2432,117 @@ export default function PartiesPage() {
         siteName: editingTxSite.trim(),
         billCode: editingTxBookCode.trim()
       };
-      const res = await api.put(`/api/party/transaction/${txId}`, payload);
-      alert(res?.data?.message || "लेनदेन सफलतापूर्वक अपडेट हो गया!");
-      setEditingTx(null);
-      if (statementParty) {
-        handleOpenStatement(statementParty);
+      let offlineTxEdit = false;
+      let txMsg = "✅ लेनदेन सफलतापूर्वक अपडेट हो गया!";
+      const isClientLocalTx = String(txId).startsWith("tx_") || String(txId).startsWith("ptx_") || String(txId).startsWith("temp_");
+
+      try {
+        if (isClientLocalTx) {
+          const postRes = await api.post("/api/payment/entry", {
+            partyId: statementParty?._id || statementParty?.id,
+            amount: amt,
+            type: editingTxType,
+            date: editingTxDate,
+            notes: payload.details,
+            siteName: payload.siteName
+          });
+          if (postRes?.data?.message) txMsg = postRes.data.message;
+        } else {
+          const res = await api.put(`/api/party/transaction/${txId}`, payload);
+          if (res?.data?.message) txMsg = res.data.message;
+        }
+      } catch (txErr) {
+        if (isNetworkRequestError(txErr)) {
+          offlineTxEdit = true;
+          const pId = statementParty?._id || statementParty?.id;
+          await syncQueue.enqueue({
+            method: isClientLocalTx ? 'POST' : 'PUT',
+            url: isClientLocalTx ? '/api/payment/entry' : `/api/party/transaction/${txId}`,
+            data: isClientLocalTx
+              ? { partyId: pId, amount: amt, type: editingTxType, date: editingTxDate, notes: payload.details, siteName: payload.siteName }
+              : payload,
+            entity: 'party_tx',
+            entityId: txId,
+            forceQueue: true
+          });
+        } else {
+          throw txErr;
+        }
       }
-      fetchParties();
+
+      // Mirror edited tx locally so offline views update immediately
+      const oldSigned = Number(editingTx.debit || 0) - Number(editingTx.credit || 0);
+      const newSigned = editingTxType === 'paid' ? amt : -amt;
+      const netDelta = newSigned - oldSigned;
+      const pId = statementParty?._id || statementParty?.id;
+      try {
+        const storedTxs = JSON.parse(localStorage.getItem("vb_local_party_txs") || "[]");
+        const nextStored = (Array.isArray(storedTxs) ? storedTxs : []).map(t => {
+          if ((t._id || t.id) === txId) {
+            return {
+              ...t,
+              date: editingTxDate,
+              amount: amt,
+              debit: editingTxType === 'paid' ? amt : 0,
+              credit: editingTxType === 'received' ? amt : 0,
+              type: editingTxType === 'paid' ? 'payment' : 'receipt',
+              details: payload.details,
+              siteName: payload.siteName,
+              isSynced: !offlineTxEdit
+            };
+          }
+          return t;
+        });
+        localStorage.setItem("vb_local_party_txs", JSON.stringify(nextStored));
+      } catch (e) {}
+      let nextStatementParty = statementParty;
+      if (pId) {
+        const nextBal = Number(statementParty?.currentBalance ?? statementParty?.balance ?? 0) + netDelta;
+        nextStatementParty = { ...statementParty, currentBalance: nextBal, balance: nextBal };
+        if (currentCoId) {
+          try { storageManager.saveParty(currentCoId, nextStatementParty); } catch (e) {}
+          try {
+            const cachedStmt = storageManager.getPartyStatement(currentCoId, pId);
+            if (cachedStmt && Array.isArray(cachedStmt.transactions)) {
+              const updatedTxs = cachedStmt.transactions.map(t => {
+                if ((t._id || t.id) === txId) {
+                  return {
+                    ...t,
+                    date: editingTxDate,
+                    amount: amt,
+                    debit: editingTxType === 'paid' ? amt : 0,
+                    credit: editingTxType === 'received' ? amt : 0,
+                    details: payload.details,
+                    siteName: payload.siteName
+                  };
+                }
+                return t;
+              });
+              storageManager.savePartyStatement(currentCoId, pId, {
+                ...cachedStmt,
+                closingBalance: nextBal,
+                party: nextStatementParty,
+                transactions: updatedTxs
+              });
+            }
+          } catch (e) {}
+        }
+        setParties(prev => prev.map(p => ((p._id || p.id) === pId ? { ...p, currentBalance: nextBal, balance: nextBal } : p)));
+      }
+
+      showNonBlockingToast(
+        offlineTxEdit
+          ? `📡 इंटरनेट नहीं है — लेनदेन के बदलाव लोकल सेव हो गए हैं, नेट आते ही सिंक होंगे!`
+          : txMsg,
+        4500
+      );
+      setEditingTx(null);
+      if (nextStatementParty) {
+        handleOpenStatement(nextStatementParty);
+      }
+      if (!offlineTxEdit) fetchParties();
     } catch (err) {
-      alert("अपडेट में त्रुटि: " + (err.response?.data?.error || err.message));
+      showNonBlockingToast("❌ अपडेट में त्रुटि: " + (err.response?.data?.error || err.message), 5500);
     } finally {
       setSavingTx(false);
     }
@@ -2982,6 +3277,19 @@ export default function PartiesPage() {
     return () => window.removeEventListener('resize', updateWidth);
   }, [filteredParties.length, loading, statementParty]);
 
+  // Restore Chromium window focus when opening Add/Edit modals in Windows Electron
+  useEffect(() => {
+    if (!showModal && !showEditModal) return;
+    const t = setTimeout(() => {
+      try { window.focus?.(); } catch (e) {}
+      const target = showEditModal ? editNameInputRef.current : addNameInputRef.current;
+      if (target && typeof target.focus === 'function') {
+        target.focus();
+      }
+    }, 60);
+    return () => clearTimeout(t);
+  }, [showModal, showEditModal]);
+
   // Close open modals cleanly on Escape key press
   useEffect(() => {
     const onKeyDown = (e) => {
@@ -3124,7 +3432,7 @@ export default function PartiesPage() {
               </button>
             </div>
             <p className="text-lg font-black text-slate-800 mt-1">
-              ₹{(statementData?.openingBalance || statementParty.openingBalance || 0).toLocaleString('en-IN')}
+              ₹{statementOpeningBalance.toLocaleString('en-IN')}
             </p>
           </div>
           <div className="p-3.5 bg-white rounded-2xl border border-indigo-100 shadow-xs">
@@ -3132,10 +3440,10 @@ export default function PartiesPage() {
               कुल बिल (Total Debit) {isFilterActive && <span className="text-amber-600 font-normal">(फ़िल्टर)</span>}
             </span>
             <p className="text-lg font-black text-indigo-700 mt-1">
-              ₹{(isFilterActive ? filteredDebit : (statementData?.totalDebit || 0)).toLocaleString('en-IN')}
+              ₹{(isFilterActive ? filteredDebit : statementTotalDebit).toLocaleString('en-IN')}
             </p>
             {isFilterActive && (
-              <span className="text-[10px] text-slate-400">कुल योग: ₹{(statementData?.totalDebit || 0).toLocaleString('en-IN')}</span>
+              <span className="text-[10px] text-slate-400">कुल योग: ₹{statementTotalDebit.toLocaleString('en-IN')}</span>
             )}
           </div>
           <div className="p-3.5 bg-white rounded-2xl border border-emerald-100 shadow-xs">
@@ -3143,10 +3451,10 @@ export default function PartiesPage() {
               कुल जमा (Total Credit) {isFilterActive && <span className="text-amber-600 font-normal">(फ़िल्टर)</span>}
             </span>
             <p className="text-lg font-black text-emerald-700 mt-1">
-              ₹{(isFilterActive ? filteredCredit : (statementData?.totalCredit || 0)).toLocaleString('en-IN')}
+              ₹{(isFilterActive ? filteredCredit : statementTotalCredit).toLocaleString('en-IN')}
             </p>
             {isFilterActive && (
-              <span className="text-[10px] text-slate-400">कुल योग: ₹{(statementData?.totalCredit || 0).toLocaleString('en-IN')}</span>
+              <span className="text-[10px] text-slate-400">कुल योग: ₹{statementTotalCredit.toLocaleString('en-IN')}</span>
             )}
           </div>
           <div className={`p-3.5 bg-white rounded-2xl border shadow-xs ${
@@ -4565,7 +4873,7 @@ export default function PartiesPage() {
               <form onSubmit={handleSubmit} className="overflow-y-auto flex-1 px-5 py-4 space-y-3.5">
                 <div>
                   <label className="block text-xs font-bold text-gray-700 mb-1">पार्टी का नाम *</label>
-                  <input required type="text" placeholder="नाम दर्ज करें" className="w-full border rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-500 font-bold" value={formData.name} onChange={e => setFormData({...formData, name: e.target.value})} />
+                  <input ref={addNameInputRef} required type="text" placeholder="नाम दर्ज करें" className="w-full border rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-500 font-bold" value={formData.name} onChange={e => setFormData({...formData, name: e.target.value})} />
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
@@ -4693,7 +5001,7 @@ export default function PartiesPage() {
               <form onSubmit={handleEditSubmit} className="overflow-y-auto flex-1 px-5 py-4 space-y-3.5">
                 <div>
                   <label className="block text-xs font-bold text-gray-700 mb-1">पार्टी का नाम *</label>
-                  <input required type="text" className="w-full border rounded-xl px-3 py-2 text-sm font-bold" value={editFormData.name} onChange={e => setEditFormData({...editFormData, name: e.target.value})} />
+                  <input ref={editNameInputRef} required type="text" className="w-full border rounded-xl px-3 py-2 text-sm font-bold" value={editFormData.name} onChange={e => setEditFormData({...editFormData, name: e.target.value})} />
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
@@ -5956,7 +6264,7 @@ export default function PartiesPage() {
 
         {/* 🔔 QUICK SHARE TOAST NOTIFICATION */}
         {quickShareToast && (
-          <div className="fixed bottom-6 right-6 z-[120] bg-slate-900 text-white px-4 py-3 rounded-2xl shadow-2xl text-xs font-bold flex items-center gap-2 border border-slate-700 animate-in fade-in slide-in-from-bottom-2">
+          <div className="fixed bottom-6 right-6 z-[220] pointer-events-none max-w-md bg-slate-900 text-white px-4 py-3 rounded-2xl shadow-2xl text-xs font-bold flex items-center gap-2 border border-slate-700 animate-in fade-in slide-in-from-bottom-2">
             <CheckCircle2 size={16} className="text-emerald-400 shrink-0" />
             <span>{quickShareToast}</span>
           </div>

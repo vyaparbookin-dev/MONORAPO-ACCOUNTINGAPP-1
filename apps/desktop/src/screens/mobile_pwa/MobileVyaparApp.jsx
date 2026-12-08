@@ -366,13 +366,11 @@ function MobileVyaparAppContent() {
   const handleExitGuestMode = () => {
     clearAuthSession();
     window.location.hash = "#/login";
-    window.location.reload();
   };
 
   const handleLogout = () => {
     clearAuthSession();
     window.location.hash = "#/login";
-    window.location.reload();
   };
 
   const companyDisplayName = selectedCompany?.name || selectedCompany?.companyName || selectedCompany?.businessName || "VyaparBook";
@@ -529,6 +527,13 @@ function MobileVyaparAppContent() {
   const [manualSaleNotes, setManualSaleNotes] = useState("");
   const [savingManualSale, setSavingManualSale] = useState(false);
   const [backPressToast, setBackPressToast] = useState(false);
+  const [appToastMsg, setAppToastMsg] = useState("");
+  const appToastTimerRef = useRef(null);
+  const showAppToast = (msg, duration = 4200) => {
+    setAppToastMsg(String(msg || ""));
+    if (appToastTimerRef.current) clearTimeout(appToastTimerRef.current);
+    appToastTimerRef.current = setTimeout(() => setAppToastMsg(""), duration);
+  };
   const [transactionTab, setTransactionTab] = useState("all"); // "all", "sales", "expenses"
   const [dailySaleFilter, setDailySaleFilter] = useState("today"); // "today", "yesterday", "week", "all"
   const [showAllTransactions, setShowAllTransactions] = useState(false);
@@ -542,7 +547,21 @@ function MobileVyaparAppContent() {
   const enqueueOfflineSync = (action) => {
     try {
       const list = readLocalJson(["vb_offline_sync_queue", "sync_queue"], []);
-      const updatedList = Array.isArray(list) ? [...list, { ...action, timestamp: Date.now() }] : [{ ...action, timestamp: Date.now() }];
+      let updatedList = Array.isArray(list) ? [...list] : [];
+      if (action?.type === 'UPDATE_PARTY' && action?.partyId) {
+        const idx = updatedList.findIndex(item => item && item.type === 'CREATE_PARTY' && String(item.localId || '') === String(action.partyId));
+        if (idx > -1) {
+          updatedList[idx] = {
+            ...updatedList[idx],
+            payload: { ...(updatedList[idx].payload || {}), ...(action.payload || {}) },
+            timestamp: Date.now()
+          };
+          writeLocalJson(["vb_offline_sync_queue", "sync_queue"], updatedList);
+          setSyncQueueCount(updatedList.length);
+          return;
+        }
+      }
+      updatedList.push({ ...action, timestamp: Date.now() });
       writeLocalJson(["vb_offline_sync_queue", "sync_queue"], updatedList);
       setSyncQueueCount(updatedList.length);
     } catch (e) {
@@ -748,6 +767,17 @@ function MobileVyaparAppContent() {
                 remappedPartyIds[String(action.localId)] = String(spId);
                 remapOfflinePartyReferences(action.localId, spId, action.payload?.name || '');
               }
+            } else if (action.type === 'UPDATE_PARTY') {
+              const rawPid = String(action.partyId || '');
+              const targetPid = remappedPartyIds[rawPid] || rawPid;
+              await api.put(`/api/party/${targetPid}`, action.payload).catch(() => api.put(`/api/parties/${targetPid}`, action.payload));
+            } else if (action.type === 'UPDATE_PARTY_OPENING') {
+              const rawPid = String(action.partyId || '');
+              const targetPid = remappedPartyIds[rawPid] || rawPid;
+              await api.post(`/api/party/${targetPid}/opening-balance`, action.payload);
+            } else if (action.type === 'UPDATE_PARTY_TX') {
+              const txId = String(action.txId || '');
+              await api.put(`/api/party/transaction/${txId}`, action.payload).catch(() => api.put(`/api/parties/transaction/${txId}`, action.payload));
             } else if (action.type === 'CREATE_ITEM') {
               await api.post("/api/inventory", action.payload).catch(() => api.post("/inventory", action.payload));
             } else if (action.type === 'CREATE_EXPENSE') {
@@ -4601,18 +4631,49 @@ function MobileVyaparAppContent() {
           address: trimmedAddr
         };
 
-        await api.put(`/api/party/${pId}`, payload).catch(() => api.put(`/api/parties/${pId}`, payload));
+        let editedOffline = false;
+        const isNetFailure = (err) => {
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+          if (!err) return false;
+          if (!err.response && !err.status) return true;
+          const msg = String(err.message || '').toLowerCase();
+          return msg.includes('network error') || msg.includes('failed to fetch') || msg.includes('timeout') || String(err.code || '') === 'ERR_NETWORK';
+        };
+
+        try {
+          await api.put(`/api/party/${pId}`, payload).catch((err) => {
+            if (isNetFailure(err)) throw err;
+            return api.put(`/api/parties/${pId}`, payload);
+          });
+        } catch (editErr) {
+          if (isNetFailure(editErr)) {
+            editedOffline = true;
+            enqueueOfflineSync({ type: 'UPDATE_PARTY', partyId: pId, payload });
+          } else {
+            throw editErr;
+          }
+        }
 
         const oldOpYmd = (editingParty.openingBalanceDate || editingParty.asOfDate || editingParty.createdAt)
           ? getLocalYmd(editingParty.openingBalanceDate || editingParty.asOfDate || editingParty.createdAt)
           : "";
         if (Math.abs(rawBal) !== oldOpRaw || (newPartyOpeningBalanceDate && newPartyOpeningBalanceDate !== oldOpYmd)) {
-          await api.post(`/api/party/${pId}/opening-balance`, {
+          const openPayload = {
             amount: Math.abs(rawBal),
             direction: newPartyBalanceDir,
             date: effectiveOpDateIso,
             notes: "Opening balance updated via party edit"
-          }).catch(() => {});
+          };
+          if (editedOffline) {
+            enqueueOfflineSync({ type: 'UPDATE_PARTY_OPENING', partyId: pId, payload: openPayload });
+          } else {
+            await api.post(`/api/party/${pId}/opening-balance`, openPayload).catch((opErr) => {
+              if (isNetFailure(opErr)) {
+                editedOffline = true;
+                enqueueOfflineSync({ type: 'UPDATE_PARTY_OPENING', partyId: pId, payload: openPayload });
+              }
+            });
+          }
         }
 
         const updatedParty = {
@@ -4633,16 +4694,42 @@ function MobileVyaparAppContent() {
           village: payload.village,
           city: payload.city,
           address: payload.address,
+          isSynced: !editedOffline,
+          hasLocalEdits: true,
+          updatedAt: new Date().toISOString()
         };
 
         const currentCoId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
         storageManager.saveParty(currentCoId, updatedParty);
         setParties(storageManager.getParties(currentCoId));
+        if (window.electron && window.electron.db && typeof window.electron.db.addCustomer === 'function') {
+          try {
+            await window.electron.db.addCustomer({
+              id: pId,
+              name: updatedParty.name,
+              gstin: '',
+              phone: updatedParty.mobileNumber,
+              alternatePhone: updatedParty.alternatePhone,
+              email: '',
+              village: updatedParty.village,
+              city: updatedParty.city,
+              address: updatedParty.address,
+              balance: updatedParty.currentBalance,
+              partyType: updatedParty.partyType
+            });
+          } catch (e) {}
+        }
         if (selectedPartyDetail && ((selectedPartyDetail._id || selectedPartyDetail.id) === pId)) {
           setSelectedPartyDetail(updatedParty);
-          fetchPartyStatement(pId);
+          if (!editedOffline) {
+            fetchPartyStatement(pId);
+          }
         }
-        alert(`✅ पार्टी '${updatedParty.name}' सफलतापूर्वक अपडेट हो गई!`);
+        showAppToast(
+          editedOffline
+            ? `📡 इंटरनेट नहीं है — '${updatedParty.name}' के बदलाव लोकल सेव हो गए हैं, नेट आते ही सिंक होंगे!`
+            : `✅ पार्टी '${updatedParty.name}' सफलतापूर्वक अपडेट हो गई!`
+        );
       } else {
         let res = null;
         let isSavedOffline = false;
@@ -6018,11 +6105,19 @@ function MobileVyaparAppContent() {
     if (!editingPartyTx) return;
     const amt = Number(editPartyTxAmount);
     if (!editPartyTxAmount || isNaN(amt) || amt <= 0) {
-      alert("कृपया मान्य राशि दर्ज करें!");
+      showAppToast("⚠️ कृपया मान्य राशि दर्ज करें!");
       return;
     }
 
     setSavingEditPartyTx(true);
+    let txEditedOffline = false;
+    const isTxNetErr = (err) => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+      if (!err) return false;
+      if (!err.response && !err.status) return true;
+      const msg = String(err.message || '').toLowerCase();
+      return msg.includes('network error') || msg.includes('failed to fetch') || msg.includes('timeout') || String(err.code || '') === 'ERR_NETWORK';
+    };
     try {
       const txId = editingPartyTx._id || editingPartyTx.id;
       const isOpeningTx = String(txId).startsWith("open_") || editingPartyTx.refNo === 'OPENING' || String(editingPartyTx.details || '').includes('प्रारंभिक');
@@ -6052,12 +6147,23 @@ function MobileVyaparAppContent() {
       if (isOpeningTx) {
         const pId = targetPartyId || String(txId).replace("open_", "") || selectedPartyDetail?._id || selectedPartyDetail?.id;
         const openDir = editPartyTxType === 'paid' ? 'positive' : 'negative';
-        await api.post(`/api/party/${pId}/opening-balance`, {
+        const openPayload = {
           amount: amt,
           direction: openDir,
           date: isoDate,
           notes: editPartyTxNotes.trim()
-        }).catch(() => api.put(`/api/party/transaction/${txId}`, payload).catch(() => {}));
+        };
+        try {
+          await api.post(`/api/party/${pId}/opening-balance`, openPayload).catch((err) => {
+            if (isTxNetErr(err)) throw err;
+            return api.put(`/api/party/transaction/${txId}`, payload);
+          });
+        } catch (openErr) {
+          if (isTxNetErr(openErr)) {
+            txEditedOffline = true;
+            enqueueOfflineSync({ type: 'UPDATE_PARTY_OPENING', partyId: pId, payload: openPayload });
+          }
+        }
 
         const currentCoId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
         setSelectedPartyDetail(prev => prev ? ({
@@ -6084,19 +6190,20 @@ function MobileVyaparAppContent() {
           return up;
         });
       } else if (isClientLocalOnly) {
-        // ✅ FIX: Local-only transaction being edited — sync/save to server immediately!
+        // ✅ FIX: Local-only transaction being edited — sync/save to server immediately or queue if offline
+        const localPay = {
+          partyId: targetPartyId,
+          amount: amt,
+          type: editPartyTxType,
+          date: isoDate,
+          paymentMethod: editPartyTxPaymentMode || 'CASH',
+          notes: editPartyTxNotes.trim(),
+          siteName: editPartyTxSite.trim(),
+          carrierName: editPartyTxCarrierName.trim(),
+          carrierPhone: editPartyTxCarrierPhone.trim()
+        };
         try {
-          const res = await api.post("/api/payment/entry", {
-            partyId: targetPartyId,
-            amount: amt,
-            type: editPartyTxType,
-            date: isoDate,
-            paymentMethod: editPartyTxPaymentMode || 'CASH',
-            notes: editPartyTxNotes.trim(),
-            siteName: editPartyTxSite.trim(),
-            carrierName: editPartyTxCarrierName.trim(),
-            carrierPhone: editPartyTxCarrierPhone.trim()
-          });
+          const res = await api.post("/api/payment/entry", localPay);
           const serverTx = res?.data?.transaction || res?.data;
           const serverId = serverTx?._id || serverTx?.id;
           if (serverId) {
@@ -6104,16 +6211,30 @@ function MobileVyaparAppContent() {
             payload.id = serverId;
           }
         } catch (postErr) {
+          txEditedOffline = true;
           console.warn("[handleSaveEditPartyTx] Local transaction sync deferred:", postErr.message);
+          enqueueOfflineSync({ type: 'PAYMENT_ENTRY', localId: txId, payload: localPay });
         }
       } else {
-        // ✅ FIX: Capture API response so we use server-confirmed date/data
-        const updateRes = await api.put(`/api/party/transaction/${txId}`, payload)
-          .catch(() => api.put(`/api/parties/transaction/${txId}`, payload));
-        // If server returned updated transaction with confirmed date, use it
-        const confirmedTx = updateRes?.data?.transaction || updateRes?.transaction || updateRes?.data?.bill || updateRes?.bill;
-        if (confirmedTx?.date) {
-          payload.date = new Date(confirmedTx.date).toISOString();
+        // ✅ FIX: Capture API response so we use server-confirmed date/data, or queue offline
+        try {
+          const updateRes = await api.put(`/api/party/transaction/${txId}`, payload)
+            .catch((err) => {
+              if (isTxNetErr(err)) throw err;
+              return api.put(`/api/parties/transaction/${txId}`, payload);
+            });
+          // If server returned updated transaction with confirmed date, use it
+          const confirmedTx = updateRes?.data?.transaction || updateRes?.transaction || updateRes?.data?.bill || updateRes?.bill;
+          if (confirmedTx?.date) {
+            payload.date = new Date(confirmedTx.date).toISOString();
+          }
+        } catch (putErr) {
+          if (isTxNetErr(putErr)) {
+            txEditedOffline = true;
+            enqueueOfflineSync({ type: 'UPDATE_PARTY_TX', txId, payload });
+          } else {
+            throw putErr;
+          }
         }
       }
 
@@ -6332,18 +6453,22 @@ function MobileVyaparAppContent() {
         return t;
       }));
 
-      alert("✅ प्रविष्टि सफलतापूर्वक अपडेट हो गई!");
+      showAppToast(
+        txEditedOffline
+          ? "📡 इंटरनेट नहीं है — प्रविष्टि के बदलाव लोकल सेव हो गए हैं, नेट आते ही सिंक होंगे!"
+          : "✅ प्रविष्टि सफलतापूर्वक अपडेट हो गई!"
+      );
       setEditingPartyTx(null);
       const pId = selectedPartyDetail?._id || selectedPartyDetail?.id || editingPartyTx.partyId?._id || editingPartyTx.partyId?.id || editingPartyTx.partyId;
-      if (pId) {
+      if (pId && !txEditedOffline) {
         fetchPartyStatement(pId);
       }
-      if (typeof fetchLiveDashboardData === 'function') {
+      if (typeof fetchLiveDashboardData === 'function' && !txEditedOffline) {
         fetchLiveDashboardData();
       }
     } catch (err) {
       console.error("Update transaction error:", err);
-      alert("प्रविष्टि अपडेट करने में त्रुटि: " + (err.response?.data?.message || err.message));
+      showAppToast("❌ प्रविष्टि अपडेट करने में त्रुटि: " + (err.response?.data?.message || err.message));
     } finally {
       setSavingEditPartyTx(false);
     }
@@ -19631,10 +19756,15 @@ function MobileVyaparAppContent() {
         onPartyUpdated={() => fetchAllData()}
       />
 
-      {/* 🔔 HARDWARE BACK BUTTON TOAST */}
+      {/* 🔔 HARDWARE BACK BUTTON & NON-BLOCKING APP TOAST */}
       {backPressToast && (
         <div className="fixed bottom-20 left-1/2 -translate-x-1/2 z-[9999] bg-gray-900/90 text-white text-xs font-semibold px-4 py-2 rounded-full shadow-lg border border-gray-700 pointer-events-none animate-in fade-in zoom-in-95">
           ऐप बंद करने के लिए दोबारा बैक दबाएं
+        </div>
+      )}
+      {appToastMsg && (
+        <div className="fixed bottom-24 right-4 left-4 sm:left-auto sm:max-w-md z-[9999] bg-slate-900/95 text-white text-xs font-bold px-4 py-3 rounded-2xl shadow-2xl border border-slate-700 pointer-events-none animate-in fade-in slide-in-from-bottom-2">
+          {appToastMsg}
         </div>
       )}
 
