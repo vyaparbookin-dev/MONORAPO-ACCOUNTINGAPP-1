@@ -1602,7 +1602,7 @@ export default function MobileQuotationModal({
                       )}
                     </div>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-44 overflow-y-auto pr-0.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-72 overflow-y-auto pr-0.5">
                     {filteredProducts.map((p) => {
                       const pid = String(p._id || p.id || "");
                       const rA = Number(p.sellingPrice || p.salePrice || 0);

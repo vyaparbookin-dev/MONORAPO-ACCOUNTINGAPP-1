@@ -238,8 +238,51 @@ export const scoreCatalogSearchMatch = (p, search = '', skuSearch = '') => {
   };
 };
 
-const naturalNameCmp = (a, b) =>
-  String(a?.name || '').localeCompare(String(b?.name || ''), undefined, { numeric: true, sensitivity: 'base' });
+const normalizeFractionSizes = (str) =>
+  String(str || '')
+    .toLowerCase()
+    .replace(/(\d+)\s*[, ]\s*(\d+)\s*\/\s*(\d+)/g, (_, w, n, d) => {
+      const den = Number(d);
+      return den ? String(Number(w) + Number(n) / den) : `${w} ${n}/${d}`;
+    })
+    .replace(/\b(\d+)\s*\/\s*(\d+)\b/g, (_, n, d) => {
+      const den = Number(d);
+      return den ? String(Number(n) / den) : `${n}/${d}`;
+    });
+
+const buildFamilySizeMeta = (name) => {
+  const normalized = normalizeFractionSizes(name);
+  const nums = (normalized.match(/\d+(?:\.\d+)?/g) || []).map((n) => parseFloat(n));
+  const family = normalized
+    .replace(/["'()[\]*×/\\,;:\-_.]+/g, ' ')
+    .replace(/\b\d+(?:\.\d+)?\s*(?:mm|cm|inch|in|ft|mtr|m|kg|gm|g|ltr|ml|pc|pcs|st|nd|rd|th)?\b/gi, ' ')
+    .replace(/\b(?:mm|cm|inch|ft|mtr|pcs|pc|ltr|ml)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return { family, nums, normalized };
+};
+
+export const familySizeCmp = (a, b) => {
+  const nameA = String(a?.name || '');
+  const nameB = String(b?.name || '');
+  const ma = buildFamilySizeMeta(nameA);
+  const mb = buildFamilySizeMeta(nameB);
+  const famCmp = ma.family.localeCompare(mb.family, undefined, { sensitivity: 'base' });
+  if (famCmp !== 0) return famCmp;
+
+  const minLen = Math.min(ma.nums.length, mb.nums.length);
+  for (let i = 0; i < minLen; i++) {
+    if (ma.nums[i] !== mb.nums[i]) return ma.nums[i] - mb.nums[i];
+  }
+  if (ma.nums.length !== mb.nums.length) return ma.nums.length - mb.nums.length;
+
+  return nameA.localeCompare(nameB, undefined, { numeric: true, sensitivity: 'base' });
+};
+
+export const getProductFamilyGroupLabel = (product) => {
+  const { family } = buildFamilySizeMeta(product?.name || '');
+  return family ? family.toUpperCase() : 'OTHER';
+};
 
 export const scoreAndFilterCatalogProducts = (
   products = [],
@@ -267,20 +310,21 @@ export const scoreAndFilterCatalogProducts = (
   });
 
   if (!hasTextQuery) {
-    const sliced = limit > 0 ? baseMatches.slice(0, limit) : baseMatches;
+    const sortedBase = [...baseMatches].sort(familySizeCmp);
+    const sliced = limit > 0 ? sortedBase.slice(0, limit) : sortedBase;
     return sliced.map((product) => ({ product, fullMatch: false, matchedTokens: 0, totalTokens: 0, score: 0 }));
   }
 
   const scored = baseMatches.map((p) => ({ product: p, ...scoreCatalogSearchMatch(p, search, skuSearch) }));
   const fullHits = scored
     .filter((x) => x.fullMatch)
-    .sort((a, b) => (b.score - a.score) || naturalNameCmp(a.product, b.product));
+    .sort((a, b) => (b.score - a.score) || familySizeCmp(a.product, b.product));
 
   const totalTokens = scored[0]?.totalTokens || 0;
   const minRequired = totalTokens >= 2 ? Math.max(2, totalTokens - 1) : 1;
   const partialHits = scored
     .filter((x) => !x.fullMatch && x.matchedTokens >= minRequired && (!normStr(skuSearch) || x.score > 0))
-    .sort((a, b) => (b.score - a.score) || naturalNameCmp(a.product, b.product));
+    .sort((a, b) => (b.score - a.score) || familySizeCmp(a.product, b.product));
 
   const combined =
     fullHits.length >= 3 || totalTokens < 2

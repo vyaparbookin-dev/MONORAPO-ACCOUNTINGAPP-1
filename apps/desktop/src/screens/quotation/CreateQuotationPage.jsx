@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { useNavigate, useParams, Link } from 'react-router-dom';
+import { useNavigate, useParams, useLocation, Link } from 'react-router-dom';
 import {
   findSmartHardwareMatch,
   findHardwareCandidates,
@@ -8,6 +8,7 @@ import {
   extractBrandOptions,
   filterCatalogProducts,
   getSearchHighlightParts,
+  getProductFamilyGroupLabel,
   getProductGroup,
   getProductBrand,
 } from '@repo/shared';
@@ -47,6 +48,7 @@ import { formatCompanyContactsWhatsApp, getCompanyBrandInfo } from '@repo/shared
 
 export default function CreateQuotationPage() {
   const navigate = useNavigate();
+  const location = useLocation();
   const { id } = useParams(); // For editing existing quotation
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -60,6 +62,8 @@ export default function CreateQuotationPage() {
   const [currentCompany, setCurrentCompany] = useState(null);
   const [quotationStatus, setQuotationStatus] = useState('pending');
   const [showAllCatalog, setShowAllCatalog] = useState(false);
+  const [catalogViewMode, setCatalogViewMode] = useState('list');
+  const [expandCatalogList, setExpandCatalogList] = useState(false);
 
   // Customer Mode: 'existing' or 'new'
   const [customerMode, setCustomerMode] = useState('existing');
@@ -304,9 +308,39 @@ export default function CreateQuotationPage() {
   };
 
   const filteredProducts = useMemo(
-    () => (showAllCatalog ? allMatchingProducts : allMatchingProducts.slice(0, 120)),
+    () => (showAllCatalog ? allMatchingProducts : allMatchingProducts.slice(0, 250)),
     [allMatchingProducts, showAllCatalog]
   );
+
+  useEffect(() => {
+    const prefill = location.state?.prefillProducts;
+    if (!id && Array.isArray(prefill) && prefill.length > 0) {
+      const mapped = prefill.map((p) => buildQuotationItemFromProduct(p, 1));
+      setFormData((prev) => {
+        const nextItems = [...(prev.items || []), ...mapped];
+        const totals = nextItems.reduce(
+          (acc, it) => {
+            const sub = (Number(it.quantity) || 0) * (Number(it.rate) || 0);
+            const tax = (sub * (Number(it.taxRate) || 0)) / 100;
+            return {
+              subTotal: acc.subTotal + sub,
+              totalTax: acc.totalTax + tax,
+              totalAmount: acc.totalAmount + sub + tax,
+            };
+          },
+          { subTotal: 0, totalTax: 0, totalAmount: 0 }
+        );
+        return {
+          ...prev,
+          items: nextItems,
+          subTotal: +totals.subTotal.toFixed(2),
+          totalTax: +totals.totalTax.toFixed(2),
+          totalAmount: +totals.totalAmount.toFixed(2),
+        };
+      });
+      navigate(location.pathname, { replace: true, state: {} });
+    }
+  }, [location.state, id]);
 
   const buildQuotationItemFromProduct = (product, qtyVal = 1) => {
     const rateA = Number(product.sellingPrice || product.salePrice || 0);
@@ -1839,15 +1873,29 @@ export default function CreateQuotationPage() {
                   सभी {allMatchingProducts.length} दिखाएं
                 </button>
               )}
-              {showAllCatalog && allMatchingProducts.length > 120 && (
+              {showAllCatalog && allMatchingProducts.length > 250 && (
                 <button
                   type="button"
                   onClick={() => setShowAllCatalog(false)}
                   className="text-[11px] font-bold text-slate-600 hover:underline cursor-pointer"
                 >
-                  कम दिखाएं (120)
+                  कम दिखाएं (250)
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => setCatalogViewMode((prev) => (prev === 'list' ? 'grid' : 'list'))}
+                className="text-[11px] font-bold text-slate-700 bg-white hover:bg-slate-100 px-2.5 py-0.5 rounded-lg border border-slate-300 cursor-pointer"
+              >
+                {catalogViewMode === 'list' ? '⊞ कार्ड व्यू' : '📋 लंबी लिस्ट व्यू'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setExpandCatalogList((prev) => !prev)}
+                className="text-[11px] font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-0.5 rounded-lg border border-indigo-200 cursor-pointer"
+              >
+                {expandCatalogList ? '🔼 छोटा बॉक्स करें' : '🔽 पूरा पेज खोलें (बड़ा)'}
+              </button>
               {(selectedCategory || selectedGroup || selectedBrand || productSearchTerm || skuSearchTerm) && (
                 <button
                   type="button"
@@ -1870,8 +1918,103 @@ export default function CreateQuotationPage() {
             <div className="p-4 bg-slate-50 rounded-2xl border border-dashed border-slate-200 text-center text-xs text-slate-500">
               कोई सामान नहीं मिला। आप ऊपर <button type="button" onClick={handleAddCustomItem} className="text-blue-600 font-bold underline">कस्टम सामान जोड़ें</button> दबाकर नया सामान लिख सकते हैं।
             </div>
+          ) : catalogViewMode === 'list' ? (
+            <div className={`${expandCatalogList ? 'max-h-none' : 'max-h-[540px]'} overflow-y-auto border border-slate-200 rounded-2xl bg-white divide-y divide-slate-100`}>
+              {filteredProducts.map((p, idx) => {
+                const pid = String(p._id || p.id || '');
+                const rA = Number(p.sellingPrice || 0);
+                const rB = Number(p.wholesalePrice || Math.round(rA * 0.95));
+                const rC = Number(p.dealerPrice || p.p3Rate || Math.round(rA * 0.90));
+                const currentTierRate = activeRateTier === 'B' ? rB : activeRateTier === 'C' ? rC : rA;
+                const isTicked = selectedCatalogQtyMap[pid] !== undefined;
+                const isCursorActive = Boolean(productSearchTerm || skuSearchTerm) && idx === catalogCursorIdx;
+                const existingQtyInBill = formData.items
+                  .filter((it) => String(it.productId || '') === pid)
+                  .reduce((s, it) => s + Number(it.quantity || 0), 0);
+                const familyLabel = getProductFamilyGroupLabel(p);
+                const prevFamily = idx > 0 ? getProductFamilyGroupLabel(filteredProducts[idx - 1]) : null;
+                const showFamilyDivider = familyLabel && familyLabel !== prevFamily;
+
+                return (
+                  <React.Fragment key={pid}>
+                    {showFamilyDivider && (
+                      <div className="px-3 py-1 bg-slate-100/90 text-[10px] font-black text-indigo-900 uppercase tracking-wide flex items-center gap-1.5 sticky top-0 z-10 border-y border-slate-200">
+                        <span>📂 {familyLabel}</span>
+                      </div>
+                    )}
+                    <div
+                      ref={(el) => { catalogCardRefs.current[idx] = el; }}
+                      onMouseEnter={() => setCatalogCursorIdx(idx)}
+                      onClick={() => toggleCatalogTick(p)}
+                      className={`px-3 py-2 flex items-center justify-between gap-2.5 cursor-pointer transition ${
+                        isCursorActive
+                          ? 'bg-indigo-100/80 border-l-4 border-l-indigo-600'
+                          : isTicked
+                          ? 'bg-emerald-50/90 border-l-4 border-l-emerald-500'
+                          : (productSearchTerm || skuSearchTerm)
+                          ? 'bg-amber-50/35 hover:bg-indigo-50/60'
+                          : 'bg-white hover:bg-indigo-50/50'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        <input
+                          type="checkbox"
+                          checked={isTicked}
+                          onChange={() => {}}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            toggleCatalogTick(p);
+                          }}
+                          className="w-4 h-4 rounded text-emerald-600 border-slate-300 shrink-0 cursor-pointer"
+                        />
+                        <div className="min-w-0 flex-1 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
+                          <p className="text-xs font-extrabold text-slate-900 truncate">
+                            {renderHighlightedQuo(p.name, productSearchTerm)}
+                          </p>
+                          <div className="flex flex-wrap items-center gap-1 text-[10px] text-slate-500 shrink-0">
+                            {p.category && <span className="bg-slate-100 px-1.5 py-0.2 rounded">{renderHighlightedQuo(p.category, productSearchTerm)}</span>}
+                            {(p.subCategory || p.group) && <span className="bg-indigo-50 text-indigo-700 px-1.5 py-0.2 rounded">{renderHighlightedQuo(p.subCategory || p.group, productSearchTerm)}</span>}
+                            {p.brand && <span className="bg-amber-50 text-amber-800 px-1.5 py-0.2 rounded">{renderHighlightedQuo(p.brand, productSearchTerm)}</span>}
+                            {p.sku && <span className="font-mono bg-slate-100 px-1 rounded">SKU:{renderHighlightedQuo(p.sku, skuSearchTerm || productSearchTerm)}</span>}
+                            <span>स्टॉक: <b>{p.currentStock ?? '-'}</b> {p.unit || 'Pcs'}</span>
+                            {existingQtyInBill > 0 && (
+                              <span className="bg-emerald-100 text-emerald-800 font-bold px-1.5 rounded">✓ बिल में: {existingQtyInBill}</span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0" onClick={(e) => e.stopPropagation()}>
+                        <span className="text-xs font-black text-emerald-700 min-w-[52px] text-right">₹{currentTierRate}</span>
+                        {isTicked ? (
+                          <input
+                            type="number"
+                            min="1"
+                            step="any"
+                            value={selectedCatalogQtyMap[pid]}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              setSelectedCatalogQtyMap((prev) => ({ ...prev, [pid]: val }));
+                            }}
+                            className="w-16 px-2 py-1 border border-emerald-400 bg-white rounded-lg text-center text-xs font-black text-slate-900"
+                            title="मात्रा (Qty)"
+                          />
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleAddProduct(p)}
+                            className="text-[11px] font-black bg-indigo-50 text-indigo-700 hover:bg-indigo-600 hover:text-white px-2.5 py-1 rounded-lg transition cursor-pointer"
+                          >
+                            + जोड़ें
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </React.Fragment>
+                );
+              })}
+            </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 max-h-64 overflow-y-auto p-1 border border-slate-100 rounded-2xl bg-slate-50/50">
+            <div className={`grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 ${expandCatalogList ? 'max-h-none' : 'max-h-[540px]'} overflow-y-auto p-1 border border-slate-100 rounded-2xl bg-slate-50/50`}>
               {filteredProducts.map((p, idx) => {
                 const pid = String(p._id || p.id || '');
                 const rA = Number(p.sellingPrice || 0);

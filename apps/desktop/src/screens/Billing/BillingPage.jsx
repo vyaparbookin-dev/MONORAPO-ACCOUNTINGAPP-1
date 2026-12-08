@@ -33,7 +33,7 @@ import {
 } from "lucide-react";
 import api from "../../services/api";
 import storageManager from "../../services/storageManager";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useLocation } from "react-router-dom";
 import BarcodeScanner from "../../components/BarcodeScanner";
 import SchemeApplyModel from "./SchemeApplyModel";
 import WhatsappSender from "../../components/WhatsappSender";
@@ -85,6 +85,7 @@ export default function BillingPage() {
   };
 
   const navigate = useNavigate();
+  const location = useLocation();
   const [bills, setBills] = useState([]);
   const [filteredBills, setFilteredBills] = useState([]);
   const [parties, setParties] = useState([]);
@@ -384,6 +385,45 @@ export default function BillingPage() {
       window.removeEventListener("online", handleBackOnline);
     };
   }, []);
+
+  useEffect(() => {
+    const prefill = location.state?.prefillProducts;
+    if (Array.isArray(prefill) && prefill.length > 0) {
+      const mapped = prefill.map((qIt, idx) => {
+        const sp = Number(qIt.sellingPrice || qIt.price || 0);
+        return {
+          id: `${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+          productId: qIt._id || qIt.id || "",
+          name: qIt.name || "",
+          category: qIt.category || "General",
+          quantity: 1,
+          rate: sp,
+          unit: qIt.unit || "pcs",
+          gstRate: Number(qIt.gstRate || 0),
+          hsnCode: qIt.hsnCode || "",
+          total: sp,
+          discountPercent: 0,
+          discountAmount: 0,
+        };
+      });
+      setFormData((prev) => {
+        const merged = [...(prev.items || []), ...mapped];
+        const newTotal = merged.reduce((sum, it) => sum + (Number(it.total) || 0), 0);
+        const lineTax = merged.reduce((s, it) => {
+          const r = Number(it.gstRate || 0);
+          return r > 0 ? s + (Number(it.total || 0) * r) / 100 : s;
+        }, 0);
+        return {
+          ...prev,
+          items: merged,
+          total: Number(newTotal.toFixed(2)),
+          tax: lineTax > 0 ? Number(lineTax.toFixed(2)) : prev.tax,
+        };
+      });
+      setShowForm(true);
+      navigate(location.pathname, { replace: true, state: {} });
+    }
+  }, [location.state]);
 
   useEffect(() => {
     filterBills();
@@ -2168,7 +2208,7 @@ export default function BillingPage() {
                     </div>
 
                     {(billCatFilter || billGroupFilter || billBrandFilter || billProdSearch || billSkuSearch) && (
-                      <div className="max-h-60 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 pt-1">
+                      <div className="max-h-96 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 pt-1">
                         {scoredBillingCatalog.length === 0 ? (
                           <div className="col-span-full text-center text-xs text-slate-500 py-2">
                             इस फ़िल्टर में कोई सामान नहीं मिला।

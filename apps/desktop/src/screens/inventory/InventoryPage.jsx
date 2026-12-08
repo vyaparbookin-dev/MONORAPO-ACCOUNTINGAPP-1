@@ -27,6 +27,7 @@ const InventoryPage = () => {
   const [skuSearchTerm, setSkuSearchTerm] = useState("");
   const [selectedProductIds, setSelectedProductIds] = useState([]);
   const [bulkSaving, setBulkSaving] = useState(false);
+  const [bulkStatusBanner, setBulkStatusBanner] = useState(null);
   const [bulkForm, setBulkForm] = useState({
     applyCategory: false,
     category: "",
@@ -708,9 +709,11 @@ const InventoryPage = () => {
   const handleBulkUpdateFields = async () => {
     if (selectedProductIds.length === 0) return;
     if (!bulkForm.applyCategory && !bulkForm.applySubCategory && !bulkForm.applyBrand) {
-      alert("कृपया कम से कम 1 फ़ील्ड (Category, Sub-Category या Brand) टिक करें जिसे बदलना है।");
+      const msg = "⚠️ कृपया पहले नीचे Category, Sub-Category या Brand के बॉक्स पर ✅ टिक करें जिसे बदलना है (या बिल/कोटेशन बनाएं बटन दबाएं)!";
+      setBulkStatusBanner({ type: "warning", text: msg });
       return;
     }
+    setBulkStatusBanner(null);
     setBulkSaving(true);
     try {
       const res = await api.post("/api/inventory/bulk-update-fields", {
@@ -751,13 +754,32 @@ const InventoryPage = () => {
         setBrands((prev) => Array.from(new Set([...prev, bulkForm.brand.trim()])));
       }
 
-      alert(res?.data?.message || `✅ ${selectedProductIds.length} आइटम्स अपडेट हो गए!`);
+      const okMsg = res?.data?.message || `✅ ${selectedProductIds.length} आइटम्स की Category/Sub-Category/Brand सफलतापूर्वक अपडेट हो गई!`;
+      setBulkStatusBanner({ type: "success", text: okMsg });
       setSelectedProductIds([]);
     } catch (err) {
-      alert("Bulk अपडेट में समस्या आई: " + (err?.response?.data?.message || err.message));
+      const errMsg = "❌ Bulk अपडेट में समस्या आई: " + (err?.response?.data?.message || err.message);
+      setBulkStatusBanner({ type: "error", text: errMsg });
     } finally {
       setBulkSaving(false);
     }
+  };
+
+  const getSelectedProductsList = () => {
+    const idSet = new Set(selectedProductIds.map((x) => String(x)));
+    return safeInventoryList.filter((p) => idSet.has(String(p._id || p.id || "")));
+  };
+
+  const handleCreateBillFromSelected = () => {
+    const selectedProducts = getSelectedProductsList();
+    if (selectedProducts.length === 0) return;
+    navigate("/billing", { state: { prefillProducts: selectedProducts, openNewBill: true } });
+  };
+
+  const handleCreateQuotationFromSelected = () => {
+    const selectedProducts = getSelectedProductsList();
+    if (selectedProducts.length === 0) return;
+    navigate("/quotations/create", { state: { prefillProducts: selectedProducts } });
   };
 
   const renderHighlightedInv = (text, query) => {
@@ -1427,27 +1449,56 @@ const InventoryPage = () => {
         </div>
       </div>
 
-      {/* 🛠️ BULK CATEGORY / SUB-CATEGORY / BRAND EDITOR PANEL */}
+      {/* 🛠️ BULK ACTION & EDITOR PANEL (Create Bill / Quotation / Bulk Category-Brand Update) */}
+      {bulkStatusBanner && (
+        <div className={`px-4 py-2.5 rounded-xl border text-xs sm:text-sm font-bold flex items-center justify-between gap-2 ${
+          bulkStatusBanner.type === "success"
+            ? "bg-emerald-50 border-emerald-300 text-emerald-900"
+            : bulkStatusBanner.type === "warning"
+            ? "bg-amber-50 border-amber-300 text-amber-900"
+            : "bg-rose-50 border-rose-300 text-rose-900"
+        }`}>
+          <span>{bulkStatusBanner.text}</span>
+          <button type="button" onClick={() => setBulkStatusBanner(null)} className="text-slate-500 hover:text-slate-800 px-1.5 font-black cursor-pointer">✕</button>
+        </div>
+      )}
+
       {selectedProductIds.length > 0 && (
         <div className="bg-gradient-to-r from-indigo-50 via-blue-50 to-amber-50 border-2 border-indigo-300 rounded-2xl p-4 shadow-md space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200 pb-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200 pb-2.5">
             <div className="flex items-center gap-2">
-              <Layers className="text-indigo-600" size={20} />
+              <Layers className="text-indigo-600 shrink-0" size={20} />
               <div>
                 <h3 className="text-sm font-black text-slate-900">
-                  Bulk एडिट: {selectedProductIds.length} चुने गए आइटम्स की Category / Sub-Category / Brand एक साथ बदलें
+                  {selectedProductIds.length} चुने गए आइटम्स के लिए एक्शन (बिल बनाएं / कोटेशन / Bulk एडिट)
                 </h3>
-                <p className="text-xs text-slate-600">जिस फ़ील्ड को बदलना है उस पर टिक करें और नया नाम चुनें या टाइप करें (हटाने के लिए खाली छोड़ें)।</p>
+                <p className="text-xs text-slate-600">सीधे बिल या कोटेशन बनाएं, या नीचे Category/Brand बॉक्स टिक करके एक साथ बदलें।</p>
               </div>
             </div>
-            <button
-              type="button"
-              onClick={handleBulkUpdateFields}
-              disabled={bulkSaving}
-              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs sm:text-sm font-black shadow transition cursor-pointer"
-            >
-              {bulkSaving ? "सेव हो रहा है..." : `✅ ${selectedProductIds.length} आइटम्स अपडेट करें`}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleCreateBillFromSelected}
+                className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs sm:text-sm font-black shadow transition cursor-pointer flex items-center gap-1.5"
+              >
+                <span>🧾 चुने गए ({selectedProductIds.length}) से बिल बनाएं</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleCreateQuotationFromSelected}
+                className="px-3.5 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs sm:text-sm font-black shadow transition cursor-pointer flex items-center gap-1.5"
+              >
+                <span>📋 कोटेशन बनाएं</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleBulkUpdateFields}
+                disabled={bulkSaving}
+                className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs sm:text-sm font-black shadow transition cursor-pointer"
+              >
+                {bulkSaving ? "सेव हो रहा है..." : `✅ Category/Brand अपडेट करें`}
+              </button>
+            </div>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
