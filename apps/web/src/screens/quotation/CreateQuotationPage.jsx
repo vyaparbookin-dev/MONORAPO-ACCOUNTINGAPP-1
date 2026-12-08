@@ -7,6 +7,7 @@ import {
   extractGroupOptions,
   extractBrandOptions,
   filterCatalogProducts,
+  getSearchHighlightParts,
   getProductGroup,
   getProductBrand,
 } from '@repo/shared';
@@ -72,7 +73,9 @@ export default function CreateQuotationPage() {
   const [selectedGroup, setSelectedGroup] = useState('');
   const [selectedBrand, setSelectedBrand] = useState('');
   const [productSearchTerm, setProductSearchTerm] = useState('');
+  const [skuSearchTerm, setSkuSearchTerm] = useState('');
   const [showProductSuggestions, setShowProductSuggestions] = useState(false);
+  const [selectedCatalogQtyMap, setSelectedCatalogQtyMap] = useState({});
 
   // Camera / Slip OCR State
   const [ocrLoading, setOcrLoading] = useState(false);
@@ -121,6 +124,8 @@ export default function CreateQuotationPage() {
     setSelectedGroup('');
     setSelectedBrand('');
     setProductSearchTerm('');
+    setSkuSearchTerm('');
+    setSelectedCatalogQtyMap({});
     setShowProductSuggestions(false);
     setShowAllCatalog(false);
     setActiveRowPickerIdx(null);
@@ -268,7 +273,7 @@ export default function CreateQuotationPage() {
     [products, selectedCategory, selectedGroup, masterBrands]
   );
 
-  // Filtered products list for product selector (Category -> Group -> Brand -> Search)
+  // Filtered products list for product selector (Category -> Group -> Brand -> Smart Search + SKU)
   const allMatchingProducts = useMemo(
     () =>
       filterCatalogProducts(products, {
@@ -276,15 +281,114 @@ export default function CreateQuotationPage() {
         group: selectedGroup,
         brand: selectedBrand,
         search: productSearchTerm,
+        skuSearch: skuSearchTerm,
         limit: 0,
       }),
-    [products, selectedCategory, selectedGroup, selectedBrand, productSearchTerm]
+    [products, selectedCategory, selectedGroup, selectedBrand, productSearchTerm, skuSearchTerm]
   );
 
+  const [catalogCursorIdx, setCatalogCursorIdx] = useState(0);
+  const catalogCardRefs = useRef([]);
+
+  const renderHighlightedQuo = (text, query) => {
+    const parts = getSearchHighlightParts(text, query);
+    return parts.map((part, idx) =>
+      part.match ? (
+        <mark key={idx} className="bg-yellow-300 text-slate-950 font-black px-0.5 rounded-xs">
+          {part.text}
+        </mark>
+      ) : (
+        <span key={idx}>{part.text}</span>
+      )
+    );
+  };
+
   const filteredProducts = useMemo(
-    () => (showAllCatalog ? allMatchingProducts : allMatchingProducts.slice(0, 100)),
+    () => (showAllCatalog ? allMatchingProducts : allMatchingProducts.slice(0, 120)),
     [allMatchingProducts, showAllCatalog]
   );
+
+  const buildQuotationItemFromProduct = (product, qtyVal = 1) => {
+    const rateA = Number(product.sellingPrice || product.salePrice || 0);
+    const rateB = Number(product.wholesalePrice || Math.round(rateA * 0.95));
+    const rateC = Number(product.dealerPrice || product.p3Rate || Math.round(rateA * 0.90));
+    let initialRate = rateA;
+    if (activeRateTier === 'B') initialRate = rateB;
+    if (activeRateTier === 'C') initialRate = rateC;
+    const taxRate = Number(product.gstRate || 0);
+    const quantity = Math.max(0.01, Number(qtyVal) || 1);
+    const sub = quantity * initialRate;
+    const total = +(sub + (sub * taxRate) / 100).toFixed(2);
+    return {
+      id: `item_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      productId: product._id || product.id,
+      name: product.name,
+      category: product.category || '',
+      subCategory: getProductGroup(product) || '',
+      brand: getProductBrand(product) || '',
+      quantity,
+      unit: product.unit || 'Pcs',
+      rateTier: activeRateTier,
+      rateA,
+      rateB,
+      rateC,
+      rate: initialRate,
+      taxRate,
+      total,
+      isUnknown: false
+    };
+  };
+
+  const toggleCatalogTick = (product) => {
+    const pid = String(product._id || product.id || '');
+    if (!pid) return;
+    setSelectedCatalogQtyMap((prev) => {
+      const next = { ...prev };
+      if (next[pid] !== undefined) {
+        delete next[pid];
+      } else {
+        next[pid] = 1;
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectAllVisibleCatalog = () => {
+    const visibleIds = filteredProducts.map((p) => String(p._id || p.id || '')).filter(Boolean);
+    if (visibleIds.length === 0) return;
+    const allTicked = visibleIds.every((idKey) => selectedCatalogQtyMap[idKey] !== undefined);
+    setSelectedCatalogQtyMap((prev) => {
+      const next = { ...prev };
+      if (allTicked) {
+        visibleIds.forEach((idKey) => delete next[idKey]);
+      } else {
+        visibleIds.forEach((idKey) => {
+          if (next[idKey] === undefined) next[idKey] = 1;
+        });
+      }
+      return next;
+    });
+  };
+
+  const handleAddSelectedBulkToQuotation = () => {
+    const selectedIds = Object.keys(selectedCatalogQtyMap);
+    if (selectedIds.length === 0) return;
+    const prodMap = new Map(products.map((p) => [String(p._id || p.id || ''), p]));
+    const newItems = [];
+    selectedIds.forEach((pid) => {
+      const prod = prodMap.get(pid);
+      if (prod) {
+        newItems.push(buildQuotationItemFromProduct(prod, selectedCatalogQtyMap[pid] || 1));
+      }
+    });
+    if (newItems.length > 0) {
+      setFormData((prev) => ({
+        ...prev,
+        items: [...prev.items, ...newItems]
+      }));
+      setSelectedCatalogQtyMap({});
+    }
+  };
 
   // Recalculate totals whenever items change
   const calculateTotals = (itemsList = formData.items) => {
@@ -1487,8 +1591,72 @@ export default function CreateQuotationPage() {
           </button>
         </div>
 
-        {/* Filter Dropdowns + Search Bar: Category -> Group -> Brand -> Search */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+        {/* Quick 1-Click Category Buttons (Click e.g. UPVC -> instant items + bulk tick!) */}
+        {categoriesList.length > 0 && (
+          <div className="space-y-1.5">
+            <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
+              ⚡ त्वरित श्रेणी बटन (1-क्लिक में खोलें व टिक करके जोड़ें):
+            </span>
+            <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+              <button
+                type="button"
+                onClick={() => { setSelectedCategory(''); setSelectedGroup(''); setSelectedBrand(''); }}
+                className={`px-3 py-1 rounded-xl text-xs font-bold whitespace-nowrap transition cursor-pointer ${
+                  !selectedCategory ? 'bg-indigo-600 text-white shadow-xs' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                सभी श्रेणियां ({products.length})
+              </button>
+              {categoriesList.map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  onClick={() => { setSelectedCategory(cat); setSelectedGroup(''); setSelectedBrand(''); }}
+                  className={`px-3 py-1 rounded-xl text-xs font-bold whitespace-nowrap transition cursor-pointer ${
+                    selectedCategory === cat ? 'bg-indigo-600 text-white shadow-xs' : 'bg-slate-100 text-slate-700 hover:bg-indigo-50 hover:text-indigo-700'
+                  }`}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Quick 1-Click Brand Buttons */}
+        {brandsList.length > 0 && (
+          <div className="space-y-1">
+            <span className="text-[11px] font-bold text-amber-700 uppercase tracking-wider block">
+              🏷️ त्वरित ब्रांड बटन ({brandsList.length}):
+            </span>
+            <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+              <button
+                type="button"
+                onClick={() => setSelectedBrand('')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap transition cursor-pointer ${
+                  !selectedBrand ? 'bg-amber-600 text-white shadow-xs' : 'bg-amber-50 text-amber-900 hover:bg-amber-100'
+                }`}
+              >
+                सभी ब्रांड्स
+              </button>
+              {brandsList.map((b) => (
+                <button
+                  key={b}
+                  type="button"
+                  onClick={() => handleGlobalBrandSwitch(b)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap transition cursor-pointer border ${
+                    selectedBrand === b ? 'bg-amber-600 text-white border-amber-600 shadow-xs' : 'bg-amber-50/70 text-amber-900 border-amber-200/70 hover:bg-amber-100'
+                  }`}
+                >
+                  {b}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Filter Dropdowns + Smart Search + Dedicated SKU Search Bar */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
           {/* 1. Category Filter */}
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center gap-1">
@@ -1550,20 +1718,41 @@ export default function CreateQuotationPage() {
             </select>
           </div>
 
-          {/* 4. Search Box */}
+          {/* 4. Smart Search Box */}
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center gap-1">
               <Search size={13} className="text-indigo-600" />
-              <span>4. सामान सर्च करें</span>
+              <span>4. स्मार्ट नाम सर्च</span>
             </label>
             <div className="relative">
               <input
                 type="text"
-                placeholder="नाम, साइज, ब्रांड या बारकोड..."
+                placeholder="नाम/साइज (उदा. 'upvc pipe' या 'pipe upvc')..."
                 value={productSearchTerm}
                 onChange={(e) => {
                   setProductSearchTerm(e.target.value);
+                  setCatalogCursorIdx(0);
                   setShowProductSuggestions(true);
+                }}
+                onKeyDown={(e) => {
+                  if (!filteredProducts.length) return;
+                  if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    const next = (catalogCursorIdx + 1) % filteredProducts.length;
+                    setCatalogCursorIdx(next);
+                    catalogCardRefs.current[next]?.scrollIntoView({ block: 'nearest' });
+                  } else if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    const prev = (catalogCursorIdx - 1 + filteredProducts.length) % filteredProducts.length;
+                    setCatalogCursorIdx(prev);
+                    catalogCardRefs.current[prev]?.scrollIntoView({ block: 'nearest' });
+                  } else if (e.key === 'Enter') {
+                    const picked = filteredProducts[catalogCursorIdx] || filteredProducts[0];
+                    if (picked) {
+                      e.preventDefault();
+                      handleAddProduct(picked);
+                    }
+                  }
                 }}
                 onFocus={() => setShowProductSuggestions(true)}
                 className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-indigo-500 outline-none bg-white text-slate-800 pr-8"
@@ -1579,15 +1768,68 @@ export default function CreateQuotationPage() {
               )}
             </div>
           </div>
+
+          {/* 5. SKU / Barcode Box */}
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1 flex items-center gap-1">
+              <Tag size={13} className="text-indigo-600" />
+              <span>5. SKU / बारकोड</span>
+            </label>
+            <div className="relative">
+              <input
+                type="text"
+                placeholder="SKU नंबर डालें..."
+                value={skuSearchTerm}
+                onChange={(e) => setSkuSearchTerm(e.target.value)}
+                className="w-full px-3 py-2 border border-indigo-200 bg-indigo-50/30 rounded-xl text-xs font-mono font-semibold focus:ring-2 focus:ring-indigo-500 outline-none text-slate-800 pr-8"
+              />
+              {skuSearchTerm && (
+                <button
+                  type="button"
+                  onClick={() => setSkuSearchTerm('')}
+                  className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600"
+                >
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+          </div>
         </div>
 
-        {/* Filtered Product Selection Cards / Chips */}
+        {/* Filtered Product Selection Cards with Multi-Select Checkboxes + Bulk Add Bar */}
         <div>
           <div className="flex items-center justify-between mb-2 gap-2 flex-wrap">
             <span className="text-xs font-bold text-slate-600">
               उपलब्ध सामान {selectedCategory && `[${selectedCategory}]`} {selectedGroup && `[${selectedGroup}]`} {selectedBrand && `[${selectedBrand}]`} ({filteredProducts.length}{allMatchingProducts.length > filteredProducts.length ? ` / ${allMatchingProducts.length}` : ''}):
             </span>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
+              {filteredProducts.length > 0 && (
+                <button
+                  type="button"
+                  onClick={toggleSelectAllVisibleCatalog}
+                  className="text-[11px] font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 px-2.5 py-1 rounded-lg border border-emerald-200 cursor-pointer"
+                >
+                  ☑️ दिख रहे सभी चुनें ({filteredProducts.length})
+                </button>
+              )}
+              {Object.keys(selectedCatalogQtyMap).length > 0 && (
+                <button
+                  type="button"
+                  onClick={handleAddSelectedBulkToQuotation}
+                  className="text-xs font-black text-white bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 px-3.5 py-1 rounded-lg shadow-sm cursor-pointer"
+                >
+                  📥 चुने गए ({Object.keys(selectedCatalogQtyMap).length}) सामान कोटेशन में जोड़ें
+                </button>
+              )}
+              {Object.keys(selectedCatalogQtyMap).length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedCatalogQtyMap({})}
+                  className="text-[11px] font-bold text-slate-500 hover:text-rose-600 cursor-pointer"
+                >
+                  टिक हटाएं
+                </button>
+              )}
               {allMatchingProducts.length > filteredProducts.length && (
                 <button
                   type="button"
@@ -1597,16 +1839,16 @@ export default function CreateQuotationPage() {
                   सभी {allMatchingProducts.length} दिखाएं
                 </button>
               )}
-              {showAllCatalog && allMatchingProducts.length > 100 && (
+              {showAllCatalog && allMatchingProducts.length > 120 && (
                 <button
                   type="button"
                   onClick={() => setShowAllCatalog(false)}
                   className="text-[11px] font-bold text-slate-600 hover:underline cursor-pointer"
                 >
-                  कम दिखाएं (100)
+                  कम दिखाएं (120)
                 </button>
               )}
-              {(selectedCategory || selectedGroup || selectedBrand || productSearchTerm) && (
+              {(selectedCategory || selectedGroup || selectedBrand || productSearchTerm || skuSearchTerm) && (
                 <button
                   type="button"
                   onClick={() => {
@@ -1614,6 +1856,7 @@ export default function CreateQuotationPage() {
                     setSelectedGroup('');
                     setSelectedBrand('');
                     setProductSearchTerm('');
+                    setSkuSearchTerm('');
                   }}
                   className="text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
                 >
@@ -1628,38 +1871,84 @@ export default function CreateQuotationPage() {
               कोई सामान नहीं मिला। आप ऊपर <button type="button" onClick={handleAddCustomItem} className="text-blue-600 font-bold underline">कस्टम सामान जोड़ें</button> दबाकर नया सामान लिख सकते हैं।
             </div>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 max-h-48 overflow-y-auto p-1 border border-slate-100 rounded-2xl bg-slate-50/50">
-              {filteredProducts.map(p => {
+            <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2 max-h-64 overflow-y-auto p-1 border border-slate-100 rounded-2xl bg-slate-50/50">
+              {filteredProducts.map((p, idx) => {
+                const pid = String(p._id || p.id || '');
                 const rA = Number(p.sellingPrice || 0);
                 const rB = Number(p.wholesalePrice || Math.round(rA * 0.95));
                 const rC = Number(p.dealerPrice || p.p3Rate || Math.round(rA * 0.90));
                 const currentTierRate = activeRateTier === 'B' ? rB : activeRateTier === 'C' ? rC : rA;
+                const isTicked = selectedCatalogQtyMap[pid] !== undefined;
+                const isCursorActive = Boolean(productSearchTerm || skuSearchTerm) && idx === catalogCursorIdx;
+                const existingQtyInBill = formData.items
+                  .filter((it) => String(it.productId || '') === pid)
+                  .reduce((s, it) => s + Number(it.quantity || 0), 0);
 
                 return (
                   <div
-                    key={p._id}
-                    onClick={() => handleAddProduct(p)}
-                    className="p-2.5 bg-white hover:bg-indigo-50/60 rounded-xl border border-slate-200/80 hover:border-indigo-300 transition flex items-center justify-between gap-2 cursor-pointer shadow-2xs group"
+                    key={pid}
+                    ref={(el) => { catalogCardRefs.current[idx] = el; }}
+                    onMouseEnter={() => setCatalogCursorIdx(idx)}
+                    onClick={() => toggleCatalogTick(p)}
+                    className={`p-2.5 rounded-xl border transition flex items-center justify-between gap-2 cursor-pointer shadow-2xs group ${
+                      isCursorActive
+                        ? 'bg-indigo-100/80 border-indigo-600 ring-2 ring-indigo-500'
+                        : isTicked
+                        ? 'bg-emerald-50 border-emerald-400 ring-1 ring-emerald-300'
+                        : (productSearchTerm || skuSearchTerm)
+                        ? 'bg-amber-50/50 hover:bg-indigo-50/70 border-amber-300'
+                        : 'bg-white hover:bg-indigo-50/60 border-slate-200/80 hover:border-indigo-300'
+                    }`}
                   >
+                    <input
+                      type="checkbox"
+                      checked={isTicked}
+                      onChange={() => {}}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleCatalogTick(p);
+                      }}
+                      className="w-4 h-4 rounded text-emerald-600 border-slate-300 shrink-0 cursor-pointer"
+                    />
                     <div className="min-w-0 flex-1">
                       <p className="text-xs font-extrabold text-slate-900 truncate group-hover:text-indigo-700">
-                        {p.name}
+                        {renderHighlightedQuo(p.name, productSearchTerm)}
                       </p>
-                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500 mt-0.5">
-                        {p.category && <span className="bg-slate-100 px-1.5 py-0.2 rounded">{p.category}</span>}
-                        {(p.subCategory || p.group) && <span className="bg-indigo-50 text-indigo-700 px-1.5 py-0.2 rounded">{p.subCategory || p.group}</span>}
-                        {p.brand && <span className="bg-amber-50 text-amber-800 px-1.5 py-0.2 rounded">{p.brand}</span>}
+                      <div className="flex flex-wrap items-center gap-1 text-[10px] text-slate-500 mt-0.5">
+                        {p.category && <span className="bg-slate-100 px-1.5 py-0.2 rounded">{renderHighlightedQuo(p.category, productSearchTerm)}</span>}
+                        {(p.subCategory || p.group) && <span className="bg-indigo-50 text-indigo-700 px-1.5 py-0.2 rounded">{renderHighlightedQuo(p.subCategory || p.group, productSearchTerm)}</span>}
+                        {p.brand && <span className="bg-amber-50 text-amber-800 px-1.5 py-0.2 rounded">{renderHighlightedQuo(p.brand, productSearchTerm)}</span>}
+                        {p.sku && <span className="font-mono bg-slate-100 px-1 rounded">SKU:{renderHighlightedQuo(p.sku, skuSearchTerm || productSearchTerm)}</span>}
                         <span>स्टॉक: <b>{p.currentStock ?? '-'}</b> {p.unit || 'Pcs'}</span>
+                        {existingQtyInBill > 0 && (
+                          <span className="bg-emerald-100 text-emerald-800 font-bold px-1.5 rounded">✓ बिल में: {existingQtyInBill}</span>
+                        )}
                       </div>
                     </div>
-                    <div className="text-right shrink-0">
+                    <div className="text-right shrink-0 flex flex-col items-end gap-1" onClick={(e) => e.stopPropagation()}>
                       <p className="text-xs font-black text-emerald-700">₹{currentTierRate}</p>
-                      <button
-                        type="button"
-                        className="text-[10px] font-black bg-indigo-50 text-indigo-700 group-hover:bg-indigo-600 group-hover:text-white px-2 py-0.5 rounded-lg transition"
-                      >
-                        + जोड़ें
-                      </button>
+                      {isTicked ? (
+                        <input
+                          type="number"
+                          min="1"
+                          step="any"
+                          value={selectedCatalogQtyMap[pid]}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setSelectedCatalogQtyMap((prev) => ({ ...prev, [pid]: val }));
+                          }}
+                          className="w-14 px-1.5 py-0.5 border border-emerald-400 bg-white rounded-lg text-center text-[11px] font-black text-slate-900"
+                          title="मात्रा (Qty)"
+                        />
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => handleAddProduct(p)}
+                          className="text-[10px] font-black bg-indigo-50 text-indigo-700 hover:bg-indigo-600 hover:text-white px-2 py-0.5 rounded-lg transition cursor-pointer"
+                        >
+                          + जोड़ें
+                        </button>
+                      )}
                     </div>
                   </div>
                 );

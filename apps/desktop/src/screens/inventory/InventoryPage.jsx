@@ -7,7 +7,7 @@ import DataTable from "../../components/Datatable";
 import ReportCard from "../../components/ReportCard";
 import Loader from "../../components/Loader";
 import api from "../../services/api";
-import { formatCurrency, syncQueue } from "@repo/shared";
+import { formatCurrency, syncQueue, filterCatalogProducts, getSearchHighlightParts } from "@repo/shared";
 import { generateBarcode } from "../../utils/barcodeGenerator";
 import { getGstFlags, normalizeGstType } from "../../utils/gst";
 import { useCompany } from "../../contexts/CompanyContext";
@@ -24,6 +24,7 @@ const InventoryPage = () => {
   const [selectedBrandFilter, setSelectedBrandFilter] = useState(() => searchParams.get("brand") || "ALL");
   const [selectedStockFilter, setSelectedStockFilter] = useState("ALL");
   const [searchTerm, setSearchTerm] = useState("");
+  const [skuSearchTerm, setSkuSearchTerm] = useState("");
   const [selectedProductIds, setSelectedProductIds] = useState([]);
   const [bulkSaving, setBulkSaving] = useState(false);
   const [bulkForm, setBulkForm] = useState({
@@ -120,7 +121,7 @@ const InventoryPage = () => {
 
   useEffect(() => {
     filterInventory();
-  }, [inventory, searchTerm, selectedCategoryFilter, selectedSubCategoryFilter, selectedBrandFilter, selectedStockFilter]);
+  }, [inventory, searchTerm, skuSearchTerm, selectedCategoryFilter, selectedSubCategoryFilter, selectedBrandFilter, selectedStockFilter]);
 
   const isComposition = String(gstType).toLowerCase() === "composition";
   const isUnregistered = String(gstType).toLowerCase() === "unregistered";
@@ -345,29 +346,23 @@ const InventoryPage = () => {
 
   const filterInventory = () => {
     const safeInventory = Array.isArray(inventory) ? inventory : [];
-    let filtered = [...safeInventory];
+    const isSpecialCatStock = ["ALL", "LOW_STOCK", "OUT_OF_STOCK", "IN_STOCK"].includes(selectedCategoryFilter);
 
-    // Category / Group Filter
-    if (selectedCategoryFilter !== "ALL") {
-      filtered = filtered.filter(item => matchCategory(item, selectedCategoryFilter));
-    }
+    let filtered = filterCatalogProducts(safeInventory, {
+      category: isSpecialCatStock ? "" : selectedCategoryFilter,
+      group: selectedSubCategoryFilter === "ALL" ? "" : selectedSubCategoryFilter,
+      brand: selectedBrandFilter === "ALL" ? "" : selectedBrandFilter,
+      search: searchTerm,
+      skuSearch: skuSearchTerm,
+      limit: 0
+    });
 
-    // Sub-Category Filter
-    if (selectedSubCategoryFilter !== "ALL") {
-      filtered = filtered.filter(item => {
-        const sub = String(item.subCategory || item.sub_category || item.group || '').trim().toLowerCase();
-        if (selectedSubCategoryFilter === '__EMPTY__') return !sub;
-        return sub === selectedSubCategoryFilter.trim().toLowerCase();
-      });
-    }
-
-    // Brand Filter
-    if (selectedBrandFilter !== "ALL") {
-      filtered = filtered.filter(item => {
-        const itemBrand = String(typeof item.brand === 'string' ? item.brand : (item.brand?.name || '')).trim().toLowerCase();
-        if (selectedBrandFilter === '__EMPTY__') return !itemBrand || itemBrand === 'general';
-        return itemBrand === selectedBrandFilter.trim().toLowerCase();
-      });
+    if (selectedCategoryFilter === "LOW_STOCK") {
+      filtered = filtered.filter(item => (Number(item.currentStock) || 0) < (Number(item.minimumStock) || 10));
+    } else if (selectedCategoryFilter === "OUT_OF_STOCK") {
+      filtered = filtered.filter(item => (Number(item.currentStock) || 0) <= 0);
+    } else if (selectedCategoryFilter === "IN_STOCK") {
+      filtered = filtered.filter(item => (Number(item.currentStock) || 0) > 0);
     }
 
     // Stock Status Sub-Filter (In Stock / Low Stock / Out of Stock)
@@ -377,15 +372,6 @@ const InventoryPage = () => {
       filtered = filtered.filter(item => (Number(item.currentStock) || 0) < (Number(item.minimumStock) || 10));
     } else if (selectedStockFilter === "OUT_OF_STOCK") {
       filtered = filtered.filter(item => (Number(item.currentStock) || 0) <= 0);
-    }
-
-    // Multi-word Intelligent Search Filter
-    if (searchTerm && searchTerm.trim()) {
-      const tokens = searchTerm.toLowerCase().trim().split(/\s+/);
-      filtered = filtered.filter(item => {
-        const itemText = `${item.name || ''} ${item.sku || ''} ${item.barcode || ''} ${item.category || ''} ${item.subCategory || ''} ${item.brand || ''} ${item.hsnCode || ''} ${item.unit || ''}`.toLowerCase();
-        return tokens.every(token => itemText.includes(token));
-      });
     }
 
     setFilteredInventory(filtered);
@@ -774,6 +760,19 @@ const InventoryPage = () => {
     }
   };
 
+  const renderHighlightedInv = (text, query) => {
+    const parts = getSearchHighlightParts(text, query);
+    return parts.map((part, idx) =>
+      part.match ? (
+        <mark key={idx} className="bg-yellow-300 text-slate-950 font-black px-0.5 rounded-xs">
+          {part.text}
+        </mark>
+      ) : (
+        <span key={idx}>{part.text}</span>
+      )
+    );
+  };
+
   const inventoryColumns = [
     {
       header: (
@@ -809,19 +808,19 @@ const InventoryPage = () => {
         <div className="flex items-center gap-2">
           <Package className="text-blue-600 shrink-0" size={16} />
           <div>
-            <p className="font-semibold text-gray-900 text-sm">{row.name}</p>
+            <p className="font-semibold text-gray-900 text-sm">{renderHighlightedInv(row.name, searchTerm)}</p>
             <div className="flex flex-wrap gap-1 mt-0.5">
               {row.brand && row.brand.toLowerCase() !== "general" && (
                 <span className="text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200 px-1.5 py-0.2 rounded">
-                  🏷️ {row.brand}
+                  🏷️ {renderHighlightedInv(row.brand, searchTerm)}
                 </span>
               )}
               {(row.subCategory || row.group) && (
                 <span className="text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 px-1.5 py-0.2 rounded">
-                  📂 {row.subCategory || row.group}
+                  📂 {renderHighlightedInv(row.subCategory || row.group, searchTerm)}
                 </span>
               )}
-              {row.supplier && <span className="text-xs text-gray-500">{row.supplier}</span>}
+              {row.supplier && <span className="text-xs text-gray-500">{renderHighlightedInv(row.supplier, searchTerm)}</span>}
             </div>
           </div>
         </div>
@@ -831,8 +830,8 @@ const InventoryPage = () => {
       header: "SKU / HSN",
       cell: (row) => (
         <div className="text-xs">
-          <p className="font-mono bg-gray-100 px-2 py-1 rounded text-blue-600">{row.sku}</p>
-          <p className="text-gray-600 mt-1">{row.hsnCode}</p>
+          <p className="font-mono bg-gray-100 px-2 py-1 rounded text-blue-600">{renderHighlightedInv(row.sku, skuSearchTerm || searchTerm)}</p>
+          <p className="text-gray-600 mt-1">{renderHighlightedInv(row.hsnCode, skuSearchTerm || searchTerm)}</p>
         </div>
       ),
     },
@@ -840,10 +839,10 @@ const InventoryPage = () => {
       header: "Category / Fields",
       cell: (row) => (
         <div className="text-xs space-y-0.5">
-          <p className="font-semibold text-gray-800">{row.category || "General"}</p>
-          {row.subCategory && <p className="text-[11px] text-indigo-700">Sub: {row.subCategory}</p>}
+          <p className="font-semibold text-gray-800">{renderHighlightedInv(row.category || "General", searchTerm)}</p>
+          {row.subCategory && <p className="text-[11px] text-indigo-700">Sub: {renderHighlightedInv(row.subCategory, searchTerm)}</p>}
           <p className={`text-[11px] ${row.brand && row.brand.toLowerCase() !== "general" ? "text-amber-700 font-semibold" : "text-gray-400"}`}>
-            Brand: {row.brand && row.brand.toLowerCase() !== "general" ? row.brand : "—"}
+            Brand: {row.brand && row.brand.toLowerCase() !== "general" ? renderHighlightedInv(row.brand, searchTerm) : "—"}
           </p>
         </div>
       ),
@@ -1000,22 +999,39 @@ const InventoryPage = () => {
     { id: "IN_STOCK", label: "All In Stock", icon: "✨", count: safeInventoryList.filter(p => (Number(p.currentStock) || 0) > 0).length },
   ];
 
-  // Dynamic Sub-Categories detection from real products
+  // 2-Level Category-scoped Sub-Categories + Dynamic Brands from real products
+  const categoryScopedList = ["ALL", "LOW_STOCK", "OUT_OF_STOCK", "IN_STOCK"].includes(selectedCategoryFilter)
+    ? safeInventoryList
+    : safeInventoryList.filter(item => matchCategory(item, selectedCategoryFilter));
+
   const subCategoryCounts = {};
-  safeInventoryList.forEach(p => {
+  let emptySubCatCount = 0;
+  categoryScopedList.forEach(p => {
     const sc = String(p.subCategory || p.sub_category || p.group || '').trim();
     if (sc) {
       subCategoryCounts[sc] = (subCategoryCounts[sc] || 0) + 1;
+    } else {
+      emptySubCatCount++;
     }
   });
   const dynamicSubCategoriesList = Object.keys(subCategoryCounts).sort((a, b) => subCategoryCounts[b] - subCategoryCounts[a]);
 
-  // Dynamic Brands detection from real products
+  const subCatScopedList = selectedSubCategoryFilter === "ALL"
+    ? categoryScopedList
+    : categoryScopedList.filter(p => {
+        const sc = String(p.subCategory || p.sub_category || p.group || '').trim().toLowerCase();
+        return selectedSubCategoryFilter === "__EMPTY__" ? !sc : sc === selectedSubCategoryFilter.trim().toLowerCase();
+      });
+
+  // Dynamic Brands detection (scoped to active Category & Sub-Category!)
   const brandCounts = {};
-  safeInventoryList.forEach(p => {
+  let emptyBrandCount = 0;
+  subCatScopedList.forEach(p => {
     const b = String(typeof p.brand === 'string' ? p.brand : (p.brand?.name || '')).trim();
     if (b && b.toLowerCase() !== 'general') {
       brandCounts[b] = (brandCounts[b] || 0) + 1;
+    } else {
+      emptyBrandCount++;
     }
   });
   const dynamicBrandsList = Object.keys(brandCounts).sort((a, b) => brandCounts[b] - brandCounts[a]);
@@ -1185,20 +1201,24 @@ const InventoryPage = () => {
         </div>
       </div>
 
-      {/* Category Filter Chips Bar */}
-      <div className="bg-white p-3 rounded-xl border border-gray-200 shadow-sm space-y-3">
+      {/* 2-Level Category -> Sub-Category -> Brand Button Filters */}
+      <div className="bg-white p-3.5 rounded-xl border border-gray-200 shadow-sm space-y-3">
         <div className="flex items-center justify-between">
-          <span className="text-xs font-bold uppercase text-gray-500 tracking-wider">Category Quick Filters:</span>
-          <span className="text-xs text-blue-600 font-medium cursor-pointer hover:underline" onClick={() => { setSelectedCategoryFilter("ALL"); setSelectedSubCategoryFilter("ALL"); setSelectedBrandFilter("ALL"); setSearchTerm(""); setSearchParams({}); }}>
-            Reset Filters
+          <span className="text-xs font-bold uppercase text-gray-500 tracking-wider">Level 1: Category Quick Filters</span>
+          <span className="text-xs text-blue-600 font-bold cursor-pointer hover:underline" onClick={() => { setSelectedCategoryFilter("ALL"); setSelectedSubCategoryFilter("ALL"); setSelectedBrandFilter("ALL"); setSearchTerm(""); setSkuSearchTerm(""); setSearchParams({}); }}>
+            Reset All Filters
           </span>
         </div>
         <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-none">
           {categoryFilterTabs.map(tab => (
             <button
               key={tab.id}
-              onClick={() => setSelectedCategoryFilter(tab.id)}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition ${
+              onClick={() => {
+                setSelectedCategoryFilter(tab.id);
+                setSelectedSubCategoryFilter("ALL");
+                setSelectedBrandFilter("ALL");
+              }}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition cursor-pointer ${
                 selectedCategoryFilter === tab.id
                   ? 'bg-blue-600 text-white shadow-sm'
                   : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
@@ -1212,50 +1232,138 @@ const InventoryPage = () => {
             </button>
           ))}
         </div>
+
+        {/* Level 2: Sub-Category Buttons (Dynamically filtered by selected Category) */}
+        {(dynamicSubCategoriesList.length > 0 || emptySubCatCount > 0) && (
+          <div className="pt-2 border-t border-gray-100 space-y-1.5">
+            <span className="text-[11px] font-bold uppercase text-indigo-600 tracking-wider block">
+              Level 2: Sub-Category / Group {selectedCategoryFilter !== "ALL" ? `(${selectedCategoryFilter})` : ""}
+            </span>
+            <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+              <button
+                onClick={() => { setSelectedSubCategoryFilter("ALL"); setSelectedBrandFilter("ALL"); }}
+                className={`px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap transition cursor-pointer ${
+                  selectedSubCategoryFilter === "ALL"
+                    ? 'bg-indigo-600 text-white shadow-xs'
+                    : 'bg-indigo-50/70 text-indigo-800 hover:bg-indigo-100'
+                }`}
+              >
+                All Groups ({categoryScopedList.length})
+              </button>
+              {dynamicSubCategoriesList.map(sc => (
+                <button
+                  key={sc}
+                  onClick={() => { setSelectedSubCategoryFilter(sc); setSelectedBrandFilter("ALL"); }}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap transition cursor-pointer flex items-center gap-1 ${
+                    selectedSubCategoryFilter === sc
+                      ? 'bg-indigo-600 text-white shadow-xs'
+                      : 'bg-indigo-50/70 text-indigo-800 hover:bg-indigo-100'
+                  }`}
+                >
+                  <span>📂 {sc}</span>
+                  <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${selectedSubCategoryFilter === sc ? 'bg-indigo-800 text-white' : 'bg-indigo-200/70 text-indigo-900'}`}>
+                    {subCategoryCounts[sc]}
+                  </span>
+                </button>
+              ))}
+              {emptySubCatCount > 0 && (
+                <button
+                  onClick={() => setSelectedSubCategoryFilter("__EMPTY__")}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap transition cursor-pointer ${
+                    selectedSubCategoryFilter === "__EMPTY__"
+                      ? 'bg-amber-600 text-white'
+                      : 'bg-amber-50 text-amber-800 border border-amber-200 hover:bg-amber-100'
+                  }`}
+                >
+                  ⚠️ बिना Group ({emptySubCatCount})
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Level 3: Brand Quick-Filter Buttons (Button system just like Category!) */}
+        <div className="pt-2 border-t border-gray-100 space-y-1.5">
+          <span className="text-[11px] font-bold uppercase text-amber-700 tracking-wider block">
+            Level 3: Brands / Company ({dynamicBrandsList.length})
+          </span>
+          <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+            <button
+              onClick={() => setSelectedBrandFilter("ALL")}
+              className={`px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap transition cursor-pointer ${
+                selectedBrandFilter === "ALL"
+                  ? 'bg-amber-600 text-white shadow-xs'
+                  : 'bg-amber-50/70 text-amber-900 hover:bg-amber-100'
+              }`}
+            >
+              All Brands ({subCatScopedList.length})
+            </button>
+            {dynamicBrandsList.map(b => (
+              <button
+                key={b}
+                onClick={() => setSelectedBrandFilter(b)}
+                className={`px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap transition cursor-pointer flex items-center gap-1 ${
+                  selectedBrandFilter === b
+                    ? 'bg-amber-600 text-white shadow-xs'
+                    : 'bg-amber-50/70 text-amber-900 border border-amber-200/70 hover:bg-amber-100'
+                }`}
+              >
+                <span>🏷️ {b}</span>
+                <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${selectedBrandFilter === b ? 'bg-amber-800 text-white' : 'bg-amber-200/80 text-amber-950'}`}>
+                  {brandCounts[b]}
+                </span>
+              </button>
+            ))}
+            {emptyBrandCount > 0 && (
+              <button
+                onClick={() => setSelectedBrandFilter("__EMPTY__")}
+                className={`px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap transition cursor-pointer ${
+                  selectedBrandFilter === "__EMPTY__"
+                    ? 'bg-rose-600 text-white'
+                    : 'bg-rose-50 text-rose-800 border border-rose-200 hover:bg-rose-100'
+                }`}
+              >
+                ⚠️ बिना Brand ({emptyBrandCount})
+              </button>
+            )}
+          </div>
+        </div>
       </div>
 
-      {/* Search & Stock Filter Bar */}
+      {/* Smart Name/Word-Order Search + Dedicated SKU Search + Stock Filter Bar */}
       <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-4 space-y-3">
         <div className="flex gap-3 flex-wrap items-center">
-          <div className="flex-1 min-w-[260px] relative">
+          <div className="flex-1 min-w-[240px] relative">
             <Search className="absolute left-3 top-3 text-gray-400" size={18} />
             <input
               type="text"
-              placeholder="Search by name, size (e.g. 18mm, 6*4, 1LTR), SKU, brand, category..."
-              className="w-full pl-9 pr-4 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium"
+              placeholder="स्मार्ट सर्च: नाम, साइज, आगे-पीछे शब्द (उदा. 'upvc pipe' या 'pipe upvc'), SKU..."
+              className="w-full pl-9 pr-8 py-2 border border-gray-300 rounded-lg text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
             />
+            {searchTerm && (
+              <button type="button" onClick={() => setSearchTerm("")} className="absolute right-2.5 top-2.5 text-gray-400 hover:text-gray-600">
+                <X size={16} />
+              </button>
+            )}
           </div>
 
-          {/* Sub-Category Filter Dropdown */}
-          <div className="min-w-[180px]">
-            <select
-              value={selectedSubCategoryFilter}
-              onChange={(e) => setSelectedSubCategoryFilter(e.target.value)}
-              className="w-full py-2 px-3 border border-gray-300 rounded-lg text-sm bg-white text-gray-700 font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
-            >
-              <option value="ALL">All Sub-Categories ({dynamicSubCategoriesList.length})</option>
-              <option value="__EMPTY__">⚠️ बिना Sub-Category ({safeInventoryList.filter(p => !String(p.subCategory || '').trim()).length})</option>
-              {dynamicSubCategoriesList.map(sc => (
-                <option key={sc} value={sc}>{sc} ({subCategoryCounts[sc]})</option>
-              ))}
-            </select>
-          </div>
-
-          {/* Brand Filter Dropdown */}
-          <div className="min-w-[180px]">
-            <select
-              value={selectedBrandFilter}
-              onChange={(e) => setSelectedBrandFilter(e.target.value)}
-              className="w-full py-2 px-3 border border-gray-300 rounded-lg text-sm bg-white text-gray-700 font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
-            >
-              <option value="ALL">All Brands ({dynamicBrandsList.length})</option>
-              <option value="__EMPTY__">⚠️ बिना Brand ({safeInventoryList.filter(p => !String(p.brand || '').trim() || String(p.brand || '').trim().toLowerCase() === 'general').length})</option>
-              {dynamicBrandsList.map(b => (
-                <option key={b} value={b}>{b} ({brandCounts[b]})</option>
-              ))}
-            </select>
+          {/* Dedicated SKU / Barcode Search Box */}
+          <div className="w-full sm:w-56 relative">
+            <Barcode className="absolute left-3 top-2.5 text-indigo-500" size={17} />
+            <input
+              type="text"
+              placeholder="🔖 SKU / Barcode नंबर..."
+              className="w-full pl-9 pr-8 py-2 border border-indigo-200 bg-indigo-50/40 rounded-lg text-sm font-mono focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              value={skuSearchTerm}
+              onChange={(e) => setSkuSearchTerm(e.target.value)}
+            />
+            {skuSearchTerm && (
+              <button type="button" onClick={() => setSkuSearchTerm("")} className="absolute right-2.5 top-2.5 text-gray-400 hover:text-gray-600">
+                <X size={16} />
+              </button>
+            )}
           </div>
 
           {/* Direct Excel Download Button */}

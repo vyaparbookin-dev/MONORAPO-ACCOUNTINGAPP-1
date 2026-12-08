@@ -69,39 +69,284 @@ export const extractBrandOptions = (products = [], selectedCategory = '', select
   return dedupSorted(list);
 };
 
-export const filterCatalogProducts = (
+const ALIAS_GROUPS = [
+  ['colum', 'column'],
+  ['adaptor', 'adapter'],
+  ['fitting', 'fittings', 'fiting', 'fitings'],
+  ['reducer', 'reducor'],
+  ['socket', 'soket'],
+  ['coupler', 'cupler'],
+  ['elbow', 'elbo', 'elbows'],
+  ['pipe', 'pipes'],
+  ['bend', 'bends'],
+  ['valve', 'valves', 'valv'],
+  ['tank', 'tanks'],
+  ['motor', 'moter'],
+  ['wire', 'wires', 'wayer'],
+  ['cable', 'cables', 'kebal'],
+  ['switch', 'switches', 'swich'],
+  ['cement', 'ciment', 'sement'],
+  ['putty', 'putti', 'puti'],
+  ['primer', 'primar'],
+  ['submersible', 'submercible', 'submersibal'],
+  ['brass', 'bras'],
+  ['nipple', 'nipal', 'niple'],
+  ['union', 'uniyon'],
+  ['flange', 'flanj'],
+];
+
+const expandTokenVariants = (token) => {
+  const variants = new Set([token]);
+  const compact = token.replace(/[^a-z0-9\u0900-\u097f]+/gi, '');
+  if (compact) variants.add(compact);
+  ALIAS_GROUPS.forEach((grp) => {
+    if (grp.some((w) => token.includes(w) || w === token)) {
+      grp.forEach((w) => {
+        variants.add(token.replace(new RegExp(grp.join('|'), 'g'), w));
+        variants.add(w);
+      });
+    }
+  });
+  return Array.from(variants).filter(Boolean);
+};
+
+export const buildSearchHaystack = (p) => {
+  const nameRaw = normStr(p?.name).toLowerCase();
+  const skuRaw = normStr(p?.sku).toLowerCase();
+  const barcodeRaw = normStr(p?.barcode).toLowerCase();
+  const catRaw = getProductCategory(p).toLowerCase();
+  const grpRaw = getProductGroup(p).toLowerCase();
+  const brRaw = getProductBrand(p).toLowerCase();
+  const extra = [
+    p?.hsnCode,
+    p?.unit,
+    p?.packing,
+    p?.dimensions,
+    p?.materialType,
+    p?.description,
+    p?.supplier,
+    ...(Array.isArray(p?.aliases) ? p.aliases : []),
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .toLowerCase();
+
+  const catalogRaw = [nameRaw, skuRaw, barcodeRaw, catRaw, grpRaw, brRaw].filter(Boolean).join(' ');
+  const fullRaw = [catalogRaw, extra].filter(Boolean).join(' ');
+  const dotStripped = fullRaw.replace(/\./g, '');
+  const spaced = fullRaw.replace(/[-_/.,()*+"'`]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const compact = fullRaw.replace(/[^a-z0-9\u0900-\u097f]+/gi, '');
+  const nameDotStripped = nameRaw.replace(/\./g, '');
+  const nameSpaced = nameRaw.replace(/[-_/.,()*+"'`]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const nameCompact = nameRaw.replace(/[^a-z0-9\u0900-\u097f]+/gi, '');
+  const catalogSpaced = catalogRaw.replace(/[-_/.,()*+"'`]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const catalogCompact = catalogRaw.replace(/[^a-z0-9\u0900-\u097f]+/gi, '');
+
+  return {
+    nameRaw,
+    nameDotStripped,
+    nameSpaced,
+    nameCompact,
+    skuRaw,
+    barcodeRaw,
+    catalogRaw,
+    catalogSpaced,
+    catalogCompact,
+    fullRaw,
+    dotStripped,
+    spaced,
+    compact
+  };
+};
+
+export const scoreCatalogSearchMatch = (p, search = '', skuSearch = '') => {
+  const hay = buildSearchHaystack(p);
+  const skuTerm = normStr(skuSearch).toLowerCase();
+  let skuBoost = 0;
+  if (skuTerm) {
+    const skuCompact = skuTerm.replace(/[^a-z0-9]+/gi, '');
+    const skuPool = `${hay.skuRaw} ${hay.barcodeRaw} ${normStr(p?.hsnCode).toLowerCase()}`;
+    const skuPoolCompact = skuPool.replace(/[^a-z0-9]+/gi, '');
+    if (!skuPool.includes(skuTerm) && (!skuCompact || !skuPoolCompact.includes(skuCompact))) {
+      return { matched: false, fullMatch: false, score: 0, matchedTokens: 0, totalTokens: 0 };
+    }
+    skuBoost = hay.skuRaw === skuTerm || hay.barcodeRaw === skuTerm ? 8000 : 1200;
+  }
+
+  const term = normStr(search).toLowerCase();
+  if (!term) {
+    return { matched: true, fullMatch: true, score: skuBoost || 1, matchedTokens: 0, totalTokens: 0 };
+  }
+
+  const termSpaced = term.replace(/[-_/.,()*+"'`]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const rawTokens = termSpaced.split(/\s+/).filter(Boolean);
+  if (rawTokens.length === 0) {
+    return { matched: true, fullMatch: true, score: skuBoost || 1, matchedTokens: 0, totalTokens: 0 };
+  }
+
+  let matchedTokens = 0;
+  let catalogTokenHits = 0;
+  let nameTokenHits = 0;
+  let nameWordStartHits = 0;
+  for (const tok of rawTokens) {
+    const variants = expandTokenVariants(tok);
+    const hitAnywhere = variants.some(
+      (v) => hay.fullRaw.includes(v) || hay.dotStripped.includes(v) || hay.spaced.includes(v) || hay.compact.includes(v)
+    );
+    if (hitAnywhere) {
+      matchedTokens++;
+      if (variants.some((v) => hay.catalogRaw.includes(v) || hay.catalogSpaced.includes(v) || hay.catalogCompact.includes(v))) {
+        catalogTokenHits++;
+      }
+      if (variants.some((v) => hay.nameRaw.includes(v) || hay.nameDotStripped.includes(v) || hay.nameSpaced.includes(v) || hay.nameCompact.includes(v))) {
+        nameTokenHits++;
+        const wordStartRegex = new RegExp(`(?:^|\\s)(?:${variants.map((v) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`);
+        if (wordStartRegex.test(hay.nameSpaced)) {
+          nameWordStartHits++;
+        }
+      }
+    }
+  }
+
+  const fullMatch = matchedTokens === rawTokens.length;
+  const allInName = nameTokenHits === rawTokens.length;
+  const allInCatalog = catalogTokenHits === rawTokens.length;
+  const termCompact = term.replace(/[^a-z0-9\u0900-\u097f]+/gi, '');
+
+  let score = skuBoost + matchedTokens * 150 + catalogTokenHits * 100 + nameTokenHits * 160 + nameWordStartHits * 80;
+  if (hay.skuRaw === term || hay.barcodeRaw === term) score += 8000;
+  if (hay.nameRaw === term || hay.nameSpaced === termSpaced) score += 6500;
+  else if (hay.nameRaw.startsWith(term) || hay.nameSpaced.startsWith(termSpaced) || hay.skuRaw.startsWith(term)) score += 5200;
+  else if (
+    hay.nameRaw.includes(term) ||
+    hay.nameSpaced.includes(termSpaced) ||
+    (termCompact.length >= 3 && hay.nameCompact.includes(termCompact))
+  ) {
+    score += 4000;
+  }
+
+  if (allInName) score += 2500;
+  else if (allInCatalog) score += 1300;
+  else if (fullMatch) score += 800;
+
+  return {
+    matched: fullMatch,
+    fullMatch,
+    score,
+    matchedTokens,
+    totalTokens: rawTokens.length
+  };
+};
+
+const naturalNameCmp = (a, b) =>
+  String(a?.name || '').localeCompare(String(b?.name || ''), undefined, { numeric: true, sensitivity: 'base' });
+
+export const scoreAndFilterCatalogProducts = (
   products = [],
-  { category = '', group = '', brand = '', search = '', limit = 40 } = {}
+  { category = '', group = '', brand = '', search = '', skuSearch = '', limit = 40 } = {}
 ) => {
   const catLower = normStr(category).toLowerCase();
   const grpLower = normStr(group).toLowerCase();
   const brLower = normStr(brand).toLowerCase();
-  const term = normStr(search).toLowerCase();
+  const hasTextQuery = Boolean(normStr(search) || normStr(skuSearch));
 
-  const matches = (products || []).filter((p) => {
-    if (catLower && catLower !== 'all' && getProductCategory(p).toLowerCase() !== catLower) return false;
-    if (grpLower && grpLower !== 'all' && getProductGroup(p).toLowerCase() !== grpLower) return false;
-    if (brLower && brLower !== 'all' && getProductBrand(p).toLowerCase() !== brLower) return false;
-
-    if (term) {
-      const hay = [
-        p?.name,
-        p?.sku,
-        p?.barcode,
-        getProductBrand(p),
-        getProductCategory(p),
-        getProductGroup(p),
-        p?.hsnCode,
-        ...(Array.isArray(p?.aliases) ? p.aliases : []),
-      ]
-        .filter(Boolean)
-        .join(' ')
-        .toLowerCase();
-      const tokens = term.split(/\s+/).filter(Boolean);
-      if (!tokens.every((t) => hay.includes(t))) return false;
+  const baseMatches = (products || []).filter((p) => {
+    if (catLower && catLower !== 'all') {
+      const pc = getProductCategory(p).toLowerCase();
+      if (catLower === '__empty__' ? Boolean(pc) : pc !== catLower) return false;
+    }
+    if (grpLower && grpLower !== 'all') {
+      const pg = getProductGroup(p).toLowerCase();
+      if (grpLower === '__empty__' ? Boolean(pg) : pg !== grpLower) return false;
+    }
+    if (brLower && brLower !== 'all') {
+      const pb = getProductBrand(p).toLowerCase();
+      if (brLower === '__empty__' ? (Boolean(pb) && pb !== 'general') : pb !== brLower) return false;
     }
     return true;
   });
 
-  return limit > 0 ? matches.slice(0, limit) : matches;
+  if (!hasTextQuery) {
+    const sliced = limit > 0 ? baseMatches.slice(0, limit) : baseMatches;
+    return sliced.map((product) => ({ product, fullMatch: false, matchedTokens: 0, totalTokens: 0, score: 0 }));
+  }
+
+  const scored = baseMatches.map((p) => ({ product: p, ...scoreCatalogSearchMatch(p, search, skuSearch) }));
+  const fullHits = scored
+    .filter((x) => x.fullMatch)
+    .sort((a, b) => (b.score - a.score) || naturalNameCmp(a.product, b.product));
+
+  const totalTokens = scored[0]?.totalTokens || 0;
+  const minRequired = totalTokens >= 2 ? Math.max(2, totalTokens - 1) : 1;
+  const partialHits = scored
+    .filter((x) => !x.fullMatch && x.matchedTokens >= minRequired && (!normStr(skuSearch) || x.score > 0))
+    .sort((a, b) => (b.score - a.score) || naturalNameCmp(a.product, b.product));
+
+  const combined =
+    fullHits.length >= 3 || totalTokens < 2
+      ? (fullHits.length > 0 ? fullHits : partialHits)
+      : [...fullHits, ...partialHits];
+
+  return limit > 0 ? combined.slice(0, limit) : combined;
+};
+
+export const filterCatalogProducts = (products = [], options = {}) =>
+  scoreAndFilterCatalogProducts(products, options).map((entry) => entry.product);
+
+const escapeRegex = (s) => String(s || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+export const getSearchHighlightParts = (text, query = '') => {
+  const source = String(text ?? '');
+  const cleanQuery = normStr(query).toLowerCase();
+  if (!source || !cleanQuery) {
+    return [{ text: source, match: false }];
+  }
+
+  const rawTokens = cleanQuery
+    .replace(/[-_/.,()*+"'`]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter((t) => t.length >= 1);
+
+  if (rawTokens.length === 0) {
+    return [{ text: source, match: false }];
+  }
+
+  const patternSet = new Set();
+  for (const tok of rawTokens) {
+    const variants = expandTokenVariants(tok);
+    for (const v of variants) {
+      if (!v) continue;
+      patternSet.add(escapeRegex(v));
+      if (v.length >= 2 && v.length <= 12 && /^[a-z0-9]+$/i.test(v)) {
+        patternSet.add(v.split('').map(escapeRegex).join('[.\\-_\\s]*'));
+      }
+    }
+  }
+
+  const patterns = Array.from(patternSet).sort((a, b) => b.length - a.length);
+  if (patterns.length === 0) {
+    return [{ text: source, match: false }];
+  }
+
+  const regex = new RegExp(`(${patterns.join('|')})`, 'gi');
+  const parts = [];
+  let lastIndex = 0;
+  let m;
+  while ((m = regex.exec(source)) !== null) {
+    if (m[0].length === 0) {
+      regex.lastIndex++;
+      continue;
+    }
+    if (m.index > lastIndex) {
+      parts.push({ text: source.slice(lastIndex, m.index), match: false });
+    }
+    parts.push({ text: m[0], match: true });
+    lastIndex = m.index + m[0].length;
+  }
+  if (lastIndex < source.length) {
+    parts.push({ text: source.slice(lastIndex), match: false });
+  }
+  return parts.length > 0 ? parts : [{ text: source, match: false }];
 };
