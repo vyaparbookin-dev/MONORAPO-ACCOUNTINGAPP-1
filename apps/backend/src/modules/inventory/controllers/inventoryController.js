@@ -1014,3 +1014,270 @@ export const voiceBatchAdd = async (req, res) => {
     res.status(500).json({ success: false, message: error.message });
   }
 };
+
+// --- LIVE MASTERS SUMMARY (Category / SubCategory / Brand counts + product-derived discovery) ---
+export const getInventoryMastersSummary = async (req, res) => {
+  try {
+    const { companyId } = req;
+    if (!companyId) return res.status(400).json({ success: false, message: "Company ID missing" });
+
+    const [mongoProducts, masterCats, masterSubs, masterBrands] = await Promise.all([
+      Product.find({ companyId, isActive: true }).select("name category subCategory brand currentStock").lean().catch(() => []),
+      Category.find({ companyId, isActive: { $ne: false } }).lean().catch(() => []),
+      SubCategory.find({ companyId, isActive: { $ne: false } }).lean().catch(() => []),
+      Brand.find({ companyId, isActive: { $ne: false } }).lean().catch(() => [])
+    ]);
+
+    let productsList = Array.isArray(mongoProducts) ? mongoProducts : [];
+    if (productsList.length === 0) {
+      const sbProducts = await getProductsFromSupabase({ companyId, limit: "all" }).catch(() => null);
+      if (Array.isArray(sbProducts)) productsList = sbProducts;
+    }
+
+    const buildSummary = (masterDocs, fieldKey, ignoreValues = new Set()) => {
+      const map = new Map();
+      (masterDocs || []).forEach((doc) => {
+        const clean = String(doc?.name || "").trim();
+        if (!clean) return;
+        const key = clean.toLowerCase();
+        if (!map.has(key)) {
+          map.set(key, {
+            _id: doc._id,
+            name: clean,
+            description: doc.description || "",
+            productCount: 0,
+            totalStock: 0,
+            isProductOnly: false
+          });
+        }
+      });
+
+      let unassignedCount = 0;
+      productsList.forEach((p) => {
+        const raw = String(p?.[fieldKey] || "").trim();
+        const key = raw.toLowerCase();
+        if (!raw || ignoreValues.has(key)) {
+          unassignedCount++;
+          return;
+        }
+        if (!map.has(key)) {
+          map.set(key, {
+            _id: null,
+            name: raw,
+            description: "",
+            productCount: 0,
+            totalStock: 0,
+            isProductOnly: true
+          });
+        }
+        const entry = map.get(key);
+        entry.productCount += 1;
+        entry.totalStock += Number(p?.currentStock || 0);
+      });
+
+      const list = Array.from(map.values()).sort((a, b) => {
+        if (b.productCount !== a.productCount) return b.productCount - a.productCount;
+        return a.name.localeCompare(b.name);
+      });
+      return { list, unassignedCount };
+    };
+
+    const catSummary = buildSummary(masterCats, "category");
+    const subSummary = buildSummary(masterSubs, "subCategory");
+    const brandSummary = buildSummary(masterBrands, "brand", new Set(["general"]));
+
+    res.json({
+      success: true,
+      totalProducts: productsList.length,
+      categories: catSummary.list,
+      subCategories: subSummary.list,
+      brands: brandSummary.list,
+      unassignedCounts: {
+        noCategory: catSummary.unassignedCount,
+        noSubCategory: subSummary.unassignedCount,
+        noBrand: brandSummary.unassignedCount
+      }
+    });
+  } catch (error) {
+    console.error("getInventoryMastersSummary error:", error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// --- BULK UPDATE CATEGORY / SUB-CATEGORY / BRAND ON SELECTED PRODUCTS ---
+export const bulkUpdateProductFields = async (req, res) => {
+  try {
+    const { companyId } = req;
+    if (!companyId) return res.status(400).json({ success: false, message: "Company ID missing" });
+
+    const { productIds, applyCategory, category, applySubCategory, subCategory, applyBrand, brand } = req.body || {};
+    if (!Array.isArray(productIds) || productIds.length === 0) {
+      return res.status(400).json({ success: false, message: "कृपया कम से कम 1 आइटम चुनें।" });
+    }
+    if (!applyCategory && !applySubCategory && !applyBrand) {
+      return res.status(400).json({ success: false, message: "बदलाव करने के लिए कम से कम 1 फ़ील्ड चुनें।" });
+    }
+
+    const mongoPatch = { updatedAt: new Date() };
+    const sbPatch = { updated_at: new Date().toISOString() };
+    const cleanCat = applyCategory ? String(category ?? "").trim() : null;
+    const cleanSub = applySubCategory ? String(subCategory ?? "").trim() : null;
+    const cleanBrand = applyBrand ? String(brand ?? "").trim() : null;
+
+    if (applyCategory) {
+      mongoPatch.category = cleanCat || "General";
+      sbPatch.category = cleanCat || "General";
+    }
+    if (applySubCategory) {
+      mongoPatch.subCategory = cleanSub;
+      sbPatch.sub_category = cleanSub || null;
+    }
+    if (applyBrand) {
+      mongoPatch.brand = cleanBrand;
+      sbPatch.brand = cleanBrand || null;
+    }
+
+    const mongoIds = [];
+    const uuidIds = [];
+    productIds.forEach((rawId) => {
+      const s = String(rawId || "").trim();
+      if (!s) return;
+      if (/^[0-9a-fA-F]{24}$/.test(s)) {
+        mongoIds.push(new mongoose.Types.ObjectId(s));
+        uuidIds.push(mongoIdToUuid(s));
+      } else {
+        uuidIds.push(s);
+      }
+    });
+
+    let modifiedCount = 0;
+    if (mongoIds.length > 0) {
+      const updRes = await Product.updateMany(
+        { _id: { $in: mongoIds }, companyId },
+        { $set: mongoPatch }
+      );
+      modifiedCount += updRes.modifiedCount || updRes.matchedCount || 0;
+
+      const updatedDocs = await Product.find({ _id: { $in: mongoIds }, companyId }).lean();
+      if (updatedDocs.length > 0) {
+        await syncProductsBatchToSupabase(updatedDocs).catch(() => {});
+      }
+    }
+
+    if (supabase && uuidIds.length > 0) {
+      const cUuid = mongoIdToUuid(companyId);
+      const chunkSize = 150;
+      for (let i = 0; i < uuidIds.length; i += chunkSize) {
+        const chunk = uuidIds.slice(i, i + chunkSize);
+        const { error: sbErr } = await supabase
+          .from("products")
+          .update(sbPatch)
+          .in("id", chunk)
+          .eq("company_id", cUuid);
+        if (!sbErr && mongoIds.length === 0) {
+          modifiedCount += chunk.length;
+        }
+      }
+    }
+
+    // Auto-upsert newly used non-empty master values
+    const compIdObj = new mongoose.Types.ObjectId(companyId);
+    const upsertOpt = { upsert: true, setDefaultsOnInsert: true };
+    if (applyCategory && cleanCat) {
+      await Category.updateOne({ companyId: compIdObj, name: cleanCat }, { $setOnInsert: { companyId: compIdObj, name: cleanCat, isActive: true } }, upsertOpt).catch(() => {});
+    }
+    if (applySubCategory && cleanSub) {
+      await SubCategory.updateOne({ companyId: compIdObj, name: cleanSub }, { $setOnInsert: { companyId: compIdObj, name: cleanSub, isActive: true } }, upsertOpt).catch(() => {});
+    }
+    if (applyBrand && cleanBrand) {
+      await Brand.updateOne({ companyId: compIdObj, name: cleanBrand }, { $setOnInsert: { companyId: compIdObj, name: cleanBrand, isActive: true } }, upsertOpt).catch(() => {});
+    }
+
+    res.json({
+      success: true,
+      modifiedCount,
+      message: `✅ ${modifiedCount || productIds.length} आइटम्स सफलतापूर्वक अपडेट हो गए!`
+    });
+  } catch (error) {
+    console.error("bulkUpdateProductFields error:", error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};
+
+// --- MASTER CLEANUP (Rename across products / Clear from products / Delete unused masters) ---
+export const manageMasterCleanup = async (req, res) => {
+  try {
+    const { companyId } = req;
+    if (!companyId) return res.status(400).json({ success: false, message: "Company ID missing" });
+
+    const { field, action, oldName, newName, masterId, masterIds } = req.body || {};
+    const fieldMap = {
+      category: { model: Category, mongoField: "category", sbCol: "category" },
+      subCategory: { model: SubCategory, mongoField: "subCategory", sbCol: "sub_category" },
+      brand: { model: Brand, mongoField: "brand", sbCol: "brand" }
+    };
+    const cfg = fieldMap[field];
+    if (!cfg) return res.status(400).json({ success: false, message: "Invalid field" });
+
+    if (action === "delete_unused") {
+      const validIds = (Array.isArray(masterIds) ? masterIds : [])
+        .filter((id) => /^[0-9a-fA-F]{24}$/.test(String(id)))
+        .map((id) => new mongoose.Types.ObjectId(id));
+      if (validIds.length === 0) {
+        return res.json({ success: true, deletedCount: 0, message: "कोई खाली मास्टर नहीं मिला।" });
+      }
+      const delRes = await cfg.model.updateMany(
+        { _id: { $in: validIds }, companyId },
+        { $set: { isActive: false } }
+      );
+      return res.json({
+        success: true,
+        deletedCount: delRes.modifiedCount || validIds.length,
+        message: `🗑️ ${delRes.modifiedCount || validIds.length} खाली एंट्री हटा दी गईं!`
+      });
+    }
+
+    const cleanOld = String(oldName || "").trim();
+    const cleanNew = action === "clear" ? "" : String(newName || "").trim();
+    if (!cleanOld) return res.status(400).json({ success: false, message: "oldName is required" });
+    if (action === "rename" && !cleanNew) {
+      return res.status(400).json({ success: false, message: "नया नाम दर्ज करें।" });
+    }
+
+    const escaped = cleanOld.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const exactRegex = new RegExp(`^\\s*${escaped}\\s*$`, "i");
+    const nextVal = action === "clear" ? (field === "category" ? "General" : "") : cleanNew;
+
+    await Product.updateMany(
+      { companyId, isActive: true, [cfg.mongoField]: exactRegex },
+      { $set: { [cfg.mongoField]: nextVal, updatedAt: new Date() } }
+    );
+
+    if (supabase) {
+      const cUuid = mongoIdToUuid(companyId);
+      await supabase
+        .from("products")
+        .update({ [cfg.sbCol]: nextVal || null, updated_at: new Date().toISOString() })
+        .eq("company_id", cUuid)
+        .ilike(cfg.sbCol, cleanOld);
+    }
+
+    if (masterId && /^[0-9a-fA-F]{24}$/.test(String(masterId))) {
+      if (action === "clear") {
+        await cfg.model.findOneAndUpdate({ _id: masterId, companyId }, { isActive: false });
+      } else if (action === "rename") {
+        await cfg.model.findOneAndUpdate({ _id: masterId, companyId }, { name: cleanNew });
+      }
+    }
+
+    res.json({
+      success: true,
+      message: action === "clear"
+        ? `✅ '${cleanOld}' को सभी आइटम्स और सूची से हटा दिया गया!`
+        : `✅ '${cleanOld}' का नाम बदलकर '${cleanNew}' कर दिया गया!`
+    });
+  } catch (error) {
+    console.error("manageMasterCleanup error:", error);
+    res.status(500).json({ success: false, message: error.message });
+  }
+};

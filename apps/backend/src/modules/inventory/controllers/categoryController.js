@@ -1,4 +1,6 @@
 import Category from "../models/category.js";
+import Product from "../models/product.js";
+import { getProductsFromSupabase } from "../../../services/supabaseReadService.js";
 
 export const createCategory = async (req, res) => {
   try {
@@ -26,8 +28,31 @@ export const listCategories = async (req, res) => {
   try {
     if (!req.companyId) return res.status(400).json({ success: false, message: "Company ID is missing" });
     
-    const categories = await Category.find({ companyId: req.companyId, isActive: { $ne: false } });
-    res.json({ success: true, categories });
+    const [masterCats, distinctProdCats] = await Promise.all([
+      Category.find({ companyId: req.companyId, isActive: { $ne: false } }).lean(),
+      Product.distinct("category", { companyId: req.companyId, isActive: true }).catch(() => [])
+    ]);
+
+    const merged = [...masterCats];
+    const seen = new Set(masterCats.map((c) => String(c.name || "").trim().toLowerCase()).filter(Boolean));
+
+    let extraValues = Array.isArray(distinctProdCats) ? distinctProdCats : [];
+    if (extraValues.length === 0) {
+      const sbProducts = await getProductsFromSupabase({ companyId: req.companyId, limit: "all" }).catch(() => null);
+      if (Array.isArray(sbProducts)) extraValues = sbProducts.map((p) => p.category);
+    }
+
+    extraValues.forEach((raw) => {
+      const clean = String(raw || "").trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push({ _id: `prod_cat_${key}`, name: clean, isProductDerived: true });
+      }
+    });
+
+    res.json({ success: true, categories: merged });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }

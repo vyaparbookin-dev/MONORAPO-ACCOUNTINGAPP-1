@@ -1,4 +1,6 @@
 import Brand from "../models/brand.js";
+import Product from "../models/product.js";
+import { getProductsFromSupabase } from "../../../services/supabaseReadService.js";
 
 export const createBrand = async (req, res) => {
   try {
@@ -20,8 +22,31 @@ export const createBrand = async (req, res) => {
 export const listBrands = async (req, res) => {
   try {
     if (!req.companyId) return res.status(400).json({ success: false, message: "Company ID is missing" });
-    const brands = await Brand.find({ companyId: req.companyId, isActive: { $ne: false } }).sort({ createdAt: -1 });
-    res.json({ success: true, brands });
+    const [masterBrands, distinctProdBrands] = await Promise.all([
+      Brand.find({ companyId: req.companyId, isActive: { $ne: false } }).sort({ createdAt: -1 }).lean(),
+      Product.distinct("brand", { companyId: req.companyId, isActive: true }).catch(() => [])
+    ]);
+
+    const merged = [...masterBrands];
+    const seen = new Set(masterBrands.map((b) => String(b.name || "").trim().toLowerCase()).filter(Boolean));
+
+    let extraValues = Array.isArray(distinctProdBrands) ? distinctProdBrands : [];
+    if (extraValues.length === 0) {
+      const sbProducts = await getProductsFromSupabase({ companyId: req.companyId, limit: "all" }).catch(() => null);
+      if (Array.isArray(sbProducts)) extraValues = sbProducts.map((p) => p.brand);
+    }
+
+    extraValues.forEach((raw) => {
+      const clean = String(raw || "").trim();
+      if (!clean || clean.toLowerCase() === "general") return;
+      const key = clean.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push({ _id: `prod_brand_${key}`, name: clean, isProductDerived: true });
+      }
+    });
+
+    res.json({ success: true, brands: merged });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }

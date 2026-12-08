@@ -1,4 +1,6 @@
 import SubCategory from "../models/subCategory.js";
+import Product from "../models/product.js";
+import { getProductsFromSupabase } from "../../../services/supabaseReadService.js";
 
 export const createSubCategory = async (req, res) => {
   try {
@@ -15,8 +17,31 @@ export const createSubCategory = async (req, res) => {
 
 export const listSubCategories = async (req, res) => {
   try {
-    const subCategories = await SubCategory.find({ companyId: req.companyId, isActive: { $ne: false } });
-    res.json({ success: true, subCategories });
+    const [masterSubs, distinctProdSubs] = await Promise.all([
+      SubCategory.find({ companyId: req.companyId, isActive: { $ne: false } }).lean(),
+      Product.distinct("subCategory", { companyId: req.companyId, isActive: true }).catch(() => [])
+    ]);
+
+    const merged = [...masterSubs];
+    const seen = new Set(masterSubs.map((s) => String(s.name || "").trim().toLowerCase()).filter(Boolean));
+
+    let extraValues = Array.isArray(distinctProdSubs) ? distinctProdSubs : [];
+    if (extraValues.length === 0) {
+      const sbProducts = await getProductsFromSupabase({ companyId: req.companyId, limit: "all" }).catch(() => null);
+      if (Array.isArray(sbProducts)) extraValues = sbProducts.map((p) => p.subCategory);
+    }
+
+    extraValues.forEach((raw) => {
+      const clean = String(raw || "").trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        merged.push({ _id: `prod_sub_${key}`, name: clean, isProductDerived: true });
+      }
+    });
+
+    res.json({ success: true, subCategories: merged });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
   }

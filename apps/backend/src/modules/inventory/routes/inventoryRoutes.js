@@ -1,5 +1,5 @@
 import express from "express";
-import { addProduct, listProducts, getProductById, updateProduct, deleteProduct, adjustStock, getStockAdjustments, updateStock, getProductByBarcode, getInventorySummary, addPurchaseEntry, bulkImportProducts, exportProductsCSV, bulkDeleteProducts, getImportBatches, voiceBatchAdd } from "../controllers/inventoryController.js";
+import { addProduct, listProducts, getProductById, updateProduct, deleteProduct, adjustStock, getStockAdjustments, updateStock, getProductByBarcode, getInventorySummary, getInventoryMastersSummary, bulkUpdateProductFields, manageMasterCleanup, addPurchaseEntry, bulkImportProducts, exportProductsCSV, bulkDeleteProducts, getImportBatches, voiceBatchAdd } from "../controllers/inventoryController.js";
 import { protect, requireCompany } from "../../../middleware/authmiddleware.js";
 import { createReturn } from "../../../controllers/returnController.js";
 
@@ -20,6 +20,9 @@ router.get("/export/csv", exportProductsCSV);
 router.post("/adjust", adjustStock);
 router.get("/adjustments", getStockAdjustments);
 router.get("/summary", getInventorySummary);
+router.get("/masters-summary", getInventoryMastersSummary);
+router.post("/bulk-update-fields", bulkUpdateProductFields);
+router.post("/masters-cleanup", manageMasterCleanup);
 router.get("/barcode", getProductByBarcode);
 router.patch("/:id/stock", updateStock);
 

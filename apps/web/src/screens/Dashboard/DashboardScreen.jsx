@@ -219,6 +219,24 @@ export default function DashboardScreen() {
         revenueGrowthPercent = totalRevenue > 0 ? 12.5 : 0;
       }
 
+      // Compute real Expense Breakdown by category from actual filteredExpenses (replacing static placeholders)
+      const expCatMap = new Map();
+      (filteredExpenses || []).forEach((exp) => {
+        const rawCat = String(exp?.category || exp?.expenseType || "अन्य खर्च").trim() || "अन्य खर्च";
+        expCatMap.set(rawCat, (expCatMap.get(rawCat) || 0) + Number(exp?.amount || 0));
+      });
+      const breakdownColors = ["from-red-500", "from-blue-500", "from-green-500", "from-orange-500", "from-purple-500", "from-teal-500"];
+      const sortedCats = Array.from(expCatMap.entries()).filter(([, amt]) => amt > 0).sort((a, b) => b[1] - a[1]);
+      const topCats = sortedCats.slice(0, 5);
+      const restTotal = sortedCats.slice(5).reduce((s, [, amt]) => s + amt, 0);
+      if (restTotal > 0) topCats.push(["अन्य (Other)", restTotal]);
+      const expenseBreakdown = topCats.map(([label, amount], idx) => ({
+        label,
+        amount,
+        percentage: totalExpenses > 0 ? (amount / totalExpenses) * 100 : 0,
+        color: breakdownColors[idx % breakdownColors.length]
+      }));
+
       // Generate monthly data for chart
       const monthlyData = generateMonthlyData(filteredBills, filteredPurchases, filteredExpenses);
 
@@ -227,6 +245,7 @@ export default function DashboardScreen() {
         cashRevenue,
         udharRevenue,
         totalExpenses,
+        expenseBreakdown,
         totalCOGS,
         cogsSource,
         grossProfit,
@@ -682,10 +701,21 @@ export default function DashboardScreen() {
           </div>
           
           <div className="space-y-5">
-            <ExpenseItem label="Rent" amount={50000} percentage={stats.totalExpenses > 0 ? (50000/stats.totalExpenses*100) : 0} color="from-red-500" />
-            <ExpenseItem label="Salary" amount={75000} percentage={stats.totalExpenses > 0 ? (75000/stats.totalExpenses*100) : 0} color="from-blue-500" />
-            <ExpenseItem label="Supplies" amount={15000} percentage={stats.totalExpenses > 0 ? (15000/stats.totalExpenses*100) : 0} color="from-green-500" />
-            <ExpenseItem label="Utilities" amount={5000} percentage={stats.totalExpenses > 0 ? (5000/stats.totalExpenses*100) : 0} color="from-orange-500" />
+            {Array.isArray(stats.expenseBreakdown) && stats.expenseBreakdown.length > 0 ? (
+              stats.expenseBreakdown.map((item) => (
+                <ExpenseItem
+                  key={item.label}
+                  label={item.label}
+                  amount={item.amount}
+                  percentage={item.percentage}
+                  color={item.color}
+                />
+              ))
+            ) : (
+              <div className="py-8 text-center text-sm text-gray-400">
+                इस अवधि में कोई खर्च दर्ज नहीं है
+              </div>
+            )}
           </div>
 
           {/* Total */}

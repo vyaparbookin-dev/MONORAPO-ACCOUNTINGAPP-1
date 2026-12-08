@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from "react";
-import { Plus, Search, Download, Edit, Trash2, Package, AlertTriangle, Upload, Scan, ShoppingBag, ClipboardList, Undo2, BookUser, Camera, Barcode, X, Link as LinkIcon, UploadCloud, History, Printer, FileSpreadsheet, ArrowRightLeft } from "lucide-react";
+import { Plus, Search, Download, Edit, Trash2, Package, AlertTriangle, Upload, Scan, ShoppingBag, ClipboardList, Undo2, BookUser, Camera, Barcode, X, Link as LinkIcon, UploadCloud, History, Printer, FileSpreadsheet, ArrowRightLeft, CheckSquare, Layers } from "lucide-react";
 import * as XLSX from "xlsx";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import BarcodeScanner from "../../components/BarcodeScanner";
 import DataTable from "../../components/Datatable";
 import ReportCard from "../../components/ReportCard";
@@ -14,14 +14,26 @@ import { useCompany } from "../../contexts/CompanyContext";
 
 const InventoryPage = () => {
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const [inventory, setInventory] = useState([]);
   const [filteredInventory, setFilteredInventory] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
-  const [selectedCategoryFilter, setSelectedCategoryFilter] = useState("ALL");
-  const [selectedBrandFilter, setSelectedBrandFilter] = useState("ALL");
+  const [selectedCategoryFilter, setSelectedCategoryFilter] = useState(() => searchParams.get("category") || "ALL");
+  const [selectedSubCategoryFilter, setSelectedSubCategoryFilter] = useState(() => searchParams.get("subCategory") || "ALL");
+  const [selectedBrandFilter, setSelectedBrandFilter] = useState(() => searchParams.get("brand") || "ALL");
   const [selectedStockFilter, setSelectedStockFilter] = useState("ALL");
   const [searchTerm, setSearchTerm] = useState("");
+  const [selectedProductIds, setSelectedProductIds] = useState([]);
+  const [bulkSaving, setBulkSaving] = useState(false);
+  const [bulkForm, setBulkForm] = useState({
+    applyCategory: false,
+    category: "",
+    applySubCategory: false,
+    subCategory: "",
+    applyBrand: true,
+    brand: ""
+  });
   const [showForm, setShowForm] = useState(false);
   const [hideRatesForStaff, setHideRatesForStaff] = useState(false);
   const [showCostPrice, setShowCostPrice] = useState(false); // Confidential: Owner only
@@ -96,9 +108,19 @@ const InventoryPage = () => {
     fetchInventory();
   }, []);
 
+  // Sync URL query params (?category=..., ?subCategory=..., ?brand=...) when navigated from Settings
+  useEffect(() => {
+    const qCat = searchParams.get("category");
+    const qSub = searchParams.get("subCategory");
+    const qBrand = searchParams.get("brand");
+    if (qCat !== null) setSelectedCategoryFilter(qCat || "ALL");
+    if (qSub !== null) setSelectedSubCategoryFilter(qSub || "ALL");
+    if (qBrand !== null) setSelectedBrandFilter(qBrand || "ALL");
+  }, [searchParams]);
+
   useEffect(() => {
     filterInventory();
-  }, [inventory, searchTerm, selectedCategoryFilter, selectedBrandFilter, selectedStockFilter]);
+  }, [inventory, searchTerm, selectedCategoryFilter, selectedSubCategoryFilter, selectedBrandFilter, selectedStockFilter]);
 
   const isComposition = String(gstType).toLowerCase() === "composition";
   const isUnregistered = String(gstType).toLowerCase() === "unregistered";
@@ -317,6 +339,7 @@ const InventoryPage = () => {
     if (catId === 'IN_STOCK') return stock > 0;
 
     const itemCat = String(typeof item.category === 'string' ? item.category : (item.category?.name || '')).trim().toLowerCase();
+    if (catId === '__EMPTY__') return !itemCat;
     return itemCat === String(catId).trim().toLowerCase();
   };
 
@@ -329,10 +352,20 @@ const InventoryPage = () => {
       filtered = filtered.filter(item => matchCategory(item, selectedCategoryFilter));
     }
 
+    // Sub-Category Filter
+    if (selectedSubCategoryFilter !== "ALL") {
+      filtered = filtered.filter(item => {
+        const sub = String(item.subCategory || item.sub_category || item.group || '').trim().toLowerCase();
+        if (selectedSubCategoryFilter === '__EMPTY__') return !sub;
+        return sub === selectedSubCategoryFilter.trim().toLowerCase();
+      });
+    }
+
     // Brand Filter
     if (selectedBrandFilter !== "ALL") {
       filtered = filtered.filter(item => {
         const itemBrand = String(typeof item.brand === 'string' ? item.brand : (item.brand?.name || '')).trim().toLowerCase();
+        if (selectedBrandFilter === '__EMPTY__') return !itemBrand || itemBrand === 'general';
         return itemBrand === selectedBrandFilter.trim().toLowerCase();
       });
     }
@@ -667,16 +700,129 @@ const InventoryPage = () => {
   const totalValue = safeInventoryList.reduce((sum, item) => sum + ((item.currentStock || 0) * (item.sellingPrice || 0)), 0);
   const totalProducts = safeInventoryList.length;
 
+  const toggleSelectProduct = (prodId) => {
+    const sid = String(prodId || "");
+    if (!sid) return;
+    setSelectedProductIds((prev) =>
+      prev.includes(sid) ? prev.filter((id) => id !== sid) : [...prev, sid]
+    );
+  };
+
+  const toggleSelectAllFiltered = () => {
+    const filteredIds = filteredInventory.map((p) => String(p._id || p.id || "")).filter(Boolean);
+    if (filteredIds.length === 0) return;
+    const allSelected = filteredIds.every((id) => selectedProductIds.includes(id));
+    if (allSelected) {
+      setSelectedProductIds((prev) => prev.filter((id) => !filteredIds.includes(id)));
+    } else {
+      setSelectedProductIds((prev) => Array.from(new Set([...prev, ...filteredIds])));
+    }
+  };
+
+  const handleBulkUpdateFields = async () => {
+    if (selectedProductIds.length === 0) return;
+    if (!bulkForm.applyCategory && !bulkForm.applySubCategory && !bulkForm.applyBrand) {
+      alert("कृपया कम से कम 1 फ़ील्ड (Category, Sub-Category या Brand) टिक करें जिसे बदलना है।");
+      return;
+    }
+    setBulkSaving(true);
+    try {
+      const res = await api.post("/api/inventory/bulk-update-fields", {
+        productIds: selectedProductIds,
+        applyCategory: bulkForm.applyCategory,
+        category: bulkForm.category,
+        applySubCategory: bulkForm.applySubCategory,
+        subCategory: bulkForm.subCategory,
+        applyBrand: bulkForm.applyBrand,
+        brand: bulkForm.brand
+      });
+
+      const idSet = new Set(selectedProductIds.map((x) => String(x)));
+      const nextInventory = safeInventoryList.map((p) => {
+        const pid = String(p._id || p.id || "");
+        if (!idSet.has(pid)) return p;
+        return {
+          ...p,
+          ...(bulkForm.applyCategory ? { category: String(bulkForm.category || "").trim() || "General" } : {}),
+          ...(bulkForm.applySubCategory ? { subCategory: String(bulkForm.subCategory || "").trim() } : {}),
+          ...(bulkForm.applyBrand ? { brand: String(bulkForm.brand || "").trim() } : {})
+        };
+      });
+      setInventory(nextInventory);
+      try {
+        const coId = localStorage.getItem("selectedCompany") || localStorage.getItem("companyId") || "default";
+        const { storageManager } = await import("../../services/storageManager");
+        storageManager.saveProducts(coId, nextInventory);
+      } catch (e) {}
+
+      if (bulkForm.applyCategory && bulkForm.category.trim()) {
+        setCategories((prev) => Array.from(new Set([...prev, bulkForm.category.trim()])));
+      }
+      if (bulkForm.applySubCategory && bulkForm.subCategory.trim()) {
+        setSubCategories((prev) => Array.from(new Set([...prev, bulkForm.subCategory.trim()])));
+      }
+      if (bulkForm.applyBrand && bulkForm.brand.trim()) {
+        setBrands((prev) => Array.from(new Set([...prev, bulkForm.brand.trim()])));
+      }
+
+      alert(res?.data?.message || `✅ ${selectedProductIds.length} आइटम्स अपडेट हो गए!`);
+      setSelectedProductIds([]);
+    } catch (err) {
+      alert("Bulk अपडेट में समस्या आई: " + (err?.response?.data?.message || err.message));
+    } finally {
+      setBulkSaving(false);
+    }
+  };
+
   const inventoryColumns = [
+    {
+      header: (
+        <input
+          type="checkbox"
+          checked={filteredInventory.length > 0 && filteredInventory.every((p) => selectedProductIds.includes(String(p._id || p.id || "")))}
+          onChange={toggleSelectAllFiltered}
+          title="Select / Deselect All Filtered"
+          className="w-4 h-4 rounded border-gray-300 text-blue-600 cursor-pointer"
+        />
+      ),
+      cellClassName: "w-10 text-center",
+      cell: (row) => {
+        const rid = String(row._id || row.id || "");
+        return (
+          <input
+            type="checkbox"
+            checked={selectedProductIds.includes(rid)}
+            onChange={(e) => {
+              e.stopPropagation();
+              toggleSelectProduct(rid);
+            }}
+            onClick={(e) => e.stopPropagation()}
+            className="w-4 h-4 rounded border-gray-300 text-blue-600 cursor-pointer"
+          />
+        );
+      }
+    },
     {
       header: "Product",
       accessor: "name",
       cell: (row) => (
         <div className="flex items-center gap-2">
-          <Package className="text-blue-600" size={16} />
+          <Package className="text-blue-600 shrink-0" size={16} />
           <div>
             <p className="font-semibold text-gray-900 text-sm">{row.name}</p>
-            <p className="text-xs text-gray-500">{row.supplier}</p>
+            <div className="flex flex-wrap gap-1 mt-0.5">
+              {row.brand && row.brand.toLowerCase() !== "general" && (
+                <span className="text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200 px-1.5 py-0.2 rounded">
+                  🏷️ {row.brand}
+                </span>
+              )}
+              {(row.subCategory || row.group) && (
+                <span className="text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 px-1.5 py-0.2 rounded">
+                  📂 {row.subCategory || row.group}
+                </span>
+              )}
+              {row.supplier && <span className="text-xs text-gray-500">{row.supplier}</span>}
+            </div>
           </div>
         </div>
       ),
@@ -691,8 +837,16 @@ const InventoryPage = () => {
       ),
     },
     {
-      header: "Category",
-      accessor: "category",
+      header: "Category / Fields",
+      cell: (row) => (
+        <div className="text-xs space-y-0.5">
+          <p className="font-semibold text-gray-800">{row.category || "General"}</p>
+          {row.subCategory && <p className="text-[11px] text-indigo-700">Sub: {row.subCategory}</p>}
+          <p className={`text-[11px] ${row.brand && row.brand.toLowerCase() !== "general" ? "text-amber-700 font-semibold" : "text-gray-400"}`}>
+            Brand: {row.brand && row.brand.toLowerCase() !== "general" ? row.brand : "—"}
+          </p>
+        </div>
+      ),
     },
     {
       header: "Unit",
@@ -846,11 +1000,21 @@ const InventoryPage = () => {
     { id: "IN_STOCK", label: "All In Stock", icon: "✨", count: safeInventoryList.filter(p => (Number(p.currentStock) || 0) > 0).length },
   ];
 
+  // Dynamic Sub-Categories detection from real products
+  const subCategoryCounts = {};
+  safeInventoryList.forEach(p => {
+    const sc = String(p.subCategory || p.sub_category || p.group || '').trim();
+    if (sc) {
+      subCategoryCounts[sc] = (subCategoryCounts[sc] || 0) + 1;
+    }
+  });
+  const dynamicSubCategoriesList = Object.keys(subCategoryCounts).sort((a, b) => subCategoryCounts[b] - subCategoryCounts[a]);
+
   // Dynamic Brands detection from real products
   const brandCounts = {};
   safeInventoryList.forEach(p => {
     const b = String(typeof p.brand === 'string' ? p.brand : (p.brand?.name || '')).trim();
-    if (b) {
+    if (b && b.toLowerCase() !== 'general') {
       brandCounts[b] = (brandCounts[b] || 0) + 1;
     }
   });
@@ -1025,7 +1189,7 @@ const InventoryPage = () => {
       <div className="bg-white p-3 rounded-xl border border-gray-200 shadow-sm space-y-3">
         <div className="flex items-center justify-between">
           <span className="text-xs font-bold uppercase text-gray-500 tracking-wider">Category Quick Filters:</span>
-          <span className="text-xs text-blue-600 font-medium cursor-pointer hover:underline" onClick={() => { setSelectedCategoryFilter("ALL"); setSelectedBrandFilter("ALL"); setSearchTerm(""); }}>
+          <span className="text-xs text-blue-600 font-medium cursor-pointer hover:underline" onClick={() => { setSelectedCategoryFilter("ALL"); setSelectedSubCategoryFilter("ALL"); setSelectedBrandFilter("ALL"); setSearchTerm(""); setSearchParams({}); }}>
             Reset Filters
           </span>
         </div>
@@ -1064,6 +1228,21 @@ const InventoryPage = () => {
             />
           </div>
 
+          {/* Sub-Category Filter Dropdown */}
+          <div className="min-w-[180px]">
+            <select
+              value={selectedSubCategoryFilter}
+              onChange={(e) => setSelectedSubCategoryFilter(e.target.value)}
+              className="w-full py-2 px-3 border border-gray-300 rounded-lg text-sm bg-white text-gray-700 font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
+            >
+              <option value="ALL">All Sub-Categories ({dynamicSubCategoriesList.length})</option>
+              <option value="__EMPTY__">⚠️ बिना Sub-Category ({safeInventoryList.filter(p => !String(p.subCategory || '').trim()).length})</option>
+              {dynamicSubCategoriesList.map(sc => (
+                <option key={sc} value={sc}>{sc} ({subCategoryCounts[sc]})</option>
+              ))}
+            </select>
+          </div>
+
           {/* Brand Filter Dropdown */}
           <div className="min-w-[180px]">
             <select
@@ -1072,6 +1251,7 @@ const InventoryPage = () => {
               className="w-full py-2 px-3 border border-gray-300 rounded-lg text-sm bg-white text-gray-700 font-medium focus:outline-none focus:ring-2 focus:ring-blue-500"
             >
               <option value="ALL">All Brands ({dynamicBrandsList.length})</option>
+              <option value="__EMPTY__">⚠️ बिना Brand ({safeInventoryList.filter(p => !String(p.brand || '').trim() || String(p.brand || '').trim().toLowerCase() === 'general').length})</option>
               {dynamicBrandsList.map(b => (
                 <option key={b} value={b}>{b} ({brandCounts[b]})</option>
               ))}
@@ -1090,28 +1270,159 @@ const InventoryPage = () => {
         </div>
 
         {/* Stock Level Sub-Pills (Prevents cross-category mixing) */}
-        <div className="flex items-center gap-2 pt-1 border-t border-gray-100 flex-wrap">
-          <span className="text-xs font-bold text-gray-500 uppercase">Stock Level:</span>
-          {[
-            { id: "ALL", label: "All Items" },
-            { id: "IN_STOCK", label: "✨ In Stock Only (>0)" },
-            { id: "LOW_STOCK", label: "⚠️ Low Stock (<10)" },
-            { id: "OUT_OF_STOCK", label: "🚫 Out of Stock (0)" }
-          ].map(st => (
+        <div className="flex items-center justify-between gap-2 pt-2 border-t border-gray-100 flex-wrap">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-xs font-bold text-gray-500 uppercase">Stock Level:</span>
+            {[
+              { id: "ALL", label: "All Items" },
+              { id: "IN_STOCK", label: "✨ In Stock Only (>0)" },
+              { id: "LOW_STOCK", label: "⚠️ Low Stock (<10)" },
+              { id: "OUT_OF_STOCK", label: "🚫 Out of Stock (0)" }
+            ].map(st => (
+              <button
+                key={st.id}
+                onClick={() => setSelectedStockFilter(st.id)}
+                className={`px-3 py-1 rounded-full text-xs font-semibold transition ${
+                  selectedStockFilter === st.id
+                    ? 'bg-indigo-600 text-white shadow-xs'
+                    : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
+                }`}
+              >
+                {st.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2">
             <button
-              key={st.id}
-              onClick={() => setSelectedStockFilter(st.id)}
-              className={`px-3 py-1 rounded-full text-xs font-semibold transition ${
-                selectedStockFilter === st.id
-                  ? 'bg-indigo-600 text-white shadow-xs'
-                  : 'bg-gray-100 text-gray-600 hover:bg-gray-200'
-              }`}
+              type="button"
+              onClick={toggleSelectAllFiltered}
+              className="px-3 py-1.5 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 rounded-lg text-xs font-bold flex items-center gap-1.5 cursor-pointer"
             >
-              {st.label}
+              <CheckSquare size={14} />
+              <span>
+                {filteredInventory.length > 0 && filteredInventory.every((p) => selectedProductIds.includes(String(p._id || p.id || "")))
+                  ? `चयन हटाएं (${filteredInventory.length})`
+                  : `फ़िल्टर किए सभी चुनें (${filteredInventory.length})`}
+              </span>
             </button>
-          ))}
+            {selectedProductIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedProductIds([])}
+                className="px-2.5 py-1.5 text-xs font-bold text-rose-600 hover:bg-rose-50 rounded-lg"
+              >
+                Clear ({selectedProductIds.length})
+              </button>
+            )}
+          </div>
         </div>
       </div>
+
+      {/* 🛠️ BULK CATEGORY / SUB-CATEGORY / BRAND EDITOR PANEL */}
+      {selectedProductIds.length > 0 && (
+        <div className="bg-gradient-to-r from-indigo-50 via-blue-50 to-amber-50 border-2 border-indigo-300 rounded-2xl p-4 shadow-md space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-200 pb-2">
+            <div className="flex items-center gap-2">
+              <Layers className="text-indigo-600" size={20} />
+              <div>
+                <h3 className="text-sm font-black text-slate-900">
+                  Bulk एडिट: {selectedProductIds.length} चुने गए आइटम्स की Category / Sub-Category / Brand एक साथ बदलें
+                </h3>
+                <p className="text-xs text-slate-600">जिस फ़ील्ड को बदलना है उस पर टिक करें और नया नाम चुनें या टाइप करें (हटाने के लिए खाली छोड़ें)।</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={handleBulkUpdateFields}
+              disabled={bulkSaving}
+              className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs sm:text-sm font-black shadow transition cursor-pointer"
+            >
+              {bulkSaving ? "सेव हो रहा है..." : `✅ ${selectedProductIds.length} आइटम्स अपडेट करें`}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+            <div className="bg-white p-3 rounded-xl border border-indigo-200 space-y-1.5">
+              <label className="flex items-center gap-2 font-bold text-slate-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={bulkForm.applyCategory}
+                  onChange={(e) => setBulkForm(prev => ({ ...prev, applyCategory: e.target.checked }))}
+                  className="w-4 h-4 text-indigo-600 rounded"
+                />
+                <span>1. श्रेणी (Category) बदलें</span>
+              </label>
+              <input
+                type="text"
+                list="bulk-category-options"
+                disabled={!bulkForm.applyCategory}
+                value={bulkForm.category}
+                onChange={(e) => setBulkForm(prev => ({ ...prev, category: e.target.value }))}
+                placeholder="नई या मौजूदा श्रेणी चुनें/लिखें..."
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs font-semibold disabled:bg-gray-100"
+              />
+              <datalist id="bulk-category-options">
+                {Array.from(new Set([...(categories || []), ...sortedDistinctCats])).map((c) => (
+                  <option key={c} value={c} />
+                ))}
+              </datalist>
+            </div>
+
+            <div className="bg-white p-3 rounded-xl border border-indigo-200 space-y-1.5">
+              <label className="flex items-center gap-2 font-bold text-slate-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={bulkForm.applySubCategory}
+                  onChange={(e) => setBulkForm(prev => ({ ...prev, applySubCategory: e.target.checked }))}
+                  className="w-4 h-4 text-indigo-600 rounded"
+                />
+                <span>2. सब-कैटेगरी (Sub-Category) बदलें</span>
+              </label>
+              <input
+                type="text"
+                list="bulk-subcategory-options"
+                disabled={!bulkForm.applySubCategory}
+                value={bulkForm.subCategory}
+                onChange={(e) => setBulkForm(prev => ({ ...prev, subCategory: e.target.value }))}
+                placeholder="सब-कैटेगरी लिखें (खाली = हटाएं)..."
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs font-semibold disabled:bg-gray-100"
+              />
+              <datalist id="bulk-subcategory-options">
+                {Array.from(new Set([...(subCategories || []), ...dynamicSubCategoriesList])).map((sc) => (
+                  <option key={sc} value={sc} />
+                ))}
+              </datalist>
+            </div>
+
+            <div className="bg-white p-3 rounded-xl border border-amber-300 space-y-1.5">
+              <label className="flex items-center gap-2 font-bold text-slate-800 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={bulkForm.applyBrand}
+                  onChange={(e) => setBulkForm(prev => ({ ...prev, applyBrand: e.target.checked }))}
+                  className="w-4 h-4 text-amber-600 rounded"
+                />
+                <span>3. ब्रांड (Brand) बदलें / असाइन करें</span>
+              </label>
+              <input
+                type="text"
+                list="bulk-brand-options"
+                disabled={!bulkForm.applyBrand}
+                value={bulkForm.brand}
+                onChange={(e) => setBulkForm(prev => ({ ...prev, brand: e.target.value }))}
+                placeholder="उदा. Berger, Plasto, Florex, Arkaylite..."
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg text-xs font-semibold disabled:bg-gray-100"
+              />
+              <datalist id="bulk-brand-options">
+                {Array.from(new Set([...(brands || []), ...dynamicBrandsList])).filter((b) => b && b.toLowerCase() !== "general").map((b) => (
+                  <option key={b} value={b} />
+                ))}
+              </datalist>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Add Product Form */}
       {showForm && (
