@@ -52,6 +52,7 @@ contextBridge.exposeInMainWorld('electron', {
   on: (channel, func) => ipcRenderer.on(channel, (event, ...args) => func(...args)),
   openExternal: (url) => ipcRenderer.invoke('open-external', url),
   openDevTools: () => ipcRenderer.invoke('open-devtools'),
+  refocusWindow: () => ipcRenderer.invoke('refocus-window'),
   getAppVersion: () => ipcRenderer.invoke('get-app-version'),
   checkForUpdates: () => ipcRenderer.invoke('check-app-updates'),
   applyAppUpdate: () => ipcRenderer.invoke('download-app-update'),

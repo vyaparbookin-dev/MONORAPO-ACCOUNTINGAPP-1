@@ -63,7 +63,9 @@ export async function buildStatementPdfBuffer({
   openingBalance = 0,
   currentBalance = 0,
   siteFilter = "all",
-  periodLabel = "All Dates"
+  periodLabel = "All Dates",
+  includeItems = true,
+  includeBillPhotos = true
 }) {
   return new Promise((resolve, reject) => {
     try {
@@ -105,6 +107,13 @@ export async function buildStatementPdfBuffer({
         totalDebit += deb;
         totalCredit += cred;
         running += deb - cred;
+        const txItems = Array.isArray(tx.items)
+          ? tx.items.filter(it => it && (it.name || it.itemName || it.productName))
+          : [];
+        const imgs = Array.isArray(tx.billImageUrls) && tx.billImageUrls.length > 0
+          ? tx.billImageUrls
+          : (tx.billImageUrl ? [tx.billImageUrl] : []);
+        const photoCount = imgs.filter(Boolean).length;
         return {
           sn: idx + 1,
           date: formatDateDmy(tx.date || tx.createdAt),
@@ -113,9 +122,12 @@ export async function buildStatementPdfBuffer({
           details: toPdfSafeText(tx.details || (deb > 0 ? "Bill / Debit" : "Payment / Credit")).slice(0, 48),
           debit: deb,
           credit: cred,
-          balance: running
+          balance: running,
+          items: txItems,
+          photoCount
         };
       });
+      const totalAttachedPhotos = computedRows.reduce((s, r) => s + (r.photoCount || 0), 0);
 
       const finalBal =
         computedRows.length > 0
@@ -202,6 +214,37 @@ export async function buildStatementPdfBuffer({
 
           doc.moveTo(36, y + 19).lineTo(559, y + 19).strokeColor("#e2e8f0").lineWidth(0.5).stroke();
           y += 19;
+
+          if (includeItems && r.items.length > 0) {
+            for (const it of r.items) {
+              if (y + 13 > bottomLimit) {
+                doc.addPage();
+                y = drawTableHeader(40);
+              }
+              const iName = toPdfSafeText(it.name || it.itemName || it.productName || "Item").slice(0, 34);
+              const iQty = Number(it.quantity ?? it.qty ?? 1);
+              const iUnit = toPdfSafeText(it.unit || "");
+              const iRate = Number(it.rate ?? it.price ?? 0);
+              const iTotal = Number(it.total ?? it.amount ?? (iQty * iRate));
+              const qtyPart = `${iQty}${iUnit && iUnit !== "-" ? " " + iUnit : ""}${iRate > 0 ? " x " + formatInr(iRate) : ""}`;
+              doc.rect(36, y, 523, 12).fill("#f8fafc");
+              doc.font("Helvetica").fontSize(6.8).fillColor("#475569");
+              doc.text(`- ${iName} (${qtyPart})`, cols.details.x + 4, y + 2.5, { width: cols.details.w - 4, lineBreak: false });
+              if (iTotal > 0) {
+                doc.text(formatInr(iTotal), cols.debit.x, y + 2.5, { width: cols.debit.w, align: "right" });
+              }
+              y += 12;
+            }
+          }
+          if (includeBillPhotos && r.photoCount > 0) {
+            if (y + 12 > bottomLimit) {
+              doc.addPage();
+              y = drawTableHeader(40);
+            }
+            doc.font("Helvetica-Oblique").fontSize(6.6).fillColor("#0369a1");
+            doc.text(`[${r.photoCount} Bill Photo(s) Attached — see online statement link below]`, cols.details.x + 4, y + 2, { width: cols.details.w + 120, lineBreak: false });
+            y += 11;
+          }
         }
       }
 
@@ -219,8 +262,12 @@ export async function buildStatementPdfBuffer({
 
       // Footer
       y += 32;
-      doc.font("Helvetica").fontSize(8).fillColor("#475569").text(
-        `${upiId && upiId !== "-" ? `UPI Payment ID: ${upiId}  |  ` : ""}Computer-generated Statement of Account - ${shopName}`,
+      const pId = String(party?._id || party?.id || "").trim();
+      const onlineUrlNote = (includeBillPhotos && totalAttachedPhotos > 0 && pId)
+        ? `Attached Bill Photos (${totalAttachedPhotos}): https://monorapo-accountingapp-1-web.vercel.app/statement/${pId}   |   `
+        : "";
+      doc.font("Helvetica").fontSize(7.5).fillColor("#475569").text(
+        `${onlineUrlNote}${upiId && upiId !== "-" ? `UPI Payment ID: ${upiId}  |  ` : ""}Computer-generated Statement of Account - ${shopName}`,
         36,
         y,
         { width: 523, align: "center" }

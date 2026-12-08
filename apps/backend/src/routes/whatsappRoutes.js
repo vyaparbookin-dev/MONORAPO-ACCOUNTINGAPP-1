@@ -125,7 +125,9 @@ router.post("/statement-pdf", async (req, res) => {
       openingBalance = 0,
       currentBalance = 0,
       siteFilter = "all",
-      periodLabel = "All Dates"
+      periodLabel = "All Dates",
+      includeItems = true,
+      includeBillPhotos = true
     } = req.body || {};
 
     const resolvedCompany = company || (await Company.findById(req.companyId).lean().catch(() => null)) || {};
@@ -136,7 +138,9 @@ router.post("/statement-pdf", async (req, res) => {
       openingBalance,
       currentBalance,
       siteFilter,
-      periodLabel
+      periodLabel,
+      includeItems,
+      includeBillPhotos
     });
 
     const safeName = String(party?.name || "Statement").replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 40) || "Statement";
@@ -166,7 +170,9 @@ router.post("/send-statement-pdf", async (req, res) => {
       currentBalance = 0,
       siteFilter = "all",
       periodLabel = "All Dates",
-      recipientName
+      recipientName,
+      includeItems = true,
+      includeBillPhotos = true
     } = req.body || {};
 
     if (!toMobile) {
@@ -181,7 +187,9 @@ router.post("/send-statement-pdf", async (req, res) => {
       openingBalance,
       currentBalance,
       siteFilter,
-      periodLabel
+      periodLabel,
+      includeItems,
+      includeBillPhotos
     });
 
     const safeName = String(party?.name || recipientName || "Statement").replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 40) || "Statement";

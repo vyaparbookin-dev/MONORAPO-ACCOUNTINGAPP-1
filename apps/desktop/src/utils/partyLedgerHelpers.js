@@ -399,3 +399,190 @@ export const exportPartiesListExcelOrPrint = ({
   const vSlug = String(villageLabel || 'All').replace(/[^a-zA-Z0-9\u0900-\u097F_-]/g, '_').slice(0, 24);
   XLSX.writeFile(wb, `Parties_${tag}_${vSlug}_${new Date().toISOString().slice(0, 10)}.xlsx`);
 };
+
+
+/**
+ * Group a sorted list of parties under their normalized Village/City headings,
+ * computing total parties, collect/pay totals, and min-max aging span per village.
+ */
+export const buildVillageGroupedParties = (list = []) => {
+  const map = new Map();
+  (list || []).forEach((p) => {
+    const rawVillage = getPartyVillageLabel(p, 'अन्य / शहर दर्ज नहीं');
+    const key = rawVillage.toLowerCase();
+    if (!map.has(key)) {
+      map.set(key, {
+        village: rawVillage,
+        totalParties: 0,
+        dueParties: 0,
+        payParties: 0,
+        settledParties: 0,
+        totalToCollect: 0,
+        totalToPay: 0,
+        netBalance: 0,
+        minDaysOld: Infinity,
+        maxDaysOld: 0,
+        parties: []
+      });
+    }
+    const grp = map.get(key);
+    const bal = getPartyNetBalance(p);
+    const days = bal !== 0 ? getPartyDaysOld(p) : 0;
+    grp.totalParties += 1;
+    if (bal > 0.01) {
+      grp.dueParties += 1;
+      grp.totalToCollect += bal;
+    } else if (bal < -0.01) {
+      grp.payParties += 1;
+      grp.totalToPay += Math.abs(bal);
+    } else {
+      grp.settledParties += 1;
+    }
+    grp.netBalance += bal;
+    if (bal !== 0) {
+      if (days < grp.minDaysOld) grp.minDaysOld = days;
+      if (days > grp.maxDaysOld) grp.maxDaysOld = days;
+    }
+    grp.parties.push(p);
+  });
+
+  return Array.from(map.values())
+    .map(g => ({ ...g, minDaysOld: g.minDaysOld === Infinity ? 0 : g.minDaysOld }))
+    .sort((a, b) => b.totalToCollect - a.totalToCollect || b.totalParties - a.totalParties);
+};
+
+/**
+ * Format or print Village-Grouped Party List (1 Village or All Villages;
+ * Only Balance or Detailed mode). Returns shareable WhatsApp text when action === 'whatsapp'.
+ */
+export const exportVillageGroupedHtmlOrWhatsApp = ({
+  groups = [],
+  mode = 'balance',
+  showDetailsInline = true,
+  scopeLabel = 'सभी गाँव / शहर',
+  shopName = 'गणेश हार्डवेयर (Ganesh Hardware)',
+  action = 'print'
+}) => {
+  const safeGroups = Array.isArray(groups) ? groups : [];
+  const isDetailed = mode === 'detailed' || showDetailsInline;
+  const totalPartiesAll = safeGroups.reduce((s, g) => s + (g.totalParties || 0), 0);
+  const totalCollectAll = safeGroups.reduce((s, g) => s + (g.totalToCollect || 0), 0);
+  const totalPayAll = safeGroups.reduce((s, g) => s + (g.totalToPay || 0), 0);
+
+  if (action === 'whatsapp') {
+    let text = `🏢 *${shopName}*\n` +
+      `🏘️ *गाँव-वार पार्टी हिसाब (${mode === 'detailed' ? 'विस्तृत / Detailed' : 'केवल बैलेंस'})*\n` +
+      `📍 क्षेत्र: *${scopeLabel}* | 👥 पार्टियां: *${totalPartiesAll}*\n` +
+      `🟢 कुल लेने हैं: *₹${Math.round(totalCollectAll).toLocaleString('en-IN')}*` +
+      (totalPayAll > 0 ? ` | 🔴 देने हैं: *₹${Math.round(totalPayAll).toLocaleString('en-IN')}*` : '') +
+      `\n📅 दिनांक: ${new Date().toLocaleDateString('hi-IN')}\n` +
+      `━━━━━━━━━━━━━━━━━━━━━\n`;
+
+    safeGroups.forEach((g) => {
+      text += `\n🏘️ *${g.village}* (${g.totalParties} पार्टियां • लेने हैं: *₹${Math.round(g.totalToCollect).toLocaleString('en-IN')}*`;
+      if (g.maxDaysOld > 0) text += ` • ⏳ ${g.minDaysOld}–${g.maxDaysOld} दिन`;
+      text += `)\n`;
+      g.parties.forEach((p, idx) => {
+        const bal = getPartyNetBalance(p);
+        const days = bal !== 0 ? getPartyDaysOld(p) : 0;
+        const phone = p.mobileNumber || p.phone || '';
+        const addr = p.address && String(p.address).trim().toLowerCase() !== 'local' && p.address !== g.village ? p.address : '';
+        const balLabel = bal > 0.01
+          ? `₹${Math.round(bal).toLocaleString('en-IN')} लेने`
+          : bal < -0.01
+            ? `₹${Math.round(Math.abs(bal)).toLocaleString('en-IN')} देने`
+            : '₹0 चुकता';
+        const ageStr = bal !== 0 ? (days > 0 ? ` (${days} दिन)` : ' (आज)') : '';
+        text += `${idx + 1}. *${p.partyName || p.name || '-'}* — *${balLabel}*${ageStr}\n`;
+        if (isDetailed) {
+          const detParts = [
+            phone ? `📞 ${phone}` : '',
+            addr ? `📍 ${addr}` : '',
+            p.notes ? `📝 ${p.notes}` : ''
+          ].filter(Boolean);
+          if (detParts.length > 0) text += `   _${detParts.join(' | ')}_\n`;
+        }
+      });
+    });
+    return text.trim();
+  }
+
+  const win = window.open('', '_blank', 'width=980,height=740');
+  if (!win) return '';
+
+  const sectionsHtml = safeGroups.map((g) => {
+    const rowsHtml = g.parties.map((p, idx) => {
+      const bal = getPartyNetBalance(p);
+      const days = bal !== 0 ? getPartyDaysOld(p) : 0;
+      const phone = p.mobileNumber || p.phone || '-';
+      const addr = p.address && String(p.address).trim().toLowerCase() !== 'local' ? p.address : '-';
+      const balColor = bal > 0.01 ? '#047857' : bal < -0.01 ? '#be123c' : '#475569';
+      const statusTxt = bal > 0.01 ? 'लेने हैं' : bal < -0.01 ? 'देने हैं' : 'चुकता (₹0)';
+      const detailsParts = [
+        p.notes ? `नोट्स: ${p.notes}` : '',
+        p.profession ? `काम: ${p.profession}` : '',
+        p.openingBalanceDate ? `प्रारंभ: ${new Date(p.openingBalanceDate).toLocaleDateString('hi-IN')}` : ''
+      ].filter(Boolean).join(' • ');
+
+      return `<tr>
+        <td style="text-align:center;width:34px;">${idx + 1}</td>
+        <td>
+          <b>${p.partyName || p.name || '-'}</b>
+          ${isDetailed && detailsParts ? `<div style="font-size:10px;color:#475569;margin-top:2px;">${detailsParts}</div>` : ''}
+        </td>
+        ${isDetailed ? `<td>${phone}</td><td>${addr}</td>` : ''}
+        <td style="text-align:center;">${bal !== 0 ? `${days} दिन` : '-'}</td>
+        <td style="text-align:right;font-weight:bold;color:${balColor};">${bal < 0 ? '-' : ''}₹${Math.round(Math.abs(bal)).toLocaleString('en-IN')}</td>
+        <td style="text-align:center;">${statusTxt}</td>
+      </tr>`;
+    }).join('');
+
+    return `
+      <div class="village-block">
+        <div class="village-header">
+          <span>🏘️ <b>${g.village}</b> (${g.totalParties} पार्टियां • ⏳ ${g.minDaysOld}–${g.maxDaysOld} दिन पुराना)</span>
+          <span>लेने हैं: <b style="color:#047857;">₹${Math.round(g.totalToCollect).toLocaleString('en-IN')}</b>${g.totalToPay > 0 ? ` &nbsp;|&nbsp; देने हैं: <b style="color:#be123c;">₹${Math.round(g.totalToPay).toLocaleString('en-IN')}</b>` : ''}</span>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>#</th>
+              <th>पार्टी का नाम</th>
+              ${isDetailed ? '<th>मोबाइल</th><th>पूरा पता / विवरण</th>' : ''}
+              <th style="text-align:center;">कितना पुराना</th>
+              <th style="text-align:right;">बकाया राशि (₹)</th>
+              <th style="text-align:center;">स्थिति</th>
+            </tr>
+          </thead>
+          <tbody>${rowsHtml}</tbody>
+        </table>
+      </div>
+    `;
+  }).join('');
+
+  win.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>${scopeLabel} — गाँव-वार हिसाब</title>
+    <style>
+      body{font-family:Arial,sans-serif;padding:18px;color:#0f172a;font-size:12px}
+      h2{margin:0 0 4px}
+      .meta{color:#475569;font-size:11px;margin-bottom:12px}
+      .summary{display:flex;gap:12px;margin-bottom:14px;flex-wrap:wrap}
+      .pill{border:1px solid #cbd5e1;border-radius:8px;padding:6px 12px;background:#f8fafc}
+      .village-block{margin-bottom:16px;break-inside:avoid-page}
+      .village-header{background:#e0e7ff;color:#1e1b4b;padding:7px 10px;border:1px solid #c7d2fe;border-bottom:none;border-radius:6px 6px 0 0;display:flex;justify-content:space-between;font-size:12px}
+      table{width:100%;border-collapse:collapse;font-size:11px}
+      th,td{border:1px solid #cbd5e1;padding:5px 8px;text-align:left}
+      th{background:#f1f5f9;font-weight:bold}
+      @media print{body{padding:8px}}
+    </style></head><body>
+    <h2>${shopName} — गाँव-वार पार्टी सूची (${isDetailed ? 'विस्तृत / Detailed' : 'केवल बैलेंस'})</h2>
+    <div class="meta">क्षेत्र: <b>${scopeLabel}</b> | कुल गाँव: <b>${safeGroups.length}</b> | कुल पार्टियां: <b>${totalPartiesAll}</b> | दिनांक: <b>${new Date().toLocaleDateString('hi-IN')}</b></div>
+    <div class="summary">
+      <div class="pill">कुल लेने हैं: <b style="color:#047857;">₹${Math.round(totalCollectAll).toLocaleString('en-IN')}</b></div>
+      <div class="pill">कुल देने हैं: <b style="color:#be123c;">₹${Math.round(totalPayAll).toLocaleString('en-IN')}</b></div>
+    </div>
+    ${sectionsHtml}
+    <script>window.onload=function(){setTimeout(function(){window.print();},250);}</script>
+  </body></html>`);
+  win.document.close();
+  return 'printed';
+};

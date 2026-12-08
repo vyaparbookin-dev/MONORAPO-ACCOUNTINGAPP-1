@@ -116,6 +116,18 @@ function createWindow() {
     return true;
   });
 
+  // Restore Chromium WebContents keyboard focus after native confirm/print dialogs on Windows
+  ipcMain.handle('refocus-window', () => {
+    try {
+      if (win && !win.isDestroyed()) {
+        if (win.isMinimized()) win.restore();
+        win.focus();
+        win.webContents.focus();
+      }
+    } catch (e) {}
+    return true;
+  });
+
   // Determine local dist/index.html path
   const distIndexPath = path.join(__dirname, 'dist', 'index.html');
   const distExists = fs.existsSync(distIndexPath);

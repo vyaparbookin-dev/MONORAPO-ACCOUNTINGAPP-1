@@ -11,10 +11,13 @@ import { useCompany } from '../../contexts/CompanyContext';
 import { downloadOrPrintA4Statement } from '../../utils/statementPdfGenerator';
 import {
   getPartyVillageLabel,
+  getPartyNetBalance,
   matchesPartyDateFilter,
   sortPartiesByMode,
   buildCityWiseSummary,
+  buildVillageGroupedParties,
   exportPartiesListExcelOrPrint,
+  exportVillageGroupedHtmlOrWhatsApp,
   getPartyDaysOld
 } from '../../utils/partyLedgerHelpers';
 
@@ -607,7 +610,9 @@ export default function PartiesPage() {
       openingBalance: statementData?.openingBalance ?? statementParty?.openingBalance ?? 0,
       currentBalance: statementData?.currentBalance ?? statementParty?.currentBalance ?? 0,
       siteFilter: statementSiteFilter,
-      periodLabel: statementPeriodFilter === 'all' ? 'All Dates' : statementPeriodFilter
+      periodLabel: statementPeriodFilter === 'all' ? 'All Dates' : statementPeriodFilter,
+      includeItems: statementDetailedItems,
+      includeBillPhotos: statementDetailedItems
     };
 
     setPdfSharing(true);
@@ -680,7 +685,9 @@ export default function PartiesPage() {
       company: stData?.company || selectedCompany,
       transactions: txs,
       openingBalance: stData?.openingBalance ?? quickShareParty?.openingBalance ?? 0,
-      currentBalance: stData?.currentBalance ?? quickShareParty?.currentBalance ?? quickShareParty?.balance ?? 0
+      currentBalance: stData?.currentBalance ?? quickShareParty?.currentBalance ?? quickShareParty?.balance ?? 0,
+      includeItems: true,
+      includeBillPhotos: true
     };
 
     setPdfSharing(true);
@@ -982,6 +989,10 @@ export default function PartiesPage() {
   const [partyDateStart, setPartyDateStart] = useState('');
   const [partyDateEnd, setPartyDateEnd] = useState('');
   const [showCitySummaryHub, setShowCitySummaryHub] = useState(false);
+  const [partyViewMode, setPartyViewMode] = useState('flat'); // 'flat' | 'village_grouped'
+  const [groupedListMode, setGroupedListMode] = useState('balance'); // 'balance' | 'detailed'
+  const [showGroupedDetails, setShowGroupedDetails] = useState(true);
+  const [statementDetailedItems, setStatementDetailedItems] = useState(true);
 
   const [formData, setFormData] = useState({
     name: '',
@@ -2951,6 +2962,20 @@ export default function PartiesPage() {
         const agingStr = deb > 0 ? ` (⏳ ${daysAgo} दिन से बकाया)` : ` (✅ जमा)`;
 
         text += `${i + 1}. [${dStr}] ${desc}${siteStr}: *${amtStr}*${agingStr}\n`;
+        if (statementDetailedItems && Array.isArray(t.items) && t.items.length > 0) {
+          t.items.slice(0, 12).forEach((it) => {
+            const iName = it?.name || it?.itemName || it?.productName || 'आइटम';
+            const iQty = Number(it?.quantity ?? it?.qty ?? 1);
+            const iUnit = it?.unit || '';
+            const iRate = Number(it?.rate ?? it?.price ?? 0);
+            const iTotal = Number(it?.total ?? it?.amount ?? (iQty * iRate));
+            text += `   • ${iName} (${iQty}${iUnit ? ' ' + iUnit : ''}${iRate > 0 ? ' × ₹' + iRate.toLocaleString('en-IN') : ''})${iTotal > 0 ? ` = ₹${iTotal.toLocaleString('en-IN')}` : ''}\n`;
+          });
+        }
+        const photoCount = (Array.isArray(t.billImageUrls) && t.billImageUrls.length > 0) ? t.billImageUrls.filter(Boolean).length : (t.billImageUrl ? 1 : 0);
+        if (statementDetailedItems && photoCount > 0) {
+          text += `   📷 _बिल पर्ची/फ़ोटो संलग्न (${photoCount} इमेज — नीचे ऑनलाइन लिंक में देखें)_\n`;
+        }
       });
       if (txs.length > 30) {
         text += `\n*(कुल ${txs.length} में से हालिया 30 बिल ऊपर दिए गए हैं)*\n`;
@@ -3273,6 +3298,8 @@ export default function PartiesPage() {
     return sortPartiesByMode(vilFiltered, partySortOrder);
   }, [partiesMatchingTypeAndDate, villageFilter, partySortOrder]);
 
+  const villageGroupedParties = useMemo(() => buildVillageGroupedParties(filteredParties), [filteredParties]);
+
   useEffect(() => {
     const updateWidth = () => {
       if (tableElementRef.current) {
@@ -3287,6 +3314,7 @@ export default function PartiesPage() {
   // Restore Chromium window focus when opening Add/Edit modals in Windows Electron
   useEffect(() => {
     if (!showModal && !showEditModal) return;
+    try { window.electron?.refocusWindow?.(); } catch (e) {}
     const t = setTimeout(() => {
       try { window.focus?.(); } catch (e) {}
       const target = showEditModal ? editNameInputRef.current : addNameInputRef.current;
@@ -3394,11 +3422,11 @@ export default function PartiesPage() {
               <Share2 size={14} /> <span>📤 खाता शेयर करें</span>
             </button>
             <button
-              onClick={() => downloadOrPrintA4Statement(statementParty, statementData, filteredStatementTransactions, selectedCompany)}
+              onClick={() => downloadOrPrintA4Statement(statementParty, statementData, filteredStatementTransactions, selectedCompany, { includeItems: statementDetailedItems, includeBillPhotos: statementDetailedItems })}
               className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black rounded-xl flex items-center gap-1.5 shadow-md cursor-pointer transition active:scale-95"
               title="A4 साइज में आधिकारिक खाता विवरण PDF डाउनलोड या प्रिंट करें"
             >
-              <Download size={14} /> <span>📄 A4 PDF डाउनलोड</span>
+              <Download size={14} /> <span>📄 A4 PDF {statementDetailedItems ? '(विस्तृत)' : ''}</span>
             </button>
             <button
               onClick={() => handleOpenEdit(statementParty)}
@@ -3648,8 +3676,31 @@ export default function PartiesPage() {
             )}
           </div>
 
-          <div className="text-[11px] font-bold text-slate-500 ml-auto">
-            प्रदर्शित प्रविष्टियाँ: <span className="text-indigo-700 font-black text-xs">{filteredStatementTransactions.length}</span> / {statementData?.transactions?.length || 0}
+          <div className="flex items-center gap-2 ml-auto flex-wrap">
+            <div className="inline-flex bg-slate-100 p-0.5 rounded-xl border border-slate-200">
+              <button
+                type="button"
+                onClick={() => setStatementDetailedItems(true)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer transition ${
+                  statementDetailedItems ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+                title="हर बिल के अंदर के सारे Items व बिल फ़ोटो स्टेटमेंट और PDF में दिखाएं"
+              >
+                📋 विस्तृत (Items + फ़ोटो)
+              </button>
+              <button
+                type="button"
+                onClick={() => setStatementDetailedItems(false)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer transition ${
+                  !statementDetailedItems ? 'bg-slate-700 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                📄 संक्षिप्त
+              </button>
+            </div>
+            <div className="text-[11px] font-bold text-slate-500">
+              प्रदर्शित प्रविष्टियाँ: <span className="text-indigo-700 font-black text-xs">{filteredStatementTransactions.length}</span> / {statementData?.transactions?.length || 0}
+            </div>
           </div>
         </div>
 
@@ -3804,11 +3855,28 @@ export default function PartiesPage() {
                             return <span className="text-slate-400 text-[10px]">{daysAgo} दिन</span>;
                           })()}
                         </td>
-                        <td className="px-3 py-2.5 text-slate-600 max-w-[180px] lg:max-w-[260px]" title={tx.details || ''}>
-                          <div className="truncate font-medium">{tx.details || '-'}</div>
+                        <td className="px-3 py-2.5 text-slate-600 max-w-[200px] lg:max-w-[300px]" title={tx.details || ''}>
+                          <div className="font-medium break-words">{tx.details || '-'}</div>
                           {(tx.bookNo || tx.pageNo) && (
                             <div className="mt-0.5 inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.2 rounded">
                               📖 बुक #{tx.bookNo || '-'}{tx.pageNo ? `, पेज #${tx.pageNo}` : ''}
+                            </div>
+                          )}
+                          {statementDetailedItems && Array.isArray(tx.items) && tx.items.length > 0 && (
+                            <div className="mt-1 p-1.5 bg-slate-50 border-l-2 border-indigo-500 rounded text-[10px] space-y-0.5">
+                              {tx.items.map((it, iIdx) => {
+                                const iName = it?.name || it?.itemName || it?.productName || `आइटम #${iIdx + 1}`;
+                                const iQty = Number(it?.quantity ?? it?.qty ?? 1);
+                                const iUnit = it?.unit || '';
+                                const iRate = Number(it?.rate ?? it?.price ?? 0);
+                                const iTotal = Number(it?.total ?? it?.amount ?? (iQty * iRate));
+                                return (
+                                  <div key={iIdx} className="flex justify-between gap-2 text-slate-700">
+                                    <span className="truncate">• <b>{iName}</b> ({iQty}{iUnit ? ' ' + iUnit : ''}{iRate > 0 ? ` × ₹${iRate.toLocaleString('en-IN')}` : ''})</span>
+                                    {iTotal > 0 && <span className="font-bold shrink-0">₹{iTotal.toLocaleString('en-IN')}</span>}
+                                  </div>
+                                );
+                              })}
                             </div>
                           )}
                         </td>
@@ -4669,6 +4737,27 @@ export default function PartiesPage() {
           {/* City/Village Summary Strip + Detailed vs Only-Balance Export Buttons */}
           <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
+              <div className="inline-flex bg-slate-100 p-0.5 rounded-xl border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setPartyViewMode('flat')}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer transition ${
+                    partyViewMode === 'flat' ? 'bg-slate-800 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  📋 सामान्य लिस्ट
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPartyViewMode('village_grouped')}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer transition ${
+                    partyViewMode === 'village_grouped' ? 'bg-indigo-700 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                  title="हर गाँव के नीचे उसकी सारी पार्टियां, बकाया व कितना पुराना है — प्रिंट व शेयर सहित"
+                >
+                  🏘️ गाँव-वार ग्रुप ({villageGroupedParties.length})
+                </button>
+              </div>
               <button
                 type="button"
                 onClick={() => setShowCitySummaryHub(prev => !prev)}
@@ -4892,6 +4981,199 @@ export default function PartiesPage() {
             onScroll={() => syncTableHorizontalScroll('main')}
             className="overflow-auto max-h-[70vh]"
           >
+            {partyViewMode === 'village_grouped' ? (
+              <div className="p-4 space-y-4">
+                {/* Village-Grouped Controls Bar: Only-Balance vs Detailed, Inline Details, Print & WhatsApp Share */}
+                <div className="bg-indigo-50/70 border border-indigo-200 rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="inline-flex bg-white p-0.5 rounded-xl border border-indigo-200">
+                      <button
+                        type="button"
+                        onClick={() => setGroupedListMode('balance')}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-extrabold cursor-pointer ${
+                          groupedListMode === 'balance' ? 'bg-teal-700 text-white' : 'text-slate-600'
+                        }`}
+                      >
+                        💰 केवल नाम व बैलेंस
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setGroupedListMode('detailed')}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-extrabold cursor-pointer ${
+                          groupedListMode === 'detailed' ? 'bg-indigo-700 text-white' : 'text-slate-600'
+                        }`}
+                      >
+                        📋 पूरा Detailed
+                      </button>
+                    </div>
+                    <label className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-950 bg-white px-2.5 py-1.5 rounded-xl border border-indigo-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={showGroupedDetails}
+                        onChange={(e) => setShowGroupedDetails(e.target.checked)}
+                        className="accent-indigo-600"
+                      />
+                      <span>📝 Details / पता / नोट्स भी दिखाएं</span>
+                    </label>
+                    <span className="text-xs font-bold text-slate-700">
+                      {villageFilter === 'all' ? `सभी ${villageGroupedParties.length} गाँव (${filteredParties.length} पार्टियां)` : `चयनित गाँव: ${villageFilter} (${filteredParties.length} पार्टियां)`}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => exportVillageGroupedHtmlOrWhatsApp({
+                        groups: villageGroupedParties,
+                        mode: groupedListMode,
+                        showDetailsInline: showGroupedDetails,
+                        scopeLabel: villageFilter === 'all' ? 'सभी गाँव / शहर' : villageFilter,
+                        shopName: selectedCompany?.name || 'गणेश हार्डवेयर',
+                        action: 'print'
+                      })}
+                      className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold cursor-pointer flex items-center gap-1.5"
+                    >
+                      <Printer size={13} /> {villageFilter === 'all' ? 'सभी गाँव Print / PDF' : `${villageFilter} Print / PDF`}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const msg = exportVillageGroupedHtmlOrWhatsApp({
+                          groups: villageGroupedParties,
+                          mode: groupedListMode,
+                          showDetailsInline: showGroupedDetails,
+                          scopeLabel: villageFilter === 'all' ? 'सभी गाँव / शहर' : villageFilter,
+                          shopName: selectedCompany?.name || 'गणेश हार्डवेयर',
+                          action: 'whatsapp'
+                        });
+                        openWhatsAppDirectly('', msg);
+                        showNonBlockingToast('📲 गाँव-वार लिस्ट WhatsApp व क्लिपबोर्ड पर तैयार है!');
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-[#25D366] hover:bg-green-600 text-white text-xs font-bold cursor-pointer flex items-center gap-1.5"
+                    >
+                      <Share2 size={13} /> WhatsApp Share
+                    </button>
+                  </div>
+                </div>
+
+                {villageGroupedParties.length === 0 ? (
+                  <div className="text-center py-10 text-gray-400">कोई पार्टी नहीं मिली।</div>
+                ) : (
+                  villageGroupedParties.map((grp) => (
+                    <div key={grp.village} className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
+                      <div className="bg-gradient-to-r from-indigo-50 to-slate-50 px-4 py-3 border-b border-indigo-100 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="font-black text-sm text-indigo-950">🏘️ {grp.village}</span>
+                          <span className="px-2 py-0.5 bg-indigo-100 text-indigo-800 rounded-full text-xs font-extrabold">
+                            {grp.totalParties} पार्टियां
+                          </span>
+                          <span className="px-2 py-0.5 bg-amber-100 text-amber-800 rounded-full text-[11px] font-bold">
+                            ⏳ {grp.minDaysOld}–{grp.maxDaysOld} दिन पुराना
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-xs font-black text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-xl">
+                            कुल लेने हैं: ₹{Math.round(grp.totalToCollect).toLocaleString('en-IN')}
+                          </span>
+                          {grp.totalToPay > 0 && (
+                            <span className="text-xs font-black text-rose-700 bg-rose-50 border border-rose-200 px-2.5 py-1 rounded-xl">
+                              देने हैं: ₹{Math.round(grp.totalToPay).toLocaleString('en-IN')}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => exportVillageGroupedHtmlOrWhatsApp({
+                              groups: [grp],
+                              mode: groupedListMode,
+                              showDetailsInline: showGroupedDetails,
+                              scopeLabel: grp.village,
+                              shopName: selectedCompany?.name || 'गणेश हार्डवेयर',
+                              action: 'print'
+                            })}
+                            className="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-lg text-[11px] font-bold cursor-pointer flex items-center gap-1"
+                          >
+                            <Printer size={12} /> Print
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const msg = exportVillageGroupedHtmlOrWhatsApp({
+                                groups: [grp],
+                                mode: groupedListMode,
+                                showDetailsInline: showGroupedDetails,
+                                scopeLabel: grp.village,
+                                shopName: selectedCompany?.name || 'गणेश हार्डवेयर',
+                                action: 'whatsapp'
+                              });
+                              openWhatsAppDirectly('', msg);
+                              showNonBlockingToast(`📲 ${grp.village} की लिस्ट WhatsApp के लिए तैयार है!`);
+                            }}
+                            className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold cursor-pointer flex items-center gap-1"
+                          >
+                            <Share2 size={12} /> Share
+                          </button>
+                        </div>
+                      </div>
+                      <div className="divide-y divide-slate-100">
+                        {grp.parties.map((p, idx) => {
+                          const pId = p._id || p.id;
+                          const bal = getPartyNetBalance(p);
+                          const isSupplier = (p.partyType || p.type) === 'supplier';
+                          const daysOld = bal !== 0 ? getPartyDaysOld(p) : 0;
+                          const phone = p.mobileNumber || p.phone || '';
+                          const addr = p.address && String(p.address).trim().toLowerCase() !== 'local' && p.address !== grp.village ? p.address : '';
+                          const showDet = groupedListMode === 'detailed' || showGroupedDetails;
+                          return (
+                            <div
+                              key={pId || idx}
+                              onClick={() => handleOpenStatement(p)}
+                              className="px-4 py-2.5 hover:bg-indigo-50/40 cursor-pointer flex items-center justify-between gap-3 transition"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="text-xs font-mono text-slate-400 w-6">{idx + 1}.</span>
+                                  <span className="font-extrabold text-sm text-slate-900">{p.name}</span>
+                                  {bal !== 0 && (
+                                    <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
+                                      ⏳ {daysOld > 0 ? `${daysOld} दिन पुराना` : 'आज का'}
+                                    </span>
+                                  )}
+                                </div>
+                                {showDet && (
+                                  <div className="text-[11px] text-slate-500 pl-8 flex items-center gap-3 flex-wrap mt-0.5">
+                                    {phone && <span>📞 {phone}</span>}
+                                    {addr && <span>📍 {addr}</span>}
+                                    {p.notes && <span>📝 {p.notes}</span>}
+                                    {p.openingBalanceDate && <span>📅 प्रारंभ: {new Date(p.openingBalanceDate).toLocaleDateString('hi-IN')}</span>}
+                                  </div>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <div className="text-right">
+                                  <div className={`font-black text-sm ${bal > 0 ? 'text-emerald-700' : bal < 0 ? 'text-rose-600' : 'text-slate-500'}`}>
+                                    {bal < 0 ? `- ₹${Math.abs(bal).toLocaleString('en-IN')}` : `₹${bal.toLocaleString('en-IN')}`}
+                                  </div>
+                                  <span className="text-[10px] font-bold text-slate-500">
+                                    {bal > 0 ? (isSupplier ? 'एडवांस' : 'लेने हैं') : bal < 0 ? (isSupplier ? 'देने हैं' : 'अग्रिम') : 'चुकता'}
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={(e) => { e.stopPropagation(); handleOpenStatement(p); }}
+                                  className="px-2 py-1 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 rounded-lg text-[11px] font-bold cursor-pointer"
+                                >
+                                  लेजर
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            ) : (
             <table ref={tableElementRef} className="w-full text-left text-sm text-gray-600">
               <thead className="bg-gray-100 text-gray-700 uppercase font-semibold text-xs border-b sticky top-0 z-20 shadow-2xs">
                 <tr>
@@ -5098,6 +5380,7 @@ export default function PartiesPage() {
                 )}
               </tbody>
             </table>
+            )}
           </div>
         </div>
       </div>

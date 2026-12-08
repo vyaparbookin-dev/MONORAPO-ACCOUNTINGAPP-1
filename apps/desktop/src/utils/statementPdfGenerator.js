@@ -5,8 +5,13 @@
  */
 
 import { formatCompanyContactsInline, getCompanyBrandInfo } from "@repo/shared";
+import { getWebSafeImageUrl, isPdfUrl } from "./photoStorage";
 
 export const generateA4StatementHtml = (party = {}, statementData = {}, rawTransactions = [], company = {}, options = {}) => {
+  const {
+    includeItems = true,
+    includeBillPhotos = true,
+  } = options || {};
   const effectiveComp = { ...(statementData?.company || {}), ...(company || {}) };
   const brand = getCompanyBrandInfo(effectiveComp);
   const shopName = brand.brandName || effectiveComp?.name || "VyaparBook";
@@ -50,6 +55,11 @@ export const generateA4StatementHtml = (party = {}, statementData = {}, rawTrans
     const ref = tx.billNumber || tx.refNo || "-";
     const site = tx.siteName || tx.site || "";
     const desc = tx.details || (isSupplier ? (credit > 0 ? "माल आवक (Purchase)" : "भुगतान दिया (Payment)") : (debit > 0 ? "बिल / माल बिक्री (Sale)" : "भुगतान प्राप्त (Received)"));
+    const txItems = Array.isArray(tx.items) ? tx.items.filter(it => it && (it.name || it.itemName || it.productName)) : [];
+    const rawImgs = Array.isArray(tx.billImageUrls) && tx.billImageUrls.length > 0
+      ? tx.billImageUrls
+      : (tx.billImageUrl ? [tx.billImageUrl] : []);
+    const txPhotos = Array.from(new Set(rawImgs.filter(Boolean).map(u => getWebSafeImageUrl(u)).filter(u => u && !isPdfUrl(u))));
 
     return {
       sn: idx + 1,
@@ -59,9 +69,23 @@ export const generateA4StatementHtml = (party = {}, statementData = {}, rawTrans
       site,
       debit,
       credit,
-      running
+      running,
+      items: txItems,
+      photos: txPhotos
     };
   });
+
+  const allPhotoEntries = includeBillPhotos
+    ? rows.flatMap(r => r.photos.map((url, pIdx) => ({
+        url,
+        sn: r.sn,
+        date: r.date,
+        ref: r.ref,
+        amount: r.debit > 0 ? r.debit : r.credit,
+        typeLabel: r.debit > 0 ? 'बिल / नाम' : 'जमा / भुगतान',
+        imgIdx: pIdx + 1
+      })))
+    : [];
 
   const finalBalance = Number(party?.balance ?? party?.currentBalance ?? statementData?.currentBalance ?? (rows.length > 0 ? rows[rows.length - 1].running : initialBal));
   const absBal = Math.abs(finalBalance);
@@ -430,14 +454,32 @@ export const generateA4StatementHtml = (party = {}, statementData = {}, rawTrans
           </tr>
         ` : rows.map(r => `
           <tr>
-            <td class="text-center" style="color: #64748b;">${r.sn}</td>
-            <td>${r.date}</td>
-            <td><strong>${r.details}</strong></td>
-            <td style="color: #334155; font-family: monospace;">${r.ref}</td>
-            ${rows.some(x => x.site) ? `<td style="color: #4338ca; font-size: 10px;">${r.site || '-'}</td>` : ''}
-            <td class="text-right ${r.debit > 0 ? 'debit-val' : ''}">${r.debit > 0 ? '₹' + r.debit.toLocaleString('en-IN') : '-'}</td>
-            <td class="text-right ${r.credit > 0 ? 'credit-val' : ''}">${r.credit > 0 ? '₹' + r.credit.toLocaleString('en-IN') : '-'}</td>
-            <td class="text-right balance-val">₹${Math.abs(r.running).toLocaleString('en-IN')} ${r.running > 0 ? 'Dr' : r.running < 0 ? 'Cr' : ''}</td>
+            <td class="text-center" style="color: #64748b; vertical-align: top;">${r.sn}</td>
+            <td style="vertical-align: top;">${r.date}</td>
+            <td style="vertical-align: top;">
+              <strong>${r.details}</strong>
+              ${r.photos.length > 0 ? `<div style="margin-top:2px;font-size:9.5px;color:#0369a1;font-weight:700;">📷 ${r.photos.length} बिल पर्ची / फ़ोटो संलग्न</div>` : ''}
+              ${includeItems && r.items.length > 0 ? `
+                <div style="margin-top:4px;padding:4px 7px;background:#f8fafc;border-left:2px solid #4338ca;border-radius:3px;font-size:9.5px;color:#334155;">
+                  ${r.items.map((it, iIdx) => {
+                    const iName = it.name || it.itemName || it.productName || `आइटम #${iIdx + 1}`;
+                    const iQty = Number(it.quantity ?? it.qty ?? 1);
+                    const iUnit = it.unit || '';
+                    const iRate = Number(it.rate ?? it.price ?? 0);
+                    const iTotal = Number(it.total ?? it.amount ?? (iQty * iRate));
+                    return `<div style="display:flex;justify-content:space-between;gap:8px;padding:1px 0;${iIdx > 0 ? 'border-top:1px dashed #e2e8f0;' : ''}">
+                      <span>• <strong>${iName}</strong> (${iQty}${iUnit ? ' ' + iUnit : ''}${iRate > 0 ? ' × ₹' + iRate.toLocaleString('en-IN') : ''})</span>
+                      <span style="font-weight:700;white-space:nowrap;">${iTotal > 0 ? '₹' + iTotal.toLocaleString('en-IN') : ''}</span>
+                    </div>`;
+                  }).join('')}
+                </div>
+              ` : ''}
+            </td>
+            <td style="color: #334155; font-family: monospace; vertical-align: top;">${r.ref}</td>
+            ${rows.some(x => x.site) ? `<td style="color: #4338ca; font-size: 10px; vertical-align: top;">${r.site || '-'}</td>` : ''}
+            <td class="text-right ${r.debit > 0 ? 'debit-val' : ''}" style="vertical-align: top;">${r.debit > 0 ? '₹' + r.debit.toLocaleString('en-IN') : '-'}</td>
+            <td class="text-right ${r.credit > 0 ? 'credit-val' : ''}" style="vertical-align: top;">${r.credit > 0 ? '₹' + r.credit.toLocaleString('en-IN') : '-'}</td>
+            <td class="text-right balance-val" style="vertical-align: top;">₹${Math.abs(r.running).toLocaleString('en-IN')} ${r.running > 0 ? 'Dr' : r.running < 0 ? 'Cr' : ''}</td>
           </tr>
         `).join('')}
       </tbody>
@@ -452,6 +494,25 @@ export const generateA4StatementHtml = (party = {}, statementData = {}, rawTrans
         </tr>
       </tfoot>
     </table>
+
+    ${allPhotoEntries.length > 0 ? `
+      <div style="margin-top: 16px; border: 1px solid #cbd5e1; border-radius: 6px; padding: 10px 12px; background: #f8fafc;">
+        <div style="font-size: 11px; font-weight: 800; color: #1e3a8a; margin-bottom: 8px; border-bottom: 1px solid #e2e8f0; padding-bottom: 4px;">
+          📸 संलग्न बिल पर्चियाँ व फ़ोटो (Attached Bill Photos: ${allPhotoEntries.length})
+        </div>
+        <div style="display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px;">
+          ${allPhotoEntries.map(pe => `
+            <div style="background: #ffffff; border: 1px solid #cbd5e1; border-radius: 6px; padding: 6px; break-inside: avoid; page-break-inside: avoid;">
+              <div style="font-size: 9.5px; font-weight: 700; color: #0f172a; margin-bottom: 4px; display: flex; justify-content: space-between;">
+                <span>#${pe.sn} • ${pe.date} (${pe.ref})</span>
+                <span>₹${Number(pe.amount || 0).toLocaleString('en-IN')}</span>
+              </div>
+              <img src="${pe.url}" alt="Bill ${pe.ref}" style="width: 100%; max-height: 240px; object-fit: contain; border-radius: 4px; background: #f1f5f9;" />
+            </div>
+          `).join('')}
+        </div>
+      </div>
+    ` : ''}
 
     <!-- Footer Notes & Signature -->
     <div class="doc-footer">

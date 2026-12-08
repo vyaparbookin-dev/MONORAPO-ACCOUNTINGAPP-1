@@ -90,10 +90,13 @@ import { storageManager, normalizePartyKey } from "../../services/storageManager
 import SmartPdfBillModal from "../../components/SmartPdfBillModal";
 import {
   getPartyVillageLabel,
+  getPartyNetBalance,
   matchesPartyDateFilter,
   sortPartiesByMode,
   buildCityWiseSummary,
+  buildVillageGroupedParties,
   exportPartiesListExcelOrPrint,
+  exportVillageGroupedHtmlOrWhatsApp,
   getPartyDaysOld
 } from "../../utils/partyLedgerHelpers";
 import { compressImageFile, persistPhotoToLocalCache, savePhotosToIndexedDB, getPhotosFromIndexedDB, removePhotoFromIndexedDB, getWebSafeImageUrl, getPersistedPhotos, isPdfUrl } from "../../utils/photoStorage";
@@ -493,6 +496,7 @@ function MobileVyaparAppContent() {
   const [statementPeriodFilter, setStatementPeriodFilter] = useState("all"); // 'all', 'today', '7d', 'month', 'FY2526', 'FY2627', 'custom'
   const [statementStartDate, setStatementStartDate] = useState("");
   const [statementEndDate, setStatementEndDate] = useState("");
+  const [mobileStmtDetailedItems, setMobileStmtDetailedItems] = useState(true);
 
   // 🏢 5-Data Business Profile Completion Tracker State
   const [showBusinessProfileModal, setShowBusinessProfileModal] = useState(false);
@@ -1204,6 +1208,9 @@ function MobileVyaparAppContent() {
   const [partyDateStart, setPartyDateStart] = useState("");
   const [partyDateEnd, setPartyDateEnd] = useState("");
   const [showMobileCitySummary, setShowMobileCitySummary] = useState(false);
+  const [mobilePartyViewMode, setMobilePartyViewMode] = useState("flat"); // 'flat' | 'village_grouped'
+  const [mobileGroupedMode, setMobileGroupedMode] = useState("balance"); // 'balance' | 'detailed'
+  const [mobileShowGroupedDetails, setMobileShowGroupedDetails] = useState(true);
   const [newPartyBalance, setNewPartyBalance] = useState("0");
   const [newPartyOpeningBalanceDate, setNewPartyOpeningBalanceDate] = useState("");
   const [newPartyType, setNewPartyType] = useState("customer");
@@ -1789,7 +1796,9 @@ function MobileVyaparAppContent() {
       company: selectedCompany,
       transactions: matchedTxs,
       openingBalance: matchedP?.openingBalance ?? 0,
-      currentBalance: matchedP?.currentBalance ?? matchedP?.balance ?? 0
+      currentBalance: matchedP?.currentBalance ?? matchedP?.balance ?? 0,
+      includeItems: mobileStmtDetailedItems,
+      includeBillPhotos: mobileStmtDetailedItems
     };
 
     setWaBackgroundSending(true);
@@ -7798,6 +7807,20 @@ function MobileVyaparAppContent() {
         const carrierLine = cName ? `\n   🚚 ले जाने वाला: *${cName}*${cPhone ? ` (${cPhone})` : ''}` : '';
         const desc = t.details || t.refNo || (deb > 0 ? 'सामान' : 'जमा');
         text += `${i + 1}. 📅 [${dStr}] ${desc}${siteLine}${carrierLine}\n   💰 ${amtStr}\n`;
+        if (mobileStmtDetailedItems && Array.isArray(t.items) && t.items.length > 0) {
+          t.items.slice(0, 10).forEach(it => {
+            const iName = it?.name || it?.itemName || it?.productName || 'आइटम';
+            const iQty = Number(it?.quantity ?? it?.qty ?? 1);
+            const iUnit = it?.unit || '';
+            const iRate = Number(it?.rate ?? it?.price ?? 0);
+            const iTot = Number(it?.total ?? it?.amount ?? (iQty * iRate));
+            text += `   • ${iName} (${iQty}${iUnit ? ' ' + iUnit : ''}${iRate > 0 ? ' × ₹' + iRate.toLocaleString('en-IN') : ''})${iTot > 0 ? ` = ₹${iTot.toLocaleString('en-IN')}` : ''}\n`;
+          });
+        }
+        const pCnt = (Array.isArray(t.billImageUrls) && t.billImageUrls.length > 0) ? t.billImageUrls.filter(Boolean).length : (t.billImageUrl ? 1 : 0);
+        if (mobileStmtDetailedItems && pCnt > 0) {
+          text += `   📷 _${pCnt} बिल पर्ची/फ़ोटो संलग्न (नीचे ऑनलाइन लिंक में देखें)_\n`;
+        }
       });
 
       text += `\n*(कुल ${sorted.length} में से हालिया 15 बिल ऊपर दिखाए गए हैं)*\n`;
@@ -7819,6 +7842,20 @@ function MobileVyaparAppContent() {
           ? ` (खाता बाकी: ₹${Math.abs(running).toLocaleString('en-IN')} ${running < 0 || isSupplier ? 'देने' : 'लेने'})`
           : '';
         text += `${i + 1}. 📅 [${dStr}] ${desc}${siteLine}${carrierLine}\n   💰 ${amtStr}${runningLabel}\n`;
+        if (mobileStmtDetailedItems && Array.isArray(t.items) && t.items.length > 0) {
+          t.items.slice(0, 10).forEach(it => {
+            const iName = it?.name || it?.itemName || it?.productName || 'आइटम';
+            const iQty = Number(it?.quantity ?? it?.qty ?? 1);
+            const iUnit = it?.unit || '';
+            const iRate = Number(it?.rate ?? it?.price ?? 0);
+            const iTot = Number(it?.total ?? it?.amount ?? (iQty * iRate));
+            text += `   • ${iName} (${iQty}${iUnit ? ' ' + iUnit : ''}${iRate > 0 ? ' × ₹' + iRate.toLocaleString('en-IN') : ''})${iTot > 0 ? ` = ₹${iTot.toLocaleString('en-IN')}` : ''}\n`;
+          });
+        }
+        const pCnt = (Array.isArray(t.billImageUrls) && t.billImageUrls.length > 0) ? t.billImageUrls.filter(Boolean).length : (t.billImageUrl ? 1 : 0);
+        if (mobileStmtDetailedItems && pCnt > 0) {
+          text += `   📷 _${pCnt} बिल पर्ची/फ़ोटो संलग्न (नीचे ऑनलाइन लिंक में देखें)_\n`;
+        }
       });
     }
 
@@ -10266,6 +10303,7 @@ function MobileVyaparAppContent() {
             ),
             partySortOrder
           );
+          const mobileVillageGroups = buildVillageGroupedParties(filteredParties);
 
           return (
             <div className="space-y-3 animate-in fade-in">
@@ -10479,12 +10517,21 @@ function MobileVyaparAppContent() {
                   ))}
                   <button
                     type="button"
-                    onClick={() => setShowMobileCitySummary(prev => !prev)}
-                    className={`ml-auto px-2 py-1 rounded-lg text-[10px] font-extrabold shrink-0 cursor-pointer border ${
-                      showMobileCitySummary ? "bg-indigo-700 text-white border-indigo-700" : "bg-indigo-50 text-indigo-800 border-indigo-200"
+                    onClick={() => setMobilePartyViewMode(prev => prev === "village_grouped" ? "flat" : "village_grouped")}
+                    className={`px-2 py-1 rounded-lg text-[10px] font-extrabold shrink-0 cursor-pointer border ${
+                      mobilePartyViewMode === "village_grouped" ? "bg-indigo-700 text-white border-indigo-700" : "bg-indigo-50 text-indigo-800 border-indigo-200"
                     }`}
                   >
-                    🏘️ शहर सारांश ({mobileCitySummary.length})
+                    🏘️ गाँव ग्रुप ({mobileVillageGroups.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowMobileCitySummary(prev => !prev)}
+                    className={`ml-auto px-2 py-1 rounded-lg text-[10px] font-extrabold shrink-0 cursor-pointer border ${
+                      showMobileCitySummary ? "bg-emerald-700 text-white border-emerald-700" : "bg-slate-50 text-slate-700 border-slate-200"
+                    }`}
+                  >
+                    📊 सारांश
                   </button>
                 </div>
 
@@ -10590,6 +10637,166 @@ function MobileVyaparAppContent() {
                       💡 कुल {parties.length} पार्टियां मौजूद हैं • सभी पार्टियां देखें →
                     </button>
                   )}
+                </div>
+              ) : mobilePartyViewMode === "village_grouped" ? (
+                <div className="space-y-3">
+                  {/* Grouped Print / Share Controls */}
+                  <div className="bg-indigo-50 border border-indigo-200 rounded-2xl p-2.5 space-y-2">
+                    <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                      <div className="inline-flex bg-white p-0.5 rounded-xl border border-indigo-200">
+                        <button
+                          type="button"
+                          onClick={() => setMobileGroupedMode("balance")}
+                          className={`px-2 py-1 rounded-lg text-[10px] font-extrabold cursor-pointer ${
+                            mobileGroupedMode === "balance" ? "bg-teal-700 text-white" : "text-slate-600"
+                          }`}
+                        >
+                          💰 केवल बैलेंस
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setMobileGroupedMode("detailed")}
+                          className={`px-2 py-1 rounded-lg text-[10px] font-extrabold cursor-pointer ${
+                            mobileGroupedMode === "detailed" ? "bg-indigo-700 text-white" : "text-slate-600"
+                          }`}
+                        >
+                          📋 पूरा Detailed
+                        </button>
+                      </div>
+                      <label className="inline-flex items-center gap-1 text-[10px] font-bold text-indigo-950 bg-white px-2 py-1 rounded-lg border border-indigo-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={mobileShowGroupedDetails}
+                          onChange={e => setMobileShowGroupedDetails(e.target.checked)}
+                          className="accent-indigo-600"
+                        />
+                        <span>📝 Details</span>
+                      </label>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => exportVillageGroupedHtmlOrWhatsApp({
+                          groups: mobileVillageGroups,
+                          mode: mobileGroupedMode,
+                          showDetailsInline: mobileShowGroupedDetails,
+                          scopeLabel: partyVillageFilter === "all" ? "सभी गाँव / शहर" : partyVillageFilter,
+                          shopName: selectedCompany?.name || "गणेश हार्डवेयर",
+                          action: "print"
+                        })}
+                        className="flex-1 py-1.5 rounded-xl bg-slate-800 text-white text-[11px] font-bold cursor-pointer flex items-center justify-center gap-1"
+                      >
+                        <Printer size={12} /> {partyVillageFilter === "all" ? "सभी गाँव Print / PDF" : `${partyVillageFilter} Print`}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const msg = exportVillageGroupedHtmlOrWhatsApp({
+                            groups: mobileVillageGroups,
+                            mode: mobileGroupedMode,
+                            showDetailsInline: mobileShowGroupedDetails,
+                            scopeLabel: partyVillageFilter === "all" ? "सभी गाँव / शहर" : partyVillageFilter,
+                            shopName: selectedCompany?.name || "गणेश हार्डवेयर",
+                            action: "whatsapp"
+                          });
+                          openWhatsAppUrl(`https://wa.me/?text=${encodeURIComponent(msg)}`);
+                          showAppToast("📲 गाँव-वार लिस्ट WhatsApp पर शेयर के लिए तैयार है!");
+                        }}
+                        className="flex-1 py-1.5 rounded-xl bg-[#25D366] text-white text-[11px] font-bold cursor-pointer flex items-center justify-center gap-1"
+                      >
+                        <Share2 size={12} /> WhatsApp Share
+                      </button>
+                    </div>
+                  </div>
+
+                  {mobileVillageGroups.map((grp) => (
+                    <div key={grp.village} className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-xs">
+                      <div className="bg-indigo-50/90 px-3 py-2.5 border-b border-indigo-100 flex items-center justify-between gap-2 flex-wrap">
+                        <div>
+                          <div className="font-black text-xs text-indigo-950">🏘️ {grp.village} ({grp.totalParties} पार्टियां)</div>
+                          <div className="text-[10px] font-bold text-amber-800">
+                            ⏳ {grp.minDaysOld}–{grp.maxDaysOld} दिन • लेने हैं: <span className="text-emerald-700 font-black">₹{Math.round(grp.totalToCollect).toLocaleString("en-IN")}</span>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => exportVillageGroupedHtmlOrWhatsApp({
+                              groups: [grp],
+                              mode: mobileGroupedMode,
+                              showDetailsInline: mobileShowGroupedDetails,
+                              scopeLabel: grp.village,
+                              shopName: selectedCompany?.name || "गणेश हार्डवेयर",
+                              action: "print"
+                            })}
+                            className="px-2 py-1 bg-white border border-slate-300 rounded-lg text-[10px] font-bold text-slate-700 cursor-pointer"
+                          >
+                            🖨️ Print
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const msg = exportVillageGroupedHtmlOrWhatsApp({
+                                groups: [grp],
+                                mode: mobileGroupedMode,
+                                showDetailsInline: mobileShowGroupedDetails,
+                                scopeLabel: grp.village,
+                                shopName: selectedCompany?.name || "गणेश हार्डवेयर",
+                                action: "whatsapp"
+                              });
+                              openWhatsAppUrl(`https://wa.me/?text=${encodeURIComponent(msg)}`);
+                              showAppToast(`📲 ${grp.village} की लिस्ट शेयर हो रही है!`);
+                            }}
+                            className="px-2 py-1 bg-emerald-600 rounded-lg text-[10px] font-bold text-white cursor-pointer"
+                          >
+                            Share
+                          </button>
+                        </div>
+                      </div>
+                      <div className="divide-y divide-slate-100">
+                        {grp.parties.map((p, idx) => {
+                          const bal = getPartyDisplayBalance(p);
+                          const isSupplier = (p.type || p.partyType) === 'supplier';
+                          const days = bal !== 0 ? getPartyDaysOld(p) : 0;
+                          const phone = p.phone || p.mobileNumber || "";
+                          const addr = p.address && String(p.address).trim().toLowerCase() !== "local" && p.address !== grp.village ? p.address : "";
+                          const showDet = mobileGroupedMode === "detailed" || mobileShowGroupedDetails;
+                          return (
+                            <div
+                              key={String(p._id || p.id || idx)}
+                              onClick={() => handleOpenPartyDetail(p)}
+                              className="px-3 py-2 flex items-center justify-between gap-2 cursor-pointer active:bg-slate-50"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="text-[11px] font-mono text-slate-400">{idx + 1}.</span>
+                                  <span className="font-extrabold text-xs text-slate-900 truncate">{p.name}</span>
+                                  {bal !== 0 && (
+                                    <span className="text-[9px] bg-amber-50 text-amber-800 border border-amber-200 px-1 py-0.2 rounded font-bold">
+                                      ⏳ {days > 0 ? `${days}d` : "आज"}
+                                    </span>
+                                  )}
+                                </div>
+                                {showDet && (phone || addr || p.notes) && (
+                                  <div className="text-[10px] text-slate-500 pl-4 truncate">
+                                    {[phone ? `📞 ${phone}` : "", addr ? `📍 ${addr}` : "", p.notes || ""].filter(Boolean).join(" • ")}
+                                  </div>
+                                )}
+                              </div>
+                              <div className="text-right shrink-0">
+                                <div className={`font-black text-xs ${bal > 0 ? "text-emerald-700" : bal < 0 ? "text-rose-600" : "text-slate-500"}`}>
+                                  {bal < 0 ? `-₹${Math.abs(bal).toLocaleString("en-IN")}` : `₹${bal.toLocaleString("en-IN")}`}
+                                </div>
+                                <div className="text-[9px] font-bold text-slate-500">
+                                  {bal > 0 ? (isSupplier ? "एडवांस" : "लेने हैं") : bal < 0 ? (isSupplier ? "देने हैं" : "अग्रिम") : "चुकता"}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
                 </div>
               ) : (
                 <div className="space-y-2">
@@ -17123,6 +17330,26 @@ function MobileVyaparAppContent() {
                           रीसेट ✕
                         </button>
                       )}
+                      <div className="ml-auto inline-flex bg-slate-100 p-0.5 rounded-lg border border-slate-200">
+                        <button
+                          type="button"
+                          onClick={() => setMobileStmtDetailedItems(true)}
+                          className={`px-2 py-0.5 rounded text-[10px] font-extrabold cursor-pointer ${
+                            mobileStmtDetailedItems ? "bg-indigo-600 text-white" : "text-slate-600"
+                          }`}
+                        >
+                          📋 विस्तृत (Items+फ़ोटो)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setMobileStmtDetailedItems(false)}
+                          className={`px-2 py-0.5 rounded text-[10px] font-extrabold cursor-pointer ${
+                            !mobileStmtDetailedItems ? "bg-slate-700 text-white" : "text-slate-600"
+                          }`}
+                        >
+                          📄 संक्षिप्त
+                        </button>
+                      </div>
                     </div>
                     <div className="flex gap-2 items-center">
                       <div className="relative flex-1">
@@ -17267,6 +17494,23 @@ function MobileVyaparAppContent() {
                                         </span>
                                       )}
                                     </div>
+                                    {mobileStmtDetailedItems && Array.isArray(row.items) && row.items.length > 0 && (
+                                      <div className="p-1.5 bg-slate-50 border-l-2 border-indigo-500 rounded text-[10px] space-y-0.5">
+                                        {row.items.map((it, iIdx) => {
+                                          const iName = it?.name || it?.itemName || it?.productName || `आइटम #${iIdx + 1}`;
+                                          const iQty = Number(it?.quantity ?? it?.qty ?? 1);
+                                          const iUnit = it?.unit || '';
+                                          const iRate = Number(it?.rate ?? it?.price ?? 0);
+                                          const iTot = Number(it?.total ?? it?.amount ?? (iQty * iRate));
+                                          return (
+                                            <div key={iIdx} className="flex justify-between gap-2 text-slate-700 font-medium">
+                                              <span className="truncate">• <b>{iName}</b> ({iQty}{iUnit ? ' ' + iUnit : ''}{iRate > 0 ? ` × ₹${iRate.toLocaleString('en-IN')}` : ''})</span>
+                                              {iTot > 0 && <span className="font-bold shrink-0">₹{iTot.toLocaleString('en-IN')}</span>}
+                                            </div>
+                                          );
+                                        })}
+                                      </div>
+                                    )}
 
                                     {/* 📷 View or Attach Bill Image & ✏️ Edit Site / Details */}
                                     <div className="flex items-center gap-1.5 flex-wrap">
@@ -17365,7 +17609,7 @@ function MobileVyaparAppContent() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => downloadOrPrintA4Statement(selectedPartyDetail, null, filteredRows.length > 0 ? filteredRows : statementRows, selectedCompany)}
+                      onClick={() => downloadOrPrintA4Statement(selectedPartyDetail, null, filteredRows.length > 0 ? filteredRows : statementRows, selectedCompany, { includeItems: mobileStmtDetailedItems, includeBillPhotos: mobileStmtDetailedItems })}
                       className="py-2.5 px-3 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 font-black text-xs rounded-xl shadow-xs transition flex items-center justify-center gap-1.5 cursor-pointer active:scale-95"
                       title="A4 साइज में आधिकारिक खाता विवरण PDF डाउनलोड या प्रिंट करें"
                     >
