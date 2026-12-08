@@ -2414,9 +2414,19 @@ function MobileVyaparAppContent() {
   const [newItemUnit, setNewItemUnit] = useState("Pcs");
   const [savingItem, setSavingItem] = useState(false);
 
+  const activeCompanyId = String(
+    selectedCompany?._id ||
+    selectedCompany?.id ||
+    (typeof localStorage !== "undefined" ? localStorage.getItem("companyId") : "") ||
+    ""
+  ).trim();
   const lastResumeSyncRef = useRef(0);
+  const dashboardFetchInFlightRef = useRef(null);
 
   useEffect(() => {
+    let isCancelled = false;
+    let prefetchTimerId = null;
+
     if (typeof window !== "undefined") {
       const isStandalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone;
       setIsPwaInstalled(!!isStandalone);
@@ -2430,35 +2440,93 @@ function MobileVyaparAppContent() {
       sessionStorage.removeItem("mobile_show_bank_cc");
       sessionStorage.removeItem("mobile_show_quotations");
     }
-    const activeCoId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
-    if (activeCoId) {
-      // Immediately switch React state to this company's latest local snapshot & hydrate from IndexedDB if localStorage was evicted
-      const lsParties = storageManager.getParties(activeCoId);
-      if (Array.isArray(lsParties) && lsParties.length > 0) setParties(lsParties);
-      const lsBills = storageManager.getBills(activeCoId);
-      if (Array.isArray(lsBills) && lsBills.length > 0) setBills(deduplicateBills(lsBills));
-      storageManager.hydrateCompanyFromIdb(activeCoId).then((hydrated) => {
-        if (Array.isArray(hydrated?.parties) && hydrated.parties.length > 0) setParties(hydrated.parties);
-        if (Array.isArray(hydrated?.bills) && hydrated.bills.length > 0) setBills(deduplicateBills(hydrated.bills));
-        if (Array.isArray(hydrated?.products) && hydrated.products.length > 0) setItems(hydrated.products);
-        if (Array.isArray(hydrated?.expenses) && hydrated.expenses.length > 0) setGharKharchList(deduplicateExpenses(hydrated.expenses));
-        if (Array.isArray(hydrated?.staff) && hydrated.staff.length > 0) setMobileStaffList(hydrated.staff);
-      }).catch(() => {});
-    }
-    processOfflineSyncQueue();
-    lastResumeSyncRef.current = Date.now();
-    fetchLiveDashboardData();
-    fetchGharKharchData();
-    if (activeCoId && typeof navigator !== "undefined" && navigator.onLine !== false) {
-      setTimeout(() => {
-        preloadAllCompanyData({ companyId: activeCoId }).catch(() => {});
-      }, 1200);
-    }
 
-    // 🔄 Auto-Debit check for RD / recurring savings due on their monthly due day
+    const activeCoId = activeCompanyId;
+    (async () => {
+      let hasLocalSnapshot = false;
+      if (activeCoId) {
+        // Immediately switch React state to this company's latest local snapshot (when within LS quota)
+        const lsParties = storageManager.getParties(activeCoId);
+        if (Array.isArray(lsParties) && lsParties.length > 0) {
+          setParties(lsParties);
+          hasLocalSnapshot = true;
+        }
+        const lsBills = storageManager.getBills(activeCoId);
+        if (Array.isArray(lsBills) && lsBills.length > 0) {
+          setBills(deduplicateBills(lsBills));
+          hasLocalSnapshot = true;
+        }
+        const lsProducts = storageManager.getProducts(activeCoId);
+        if (Array.isArray(lsProducts) && lsProducts.length > 0) {
+          setItems(lsProducts);
+          hasLocalSnapshot = true;
+        }
+        const lsExpenses = storageManager.getExpenses(activeCoId);
+        if (Array.isArray(lsExpenses) && lsExpenses.length > 0) {
+          setGharKharchList(deduplicateExpenses(lsExpenses));
+          hasLocalSnapshot = true;
+        }
+        const lsStaff = storageManager.getStaff(activeCoId);
+        if (Array.isArray(lsStaff) && lsStaff.length > 0) {
+          setMobileStaffList(lsStaff);
+        }
+
+        // Wait for IndexedDB hydration (which always holds the latest Sync #2 even if localStorage hit 5MB quota)
+        // BEFORE kicking off backend sync so stale _isOfflineCached or empty LS cannot clobber Sync #2.
+        try {
+          const hydrated = await storageManager.hydrateCompanyFromIdb(activeCoId);
+          if (isCancelled) return;
+          if (Array.isArray(hydrated?.parties) && hydrated.parties.length > 0) {
+            setParties(hydrated.parties);
+            hasLocalSnapshot = true;
+          }
+          if (Array.isArray(hydrated?.bills) && hydrated.bills.length > 0) {
+            setBills(deduplicateBills(hydrated.bills));
+            hasLocalSnapshot = true;
+          }
+          if (Array.isArray(hydrated?.products) && hydrated.products.length > 0) {
+            setItems(hydrated.products);
+            hasLocalSnapshot = true;
+          }
+          if (Array.isArray(hydrated?.expenses) && hydrated.expenses.length > 0) {
+            setGharKharchList(deduplicateExpenses(hydrated.expenses));
+            hasLocalSnapshot = true;
+          }
+          if (Array.isArray(hydrated?.staff) && hydrated.staff.length > 0) {
+            setMobileStaffList(hydrated.staff);
+          }
+          if (Array.isArray(hydrated?.partyTxs) && hydrated.partyTxs.length > 0) {
+            setAllPartyTransactions(hydrated.partyTxs);
+            hasLocalSnapshot = true;
+          }
+        } catch (e) {}
+      }
+      if (isCancelled) return;
+      if (hasLocalSnapshot) {
+        setLoading(false);
+      }
+
+      processOfflineSyncQueue();
+      lastResumeSyncRef.current = Date.now();
+      Promise.allSettled([
+        fetchLiveDashboardData(hasLocalSnapshot),
+        fetchGharKharchData(hasLocalSnapshot)
+      ]).finally(() => {
+        if (isCancelled) return;
+        if (activeCoId && typeof navigator !== "undefined" && navigator.onLine !== false) {
+          prefetchTimerId = setTimeout(() => {
+            if (!isCancelled) {
+              preloadAllCompanyData({ companyId: activeCoId }).catch(() => {});
+            }
+          }, 1500);
+        }
+      });
+    })();
+
+    // Auto-Debit check for RD / recurring savings due on their monthly due day
     (async () => {
       try {
-        const coId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
+        const coId = activeCoId;
         let savList = [];
         const rawSav = (coId && localStorage.getItem(`vb_local_savings_${coId}`)) || localStorage.getItem("vb_local_savings");
         if (rawSav) {
@@ -2474,7 +2542,7 @@ function MobileVyaparAppContent() {
             if (Array.isArray(srvSav)) savList = srvSav;
           } catch (e) {}
         }
-        if (savList.length > 0) {
+        if (!isCancelled && savList.length > 0) {
           await processAutoSavingsDebits(savList, coId, (newExp) => {
             setGharKharchList(prev => {
               const arr = Array.isArray(prev) ? prev : [];
@@ -2502,7 +2570,7 @@ function MobileVyaparAppContent() {
     const handleAppResume = () => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       const now = Date.now();
-      if (now - lastResumeSyncRef.current < 5000) return;
+      if (now - lastResumeSyncRef.current < 8000) return;
       lastResumeSyncRef.current = now;
       fetchLiveDashboardData(true);
       fetchBankAccounts();
@@ -2516,6 +2584,8 @@ function MobileVyaparAppContent() {
       document.addEventListener("visibilitychange", handleAppResume);
     }
     return () => {
+      isCancelled = true;
+      if (prefetchTimerId) clearTimeout(prefetchTimerId);
       window.removeEventListener("beforeinstallprompt", handleBeforeInstall);
       window.removeEventListener("vb-expense-updated", handleExpenseUpdated);
       window.removeEventListener("focus", handleAppResume);
@@ -2525,7 +2595,7 @@ function MobileVyaparAppContent() {
         document.removeEventListener("visibilitychange", handleAppResume);
       }
     };
-  }, [selectedCompany]);
+  }, [activeCompanyId]);
 
   useEffect(() => {
     if (showGharKharchLedgerModal || showGharKharchModal) {
@@ -3409,7 +3479,11 @@ function MobileVyaparAppContent() {
   };
 
   const fetchLiveDashboardData = async (isSilent = false) => {
+    if (dashboardFetchInFlightRef.current) {
+      return dashboardFetchInFlightRef.current;
+    }
     if (!isSilent) setLoading(true);
+    const runPromise = (async () => {
     try {
       fetchGharKharchData(true);
       const [billsRes, partiesRes, invRes, catRes, brandRes, daybookRes] = await Promise.allSettled([
@@ -3421,13 +3495,27 @@ function MobileVyaparAppContent() {
         api.get("/api/daybook?period=all&limit=500").catch(() => null)
       ]);
 
+      const currentCoId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
       let deletedIdsSet = getCleanDeletedIdsSet();
 
+      const isBillsOfflineCache = Boolean(billsRes.status === "fulfilled" && billsRes.value?._isOfflineCached);
+      const isDaybookOfflineCache = Boolean(daybookRes.status === "fulfilled" && daybookRes.value?._isOfflineCached);
+      const isPartiesOfflineCache = Boolean(partiesRes.status === "fulfilled" && partiesRes.value?._isOfflineCached);
+      const isInvOfflineCache = Boolean(invRes.status === "fulfilled" && invRes.value?._isOfflineCached);
+
+      let nextPartyTxsToCommit = null;
       let rawBills = [];
-      if (billsRes.status === "fulfilled" && billsRes.value) {
+      if (billsRes.status === "fulfilled" && billsRes.value && !isBillsOfflineCache) {
         const v = billsRes.value;
         const bList = v.bills || v.data?.bills || (Array.isArray(v.data) && v.data.length > 0 ? v.data : (Array.isArray(v) ? v : []));
         if (Array.isArray(bList) && bList.length > 0) rawBills.push(...bList);
+      } else if (isBillsOfflineCache) {
+        const existingBills = storageManager.getBills(currentCoId);
+        if (!Array.isArray(existingBills) || existingBills.length === 0) {
+          const v = billsRes.value;
+          const bList = v.bills || v.data?.bills || (Array.isArray(v.data) && v.data.length > 0 ? v.data : (Array.isArray(v) ? v : []));
+          if (Array.isArray(bList) && bList.length > 0) rawBills.push(...bList);
+        }
       }
       if (deletedIdsSet.size > 0 && rawBills.length > 0) {
         rawBills = rawBills.filter(b => {
@@ -3440,17 +3528,21 @@ function MobileVyaparAppContent() {
       if (daybookRes.status === "fulfilled" && daybookRes.value) {
         const dv = daybookRes.value;
         const txs = dv?.data?.partyTransactions || dv?.partyTransactions || [];
-        if (Array.isArray(txs)) {
+        const existingIdbTxs = storageManager.memoryCache?.get(storageManager.getKey("partyTxs", currentCoId))?.data;
+        const hasFresherLocalTxs = isDaybookOfflineCache && ((Array.isArray(existingIdbTxs) && existingIdbTxs.length > 0) || (Array.isArray(allPartyTransactions) && allPartyTransactions.length > 0));
+        if (Array.isArray(txs) && !hasFresherLocalTxs) {
           let mergedLocalTxs = [];
           try {
-            const existingLocal = JSON.parse(localStorage.getItem("vb_local_party_txs") || "[]");
+            const existingLocalLs = JSON.parse(localStorage.getItem("vb_local_party_txs") || "[]");
+            const existingLocal = [
+              ...(Array.isArray(existingIdbTxs) ? existingIdbTxs : []),
+              ...(Array.isArray(existingLocalLs) ? existingLocalLs : [])
+            ];
             const localMap = new Map();
-            if (Array.isArray(existingLocal)) {
-              existingLocal.forEach(lt => {
-                const lid = String(lt?._id || lt?.id || lt?.transactionId || '').toLowerCase().trim();
-                if (lid) localMap.set(lid, lt);
-              });
-            }
+            existingLocal.forEach(lt => {
+              const lid = String(lt?._id || lt?.id || lt?.transactionId || '').toLowerCase().trim();
+              if (lid && !localMap.has(lid)) localMap.set(lid, lt);
+            });
             // 1. Authoritative server transactions mapping
             mergedLocalTxs = txs.map(st => {
               const sid = String(st?._id || st?.id || st?.transactionId || '').toLowerCase().trim();
@@ -3467,33 +3559,30 @@ function MobileVyaparAppContent() {
             );
 
             // 2. Only keep genuine pending offline creations (never revive deleted server transactions)
-            if (Array.isArray(existingLocal)) {
-              existingLocal.forEach(lt => {
-                if (!lt || lt.isDeleted) return;
-                const lid = String(lt?._id || lt?.id || lt?.transactionId || '').toLowerCase().trim();
-                const isExplicitLocalPending = Boolean(
-                  (lt.isOfflineCreated || lt.isOffline || lt.isLocalOnly || lid.startsWith('tx_') || lid.startsWith('ptx_') || lid.startsWith('temp_')) &&
-                  lt.isSynced !== true
-                );
-                const isServerFormatId = (lid.length === 24 && /^[0-9a-f]{24}$/i.test(lid)) || /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(lid);
-                if (isServerFormatId && !serverIds.has(lid)) {
-                  // Deleted on server — do NOT resurrect
-                  return;
+            localMap.forEach(lt => {
+              if (!lt || lt.isDeleted) return;
+              const lid = String(lt?._id || lt?.id || lt?.transactionId || '').toLowerCase().trim();
+              const isExplicitLocalPending = Boolean(
+                (lt.isOfflineCreated || lt.isOffline || lt.isLocalOnly || lid.startsWith('tx_') || lid.startsWith('ptx_') || lid.startsWith('temp_')) &&
+                lt.isSynced !== true
+              );
+              const isServerFormatId = (lid.length === 24 && /^[0-9a-f]{24}$/i.test(lid)) || /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(lid);
+              if (isServerFormatId && !serverIds.has(lid)) {
+                return;
+              }
+              if (isExplicitLocalPending && !serverIds.has(lid)) {
+                const ltPartyId = String(lt.partyId?._id || lt.partyId?.id || lt.partyId || '').trim();
+                const ltAmt = Number(lt.amount || lt.debit || lt.credit || 0);
+                const isDuplicateOfServer = txs.some(st => {
+                  const stPartyId = String(st.partyId?._id || st.partyId?.id || st.partyId || '').trim();
+                  const stAmt = Number(st.amount || st.debit || st.credit || 0);
+                  return stPartyId === ltPartyId && Math.abs(stAmt - ltAmt) < 0.01 && ((st.debit > 0 && lt.debit > 0) || (st.credit > 0 && lt.credit > 0));
+                });
+                if (!isDuplicateOfServer) {
+                  mergedLocalTxs.push(lt);
                 }
-                if (isExplicitLocalPending && !serverIds.has(lid)) {
-                  const ltPartyId = String(lt.partyId?._id || lt.partyId?.id || lt.partyId || '').trim();
-                  const ltAmt = Number(lt.amount || lt.debit || lt.credit || 0);
-                  const isDuplicateOfServer = txs.some(st => {
-                    const stPartyId = String(st.partyId?._id || st.partyId?.id || st.partyId || '').trim();
-                    const stAmt = Number(st.amount || st.debit || st.credit || 0);
-                    return stPartyId === ltPartyId && Math.abs(stAmt - ltAmt) < 0.01 && ((st.debit > 0 && lt.debit > 0) || (st.credit > 0 && lt.credit > 0));
-                  });
-                  if (!isDuplicateOfServer) {
-                    mergedLocalTxs.push(lt);
-                  }
-                }
-              });
-            }
+              }
+            });
           } catch (e) {
             mergedLocalTxs = [...txs];
           }
@@ -3508,9 +3597,8 @@ function MobileVyaparAppContent() {
           }
           // Filter out any explicitly deleted records
           mergedLocalTxs = mergedLocalTxs.filter(t => !t.isDeleted);
-          setAllPartyTransactions(mergedLocalTxs);
+          nextPartyTxsToCommit = mergedLocalTxs;
           try {
-            const coIdForTx = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
             const leanTxs = mergedLocalTxs.slice(0, 350).map(t => ({
               _id: t._id,
               id: t.id,
@@ -3532,10 +3620,11 @@ function MobileVyaparAppContent() {
               isOfflineCreated: t.isOfflineCreated
             }));
             storageManager.safeSetItem("vb_local_party_txs", JSON.stringify(leanTxs));
-            storageManager.idbSet(storageManager.getKey("partyTxs", coIdForTx), mergedLocalTxs);
+            storageManager.memoryCache.set(storageManager.getKey("partyTxs", currentCoId), { ts: Date.now(), data: mergedLocalTxs, fromIdb: true });
+            storageManager.idbSet(storageManager.getKey("partyTxs", currentCoId), mergedLocalTxs);
           } catch (e) {}
         }
-        let dbBills = dv?.data?.bills || dv?.bills || [];
+        let dbBills = isDaybookOfflineCache ? [] : (dv?.data?.bills || dv?.bills || []);
         if (deletedIdsSet.size > 0 && Array.isArray(dbBills)) {
           dbBills = dbBills.filter(b => {
             const bId = String(b._id || b.id || '').toLowerCase().trim();
@@ -3606,7 +3695,6 @@ function MobileVyaparAppContent() {
       });
 
       // Scope local offline cache strictly to active company to prevent multi-tenant cross-talk
-      const currentCoId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
       const mergedBills = storageManager.mergeBills(currentCoId, normBills);
 
       // Explicit deduplication guard for Rajkamal / 7.23L udhar & deleted entries purge
@@ -3625,8 +3713,12 @@ function MobileVyaparAppContent() {
         }
         return true;
       });
-      storageManager.saveBills(currentCoId, sanitizedBills);
-      setBills(sanitizedBills);
+      const existingBillsForCo = storageManager.getBills(currentCoId);
+      const keepExistingSyncedBills = isBillsOfflineCache && Array.isArray(existingBillsForCo) && existingBillsForCo.length > 0;
+      const finalBillsToCommit = keepExistingSyncedBills ? existingBillsForCo : sanitizedBills;
+      if (!keepExistingSyncedBills) {
+        storageManager.saveBills(currentCoId, sanitizedBills);
+      }
 
       let rawParties = [];
       if (partiesRes.status === "fulfilled" && partiesRes.value) {
@@ -3672,8 +3764,11 @@ function MobileVyaparAppContent() {
         };
       });
 
-      const mergedParties = storageManager.mergeParties(currentCoId, normParties);
-      setParties(mergedParties);
+      const existingPartiesForCo = storageManager.getParties(currentCoId);
+      const keepExistingSyncedParties = isPartiesOfflineCache && Array.isArray(existingPartiesForCo) && existingPartiesForCo.length > 0;
+      const mergedParties = keepExistingSyncedParties
+        ? existingPartiesForCo
+        : storageManager.mergeParties(currentCoId, normParties);
 
       let rawInv = [];
       if (invRes.status === "fulfilled" && invRes.value) {
@@ -3700,40 +3795,56 @@ function MobileVyaparAppContent() {
         hsnCode: it.hsnCode || ""
       }));
 
-      // Load local products and merge safely so no items disappear
-      let localProducts = [];
-      try {
-        const iKeys = ["vb_local_products", "products", "inventory", "items"];
-        iKeys.forEach(k => {
-          const storedI = localStorage.getItem(k);
-          if (storedI) {
-            try {
-              const parsed = JSON.parse(storedI);
-              if (Array.isArray(parsed) && parsed.length > 0) localProducts.push(...parsed);
-            } catch (e) {}
-          }
-        });
-      } catch (e) {}
+      // Load local/IDB products and merge safely so Sync #2 items never disappear
+      const existingProductsForCo = storageManager.getProducts(currentCoId);
+      const keepExistingSyncedItems = isInvOfflineCache && Array.isArray(existingProductsForCo) && existingProductsForCo.length > 0;
+      let mergedItems = existingProductsForCo;
+      if (!keepExistingSyncedItems) {
+        let localProducts = Array.isArray(existingProductsForCo) ? [...existingProductsForCo] : [];
+        try {
+          const iKeys = ["vb_local_products", "products", "inventory", "items"];
+          iKeys.forEach(k => {
+            const storedI = localStorage.getItem(k);
+            if (storedI) {
+              try {
+                const parsed = JSON.parse(storedI);
+                if (Array.isArray(parsed) && parsed.length > 0) localProducts.push(...parsed);
+              } catch (e) {}
+            }
+          });
+        } catch (e) {}
 
-      const itemMap = new Map();
-      (Array.isArray(localProducts) ? localProducts : []).forEach(it => {
-        const key = it._id || it.id || (it.name || '').trim().toLowerCase();
-        if (key) itemMap.set(key, it);
-      });
-      normInv.forEach(it => {
-        const key = it._id || it.id || (it.name || '').trim().toLowerCase();
-        if (key) itemMap.set(key, { ...(itemMap.get(key) || {}), ...it });
-      });
-      const mergedItems = Array.from(itemMap.values());
+        const itemMap = new Map();
+        (Array.isArray(localProducts) ? localProducts : []).forEach(it => {
+          const key = it._id || it.id || (it.name || '').trim().toLowerCase();
+          if (key) itemMap.set(key, it);
+        });
+        normInv.forEach(it => {
+          const key = it._id || it.id || (it.name || '').trim().toLowerCase();
+          if (key) itemMap.set(key, { ...(itemMap.get(key) || {}), ...it });
+        });
+        mergedItems = Array.from(itemMap.values());
+        try {
+          storageManager.saveProducts(currentCoId, mergedItems);
+        } catch (e) {}
+      }
+
+      // Atomic batched React state commit so UI updates in a single render pass instead of piece-by-piece
+      if (nextPartyTxsToCommit) setAllPartyTransactions(nextPartyTxsToCommit);
+      setBills(finalBillsToCommit);
+      setParties(mergedParties);
       setItems(mergedItems);
-      try {
-        storageManager.saveProducts(currentCoId, mergedItems);
-      } catch (e) {}
     } catch (e) {
       console.error("Dashboard fetch error:", e);
     } finally {
+      if (dashboardFetchInFlightRef.current === runPromise) {
+        dashboardFetchInFlightRef.current = null;
+      }
       if (!isSilent) setLoading(false);
     }
+    })();
+    dashboardFetchInFlightRef.current = runPromise;
+    return runPromise;
   };
 
   // Authoritative party balance helper: strictly return party balance without double counting bills

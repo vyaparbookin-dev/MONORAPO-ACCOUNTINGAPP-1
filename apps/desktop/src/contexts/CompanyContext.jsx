@@ -223,7 +223,7 @@ export const CompanyProvider = ({ children }) => {
         if (triggerPrefetch && typeof navigator !== 'undefined' && navigator.onLine !== false) {
           setTimeout(() => {
             preloadAllCompanyData({ companyId: resolvedId }).catch(() => {});
-          }, 800);
+          }, 2500);
         }
       };
 
