@@ -88,6 +88,14 @@ import { deduplicateBills } from "../../utils/deduplicateBills";
 import { speakUpiPayment, playPaymentChime } from "../../utils/soundBox";
 import { storageManager, normalizePartyKey } from "../../services/storageManager";
 import SmartPdfBillModal from "../../components/SmartPdfBillModal";
+import {
+  getPartyVillageLabel,
+  matchesPartyDateFilter,
+  sortPartiesByMode,
+  buildCityWiseSummary,
+  exportPartiesListExcelOrPrint,
+  getPartyDaysOld
+} from "../../utils/partyLedgerHelpers";
 import { compressImageFile, persistPhotoToLocalCache, savePhotosToIndexedDB, getPhotosFromIndexedDB, removePhotoFromIndexedDB, getWebSafeImageUrl, getPersistedPhotos, isPdfUrl } from "../../utils/photoStorage";
 import {
   formatCompanyContactsWhatsApp,
@@ -479,9 +487,12 @@ function MobileVyaparAppContent() {
   const [directBillCarrierName, setDirectBillCarrierName] = useState(""); // सामान ले जाने वाले का नाम
   const [directBillCarrierPhone, setDirectBillCarrierPhone] = useState(""); // सामान ले जाने वाले का मोबाइल
 
-  // 📜 Multi-Site & 100+ Bills Statement Filters
+  // 📜 Multi-Site, Date Range & 100+ Bills Statement Filters
   const [statementSiteFilter, setStatementSiteFilter] = useState("ALL");
   const [statementSearchTerm, setStatementSearchTerm] = useState("");
+  const [statementPeriodFilter, setStatementPeriodFilter] = useState("all"); // 'all', 'today', '7d', 'month', 'FY2526', 'FY2627', 'custom'
+  const [statementStartDate, setStatementStartDate] = useState("");
+  const [statementEndDate, setStatementEndDate] = useState("");
 
   // 🏢 5-Data Business Profile Completion Tracker State
   const [showBusinessProfileModal, setShowBusinessProfileModal] = useState(false);
@@ -1188,6 +1199,11 @@ function MobileVyaparAppContent() {
   const [newPartyVillage, setNewPartyVillage] = useState("");
   const [newPartyAddress, setNewPartyAddress] = useState("");
   const [partyVillageFilter, setPartyVillageFilter] = useState("all");
+  const [partySortOrder, setPartySortOrder] = useState("newest"); // 'newest' | 'oldest' | 'highest_bal' | 'lowest_bal' | 'name_asc'
+  const [partyDatePreset, setPartyDatePreset] = useState("all"); // 'all' | 'today' | '7d' | 'month' | 'custom'
+  const [partyDateStart, setPartyDateStart] = useState("");
+  const [partyDateEnd, setPartyDateEnd] = useState("");
+  const [showMobileCitySummary, setShowMobileCitySummary] = useState(false);
   const [newPartyBalance, setNewPartyBalance] = useState("0");
   const [newPartyOpeningBalanceDate, setNewPartyOpeningBalanceDate] = useState("");
   const [newPartyType, setNewPartyType] = useState("customer");
@@ -10215,46 +10231,41 @@ function MobileVyaparAppContent() {
             return Math.abs(bal) <= 0.01;
           }).length;
 
-          const getPartyVilVal = (p) => String(p?.village || p?.city || (p?.address && p.address !== 'Local' ? p.address : '') || '').trim();
+          const getPartyVilVal = (p) => getPartyVillageLabel(p, "");
           const uniqueMobileVillages = Array.from(new Set(deduplicatedParties.map(getPartyVilVal).filter(Boolean))).sort((a, b) => a.localeCompare(b));
 
-          const filteredParties = deduplicatedParties.filter(p => {
-            const matchesVillage = partyVillageFilter === "all" || getPartyVilVal(p).toLowerCase() === partyVillageFilter.toLowerCase();
-            if (!matchesVillage) return false;
+          const partiesPreVillage = deduplicatedParties.filter(p => {
+            if (!matchesPartyDateFilter(p, partyDatePreset, partyDateStart, partyDateEnd)) return false;
             const hasSearch = searchQuery && searchQuery.trim().length > 0;
             const q = (searchQuery || '').toLowerCase().trim();
-            const matchesSearch = !hasSearch || 
-              String(p?.name || '').toLowerCase().includes(q) || 
+            const matchesSearch = !hasSearch ||
+              String(p?.name || '').toLowerCase().includes(q) ||
               String(p?.phone || p?.mobileNumber || '').includes(q) ||
               String(p?.alternatePhone || p?.alternate_phone || '').includes(q) ||
               String(p?.village || p?.city || '').toLowerCase().includes(q) ||
               String(p?.address || '').toLowerCase().includes(q);
 
+            if (hasSearch) return matchesSearch;
+
             const pType = (p?.type || p?.partyType || 'customer').toLowerCase();
             const bal = getPartyDisplayBalance(p);
-
-            let matchesFilter = true;
-            if (partyFilterTab === "to_collect") {
-              matchesFilter = bal > 0.01;
-            } else if (partyFilterTab === "to_pay") {
-              matchesFilter = bal < -0.01;
-            } else if (partyFilterTab === "settled") {
-              matchesFilter = Math.abs(bal) <= 0.01;
-            } else if (partyFilterTab === "customer") {
-              matchesFilter = pType === "customer" || pType === "both";
-            } else if (partyFilterTab === "supplier") {
-              matchesFilter = pType === "supplier" || pType === "both";
-            } else if (partyFilterTab === "personal") {
-              matchesFilter = pType === "personal";
-            }
-
-            // Always search across all parties when searching so zero-balance parties are never hidden!
-            if (hasSearch) {
-              return matchesSearch;
-            }
-
-            return matchesFilter;
+            if (partyFilterTab === "to_collect") return bal > 0.01;
+            if (partyFilterTab === "to_pay") return bal < -0.01;
+            if (partyFilterTab === "settled") return Math.abs(bal) <= 0.01;
+            if (partyFilterTab === "customer") return pType === "customer" || pType === "both";
+            if (partyFilterTab === "supplier") return pType === "supplier" || pType === "both";
+            if (partyFilterTab === "personal") return pType === "personal";
+            return true;
           });
+
+          const mobileCitySummary = buildCityWiseSummary(partiesPreVillage);
+
+          const filteredParties = sortPartiesByMode(
+            partiesPreVillage.filter(p =>
+              partyVillageFilter === "all" || getPartyVilVal(p).toLowerCase() === partyVillageFilter.toLowerCase()
+            ),
+            partySortOrder
+          );
 
           return (
             <div className="space-y-3 animate-in fade-in">
@@ -10377,6 +10388,153 @@ function MobileVyaparAppContent() {
                 ))}
               </div>
 
+              {/* Newer/Oldest Switch + Date Range + City Summary & Exports (Mobile) */}
+              <div className="bg-white border border-slate-200 rounded-2xl p-2.5 space-y-2 shadow-2xs">
+                <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                  <div className="inline-flex bg-slate-100 p-0.5 rounded-xl border border-slate-200">
+                    <button
+                      type="button"
+                      onClick={() => setPartySortOrder("newest")}
+                      className={`px-2 py-1 rounded-lg text-[10px] font-extrabold cursor-pointer ${
+                        partySortOrder === "newest" ? "bg-indigo-600 text-white shadow-xs" : "text-slate-600"
+                      }`}
+                    >
+                      🆕 नया पहले
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPartySortOrder("oldest")}
+                      className={`px-2 py-1 rounded-lg text-[10px] font-extrabold cursor-pointer ${
+                        partySortOrder === "oldest" ? "bg-amber-600 text-white shadow-xs" : "text-slate-600"
+                      }`}
+                    >
+                      🕰️ सबसे पुराना
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPartySortOrder("highest_bal")}
+                      className={`px-2 py-1 rounded-lg text-[10px] font-extrabold cursor-pointer ${
+                        partySortOrder === "highest_bal" ? "bg-emerald-600 text-white shadow-xs" : "text-slate-600"
+                      }`}
+                    >
+                      💰 बड़ा ₹
+                    </button>
+                  </div>
+
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => exportPartiesListExcelOrPrint({
+                        parties: filteredParties,
+                        mode: "detailed",
+                        villageLabel: partyVillageFilter === "all" ? "सभी गाँव / शहर" : partyVillageFilter,
+                        dateLabel: partyDatePreset === "custom" ? `${partyDateStart || "शुरुआत"} से ${partyDateEnd || "आज"}` : partyDatePreset,
+                        sortLabel: partySortOrder,
+                        shopName: selectedCompany?.name || "गणेश हार्डवेयर",
+                        action: "excel"
+                      })}
+                      className="px-2 py-1 rounded-lg bg-emerald-600 text-white text-[10px] font-bold cursor-pointer"
+                      title="Detailed Excel डाउनलोड"
+                    >
+                      📋 Detailed
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => exportPartiesListExcelOrPrint({
+                        parties: filteredParties,
+                        mode: "balance",
+                        villageLabel: partyVillageFilter === "all" ? "सभी गाँव / शहर" : partyVillageFilter,
+                        dateLabel: partyDatePreset === "custom" ? `${partyDateStart || "शुरुआत"} से ${partyDateEnd || "आज"}` : partyDatePreset,
+                        sortLabel: partySortOrder,
+                        shopName: selectedCompany?.name || "गणेश हार्डवेयर",
+                        action: "excel"
+                      })}
+                      className="px-2 py-1 rounded-lg bg-teal-600 text-white text-[10px] font-bold cursor-pointer"
+                      title="Only Balance Excel डाउनलोड"
+                    >
+                      💰 Balance
+                    </button>
+                  </div>
+                </div>
+
+                {/* Date Preset Strip */}
+                <div className="flex items-center gap-1 overflow-x-auto no-scrollbar">
+                  {[
+                    { id: "all", label: "सभी तारीख" },
+                    { id: "today", label: "आज" },
+                    { id: "7d", label: "7 दिन" },
+                    { id: "month", label: "इस माह" },
+                    { id: "custom", label: "📅 कस्टम" }
+                  ].map(dp => (
+                    <button
+                      key={dp.id}
+                      type="button"
+                      onClick={() => setPartyDatePreset(dp.id)}
+                      className={`px-2 py-1 rounded-lg text-[10px] font-bold shrink-0 cursor-pointer ${
+                        partyDatePreset === dp.id ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-600"
+                      }`}
+                    >
+                      {dp.label}
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    onClick={() => setShowMobileCitySummary(prev => !prev)}
+                    className={`ml-auto px-2 py-1 rounded-lg text-[10px] font-extrabold shrink-0 cursor-pointer border ${
+                      showMobileCitySummary ? "bg-indigo-700 text-white border-indigo-700" : "bg-indigo-50 text-indigo-800 border-indigo-200"
+                    }`}
+                  >
+                    🏘️ शहर सारांश ({mobileCitySummary.length})
+                  </button>
+                </div>
+
+                {partyDatePreset === "custom" && (
+                  <div className="flex items-center gap-1.5 bg-indigo-50 p-1.5 rounded-xl border border-indigo-200">
+                    <input
+                      type="date"
+                      value={partyDateStart}
+                      onChange={e => setPartyDateStart(e.target.value)}
+                      className="flex-1 min-w-0 border border-slate-200 rounded px-1.5 py-1 text-[11px] bg-white text-slate-700"
+                    />
+                    <span className="text-[10px] font-bold text-slate-500">से</span>
+                    <input
+                      type="date"
+                      value={partyDateEnd}
+                      onChange={e => setPartyDateEnd(e.target.value)}
+                      className="flex-1 min-w-0 border border-slate-200 rounded px-1.5 py-1 text-[11px] bg-white text-slate-700"
+                    />
+                  </div>
+                )}
+
+                {showMobileCitySummary && mobileCitySummary.length > 0 && (
+                  <div className="space-y-1.5 pt-1 border-t border-slate-100 max-h-56 overflow-y-auto">
+                    {mobileCitySummary.map(c => {
+                      const activeVil = partyVillageFilter.toLowerCase() === c.village.toLowerCase();
+                      return (
+                        <div
+                          key={c.village}
+                          onClick={() => setPartyVillageFilter(activeVil ? "all" : c.village)}
+                          className={`p-2 rounded-xl border text-[11px] cursor-pointer flex items-center justify-between gap-2 ${
+                            activeVil ? "bg-indigo-50 border-indigo-400" : "bg-slate-50 border-slate-200"
+                          }`}
+                        >
+                          <div className="min-w-0">
+                            <div className="font-black text-slate-800 truncate">🏘️ {c.village} ({c.totalParties} पार्टियां)</div>
+                            <div className="text-[10px] text-amber-700 font-bold">
+                              ⏳ {c.minDaysOld}–{c.maxDaysOld} दिन • नया: ₹{Math.round(c.newBalance30d).toLocaleString("en-IN")} | पुराना: ₹{Math.round(c.oldBalanceOver30d).toLocaleString("en-IN")}
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <div className="font-black text-emerald-700">₹{Math.round(c.totalToCollect).toLocaleString("en-IN")}</div>
+                            {c.totalToPay > 0 && <div className="text-[10px] text-rose-600 font-bold">देने: ₹{Math.round(c.totalToPay).toLocaleString("en-IN")}</div>}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
               {partyFilterTab !== "all" && (
                 <div className="flex items-center justify-between bg-indigo-50/90 border border-indigo-200/80 px-3 py-1.5 rounded-xl text-xs text-indigo-950 font-medium">
                   <span className="truncate">
@@ -10497,6 +10655,11 @@ function MobileVyaparAppContent() {
                             <span className={`text-[10px] font-bold block ${bal > 0 ? "text-emerald-600" : bal < 0 ? (isSupplier ? "text-rose-600" : "text-teal-600") : "text-slate-400"}`}>
                               {bal > 0 ? (isSupplier ? "🟢 एडवांस दिया" : "🟢 लेने हैं") : bal < 0 ? (isSupplier ? "🔴 देने हैं" : "🔵 एडवांस जमा (ग्राहक)") : "हिसाब चुकता"}
                             </span>
+                            {bal !== 0 && (
+                              <span className="text-[9px] text-amber-700 font-bold block">
+                                ⏳ {getPartyDaysOld(p) > 0 ? `${getPartyDaysOld(p)} दिन पुराना` : "आज का"}
+                              </span>
+                            )}
                           </div>
                           <button
                             type="button"
@@ -14250,7 +14413,12 @@ function MobileVyaparAppContent() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setShowPartyStatementModal(true)}
+                  onClick={() => {
+                    setStatementPeriodFilter("all");
+                    setStatementStartDate("");
+                    setStatementEndDate("");
+                    setShowPartyStatementModal(true);
+                  }}
                   className="py-2 px-3 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-extrabold text-xs rounded-xl flex items-center justify-center gap-1 cursor-pointer active:scale-95 transition shadow-xs"
                   title="पूरा खाता विवरण / पासबुक (Statement) देखें"
                 >
@@ -16832,8 +17000,43 @@ function MobileVyaparAppContent() {
               // Extract unique sites from all rows for site filtering
               const availableSites = Array.from(new Set(statementRows.map(r => (r.siteName || r.site || '').trim()).filter(Boolean)));
 
-              // Multi-criteria filter: Site Filter + 100+ Bills Search
+              // Multi-criteria filter: Date Period + Site Filter + 100+ Bills Search
+              const isStmtFilterOn = statementPeriodFilter !== 'all' || statementSiteFilter !== 'ALL' || Boolean(statementSearchTerm.trim()) || Boolean(statementStartDate) || Boolean(statementEndDate);
               const filteredRows = statementRows.filter(r => {
+                if (statementPeriodFilter !== 'all') {
+                  const dt = r.date ? new Date(r.date) : null;
+                  if (!dt || isNaN(dt.getTime())) return false;
+                  const now = new Date();
+                  let fromDt = null;
+                  let toDt = null;
+                  if (statementPeriodFilter === 'today') {
+                    fromDt = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+                    toDt = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+                  } else if (statementPeriodFilter === '7d') {
+                    fromDt = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6, 0, 0, 0, 0);
+                    toDt = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+                  } else if (statementPeriodFilter === 'month') {
+                    fromDt = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+                    toDt = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
+                  } else if (statementPeriodFilter === 'FY2526') {
+                    fromDt = new Date('2025-04-01T00:00:00.000Z');
+                    toDt = new Date('2026-03-31T23:59:59.999Z');
+                  } else if (statementPeriodFilter === 'FY2627') {
+                    fromDt = new Date('2026-04-01T00:00:00.000Z');
+                    toDt = new Date('2027-03-31T23:59:59.999Z');
+                  } else if (statementPeriodFilter === 'custom') {
+                    if (statementStartDate) {
+                      fromDt = new Date(statementStartDate);
+                      fromDt.setHours(0, 0, 0, 0);
+                    }
+                    if (statementEndDate) {
+                      toDt = new Date(statementEndDate);
+                      toDt.setHours(23, 59, 59, 999);
+                    }
+                  }
+                  if (fromDt && dt < fromDt) return false;
+                  if (toDt && dt > toDt) return false;
+                }
                 const rSite = (r.siteName || r.site || '').trim();
                 if (statementSiteFilter !== 'ALL' && rSite !== statementSiteFilter) return false;
                 if (statementSearchTerm.trim()) {
@@ -16846,6 +17049,9 @@ function MobileVyaparAppContent() {
                 }
                 return true;
               });
+              const shownDeb = isStmtFilterOn ? filteredRows.reduce((s, r) => s + (Number(r.debit) || 0), 0) : totalDeb;
+              const shownCred = isStmtFilterOn ? filteredRows.reduce((s, r) => s + (Number(r.credit) || 0), 0) : totalCred;
+              const shownNetBal = isStmtFilterOn ? (shownDeb - shownCred) : finalBal;
 
               return (
                 <>
@@ -16853,24 +17059,71 @@ function MobileVyaparAppContent() {
                   <div className="shrink-0 grid grid-cols-3 gap-2 p-3 bg-slate-50 rounded-2xl border border-slate-200 text-center">
                     <div>
                       <div className="text-[10px] font-bold text-slate-500 uppercase">कुल नाम (Debit)</div>
-                      <div className="font-black text-xs sm:text-sm text-slate-800 font-mono mt-0.5">₹{totalDeb.toLocaleString('en-IN')}</div>
+                      <div className="font-black text-xs sm:text-sm text-slate-800 font-mono mt-0.5">₹{shownDeb.toLocaleString('en-IN')}</div>
                     </div>
                     <div>
                       <div className="text-[10px] font-bold text-slate-500 uppercase">कुल जमा (Credit)</div>
-                      <div className="font-black text-xs sm:text-sm text-emerald-700 font-mono mt-0.5">₹{totalCred.toLocaleString('en-IN')}</div>
+                      <div className="font-black text-xs sm:text-sm text-emerald-700 font-mono mt-0.5">₹{shownCred.toLocaleString('en-IN')}</div>
                     </div>
                     <div className={`p-1.5 rounded-xl border ${badgeStyle}`}>
                       <div className="text-[10px] font-black uppercase">
-                        {badgeLabel}
+                        {isStmtFilterOn ? 'अवधि शेष' : badgeLabel}
                       </div>
                       <div className="font-black text-sm sm:text-base font-mono">
-                        ₹{Math.abs(finalBal).toLocaleString('en-IN')}
+                        ₹{Math.abs(shownNetBal).toLocaleString('en-IN')}
                       </div>
                     </div>
                   </div>
 
-                  {/* 🔍 Search & Multi-Site Filter Ribbon for 100+ Bills */}
+                  {/* 🔍 Search, Custom Date & Multi-Site Filter Ribbon for 100+ Bills */}
                   <div className="shrink-0 space-y-2">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <select
+                        value={statementPeriodFilter}
+                        onChange={(e) => setStatementPeriodFilter(e.target.value)}
+                        className="px-2 py-1.5 bg-indigo-50 border border-indigo-200 rounded-xl text-[11px] font-extrabold text-indigo-800 outline-none cursor-pointer"
+                      >
+                        <option value="all">📅 सभी समय</option>
+                        <option value="today">आज</option>
+                        <option value="7d">पिछले 7 दिन</option>
+                        <option value="month">इस माह</option>
+                        <option value="FY2526">FY 2025-26</option>
+                        <option value="FY2627">FY 2026-27</option>
+                        <option value="custom">📅 कस्टम तारीख चुनें</option>
+                      </select>
+                      {statementPeriodFilter === 'custom' && (
+                        <div className="flex items-center gap-1 bg-slate-50 border border-slate-200 px-2 py-1 rounded-xl">
+                          <input
+                            type="date"
+                            value={statementStartDate}
+                            onChange={(e) => setStatementStartDate(e.target.value)}
+                            className="border border-slate-200 rounded px-1 py-0.5 text-[11px] bg-white text-slate-700"
+                          />
+                          <span className="text-[10px] font-bold text-slate-500">से</span>
+                          <input
+                            type="date"
+                            value={statementEndDate}
+                            onChange={(e) => setStatementEndDate(e.target.value)}
+                            className="border border-slate-200 rounded px-1 py-0.5 text-[11px] bg-white text-slate-700"
+                          />
+                        </div>
+                      )}
+                      {isStmtFilterOn && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setStatementPeriodFilter("all");
+                            setStatementStartDate("");
+                            setStatementEndDate("");
+                            setStatementSiteFilter("ALL");
+                            setStatementSearchTerm("");
+                          }}
+                          className="px-2 py-1 bg-rose-50 text-rose-700 border border-rose-200 rounded-lg text-[10px] font-bold cursor-pointer"
+                        >
+                          रीसेट ✕
+                        </button>
+                      )}
+                    </div>
                     <div className="flex gap-2 items-center">
                       <div className="relative flex-1">
                         <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" size={14} />

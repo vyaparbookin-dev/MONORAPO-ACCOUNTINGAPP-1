@@ -1790,7 +1790,7 @@ export const getRestaurantAnalytics = async (req, res) => {
 
 export const getPartyWiseReport = async (req, res) => {
   try {
-    const coFilter = req.companyId 
+    const coFilter = req.companyId
       ? (mongoose.Types.ObjectId.isValid(req.companyId)
         ? { $in: [req.companyId, new mongoose.Types.ObjectId(req.companyId)] }
         : req.companyId)
@@ -1799,19 +1799,47 @@ export const getPartyWiseReport = async (req, res) => {
     const partyQuery = { isDeleted: { $ne: true }, isActive: { $ne: false } };
     const billQuery = { isDeleted: { $ne: true } };
     const purchaseQuery = { isDeleted: { $ne: true } };
+    const partyTxQuery = { isDeleted: { $ne: true } };
 
     if (coFilter) {
       partyQuery.companyId = coFilter;
       billQuery.companyId = coFilter;
       purchaseQuery.companyId = coFilter;
+      partyTxQuery.companyId = coFilter;
     }
 
-    const [parties, bills, purchases] = await Promise.all([
+    const { startDate, endDate } = req.query || {};
+    let startDt = null;
+    let endDt = null;
+    if (startDate) {
+      startDt = new Date(startDate);
+      if (!isNaN(startDt.getTime())) startDt.setHours(0, 0, 0, 0);
+      else startDt = null;
+    }
+    if (endDate) {
+      endDt = new Date(endDate);
+      if (!isNaN(endDt.getTime())) endDt.setHours(23, 59, 59, 999);
+      else endDt = null;
+    }
+    const hasDateWindow = Boolean(startDt || endDt);
+    const inDateWindow = (dVal) => {
+      if (!hasDateWindow) return true;
+      if (!dVal) return false;
+      const d = new Date(dVal);
+      if (isNaN(d.getTime())) return false;
+      if (startDt && d < startDt) return false;
+      if (endDt && d > endDt) return false;
+      return true;
+    };
+
+    const [parties, bills, purchases, partyTxs] = await Promise.all([
       Party.find(partyQuery).lean(),
       Bill.find(billQuery).lean(),
-      Purchase.find(purchaseQuery).lean()
+      Purchase.find(purchaseQuery).lean(),
+      PartyTransaction.find(partyTxQuery).lean()
     ]);
 
+    const nowMs = Date.now();
     const report = parties.map(p => {
       const pIdStr = String(p._id);
       const pNameNorm = String(p.name || p.partyName || "").trim().toLowerCase();
@@ -1821,25 +1849,89 @@ export const getPartyWiseReport = async (req, res) => {
         const bPartyName = String(b.customerName || b.partyName || "").trim().toLowerCase();
         return (bPartyId && bPartyId === pIdStr) || (bPartyName && bPartyName === pNameNorm);
       });
-      const totalSales = partyBills.reduce((s, b) => s + (Number(b.finalAmount || b.total || 0) || 0), 0);
-
       const partyPurchases = purchases.filter(pr => {
         const prSuppId = String(pr.supplierId || pr.supplier || "");
         const prSuppName = String(pr.supplierName || pr.supplier || "").trim().toLowerCase();
         return (prSuppId && prSuppId === pIdStr) || (prSuppName && prSuppName === pNameNorm);
       });
-      const totalPurchase = partyPurchases.reduce((s, pr) => s + (Number(pr.totalAmount || pr.total || 0) || 0), 0);
+      const matchingTxs = partyTxs.filter(tx => {
+        const txPid = String(tx.partyId || "");
+        const txPname = String(tx.partyName || "").trim().toLowerCase();
+        return (txPid && txPid === pIdStr) || (txPname && txPname === pNameNorm);
+      });
 
+      const totalSales = partyBills.reduce((s, b) => s + (Number(b.finalAmount || b.total || 0) || 0), 0);
+      const totalPurchase = partyPurchases.reduce((s, pr) => s + (Number(pr.totalAmount || pr.total || 0) || 0), 0);
       const balance = Number(p.balance !== undefined ? p.balance : (p.currentBalance !== undefined ? p.currentBalance : (p.openingBalance || 0)));
+
+      // Date window period totals
+      const periodBills = hasDateWindow ? partyBills.filter(b => inDateWindow(b.date || b.createdAt)) : partyBills;
+      const periodPurchases = hasDateWindow ? partyPurchases.filter(pr => inDateWindow(pr.date || pr.purchaseDate || pr.createdAt)) : partyPurchases;
+      const periodTxs = hasDateWindow ? matchingTxs.filter(tx => inDateWindow(tx.date || tx.createdAt)) : matchingTxs;
+
+      const periodSales = periodBills.reduce((s, b) => s + (Number(b.finalAmount || b.total || 0) || 0), 0);
+      const periodPurchaseAmt = periodPurchases.reduce((s, pr) => s + (Number(pr.totalAmount || pr.total || 0) || 0), 0);
+      const isSupplier = (p.partyType || p.type) === "supplier";
+      const periodTxDebit = periodTxs.reduce((s, tx) => s + (tx.type === "paid" || tx.type === "debit" ? Number(tx.amount || 0) : 0), 0);
+      const periodTxCredit = periodTxs.reduce((s, tx) => s + (tx.type === "received" || tx.type === "credit" ? Number(tx.amount || 0) : 0), 0);
+      const periodDebit = (isSupplier ? 0 : periodSales) + periodTxDebit;
+      const periodCredit = (isSupplier ? periodPurchaseAmt : 0) + periodTxCredit;
+
+      // Activity timestamps for accurate Newer vs Oldest & Aging analysis
+      const allDates = [
+        p.openingBalanceDate,
+        p.createdAt,
+        p.updatedAt,
+        ...partyBills.map(b => b.date || b.createdAt),
+        ...partyPurchases.map(pr => pr.date || pr.purchaseDate || pr.createdAt),
+        ...matchingTxs.map(tx => tx.date || tx.createdAt)
+      ]
+        .filter(Boolean)
+        .map(d => new Date(d))
+        .filter(d => !isNaN(d.getTime()) && d.getFullYear() >= 2000);
+
+      const oldestDt = allDates.length > 0 ? new Date(Math.min(...allDates.map(d => d.getTime()))) : null;
+      const latestDt = allDates.length > 0 ? new Date(Math.max(...allDates.map(d => d.getTime()))) : null;
+      const ageRefDt = p.openingBalanceDate && !isNaN(new Date(p.openingBalanceDate).getTime())
+        ? new Date(p.openingBalanceDate)
+        : (oldestDt || latestDt);
+      const daysOld = ageRefDt ? Math.max(0, Math.floor((nowMs - ageRefDt.getTime()) / (1000 * 60 * 60 * 24))) : 0;
+      const lastActivityDays = latestDt ? Math.max(0, Math.floor((nowMs - latestDt.getTime()) / (1000 * 60 * 60 * 24))) : 0;
+
+      const hasActivityInPeriod = !hasDateWindow ||
+        periodBills.length > 0 ||
+        periodPurchases.length > 0 ||
+        periodTxs.length > 0 ||
+        inDateWindow(p.openingBalanceDate) ||
+        inDateWindow(p.updatedAt) ||
+        inDateWindow(p.createdAt);
 
       return {
         _id: p._id,
         partyName: p.name || p.partyName || "Unnamed Party",
+        name: p.name || p.partyName || "Unnamed Party",
         phone: p.mobileNumber || p.phone || "",
         partyType: p.partyType || p.type || "customer",
+        village: p.village || p.city || "",
+        city: p.city || p.village || "",
         address: p.address || "",
+        openingBalance: Number(p.openingBalance || 0),
+        openingBalanceDate: p.openingBalanceDate || null,
+        createdAt: p.createdAt || null,
+        updatedAt: p.updatedAt || null,
+        oldestActivityDate: oldestDt ? oldestDt.toISOString() : null,
+        lastActivityDate: latestDt ? latestDt.toISOString() : null,
+        daysOld,
+        lastActivityDays,
         totalPurchase,
         totalSales,
+        periodSales,
+        periodPurchase: periodPurchaseAmt,
+        periodDebit,
+        periodCredit,
+        periodNet: periodDebit - periodCredit,
+        hasActivityInPeriod,
+        txCountInPeriod: periodBills.length + periodPurchases.length + periodTxs.length,
         balance
       };
     });

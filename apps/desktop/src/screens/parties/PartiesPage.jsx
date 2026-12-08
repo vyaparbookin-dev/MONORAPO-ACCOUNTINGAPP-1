@@ -9,6 +9,14 @@ import { getWebSafeImageUrl, compressImageFile, isPdfUrl } from '../../utils/pho
 import { storageManager, normalizePartyKey } from '../../services/storageManager';
 import { useCompany } from '../../contexts/CompanyContext';
 import { downloadOrPrintA4Statement } from '../../utils/statementPdfGenerator';
+import {
+  getPartyVillageLabel,
+  matchesPartyDateFilter,
+  sortPartiesByMode,
+  buildCityWiseSummary,
+  exportPartiesListExcelOrPrint,
+  getPartyDaysOld
+} from '../../utils/partyLedgerHelpers';
 
 export const openWhatsAppDirectly = (phoneNumber, text) => {
   const cleanPhone = (phoneNumber || '').replace(/[^0-9]/g, '');
@@ -969,6 +977,11 @@ export default function PartiesPage() {
   const [savingNewBill, setSavingNewBill] = useState(false);
 
   const [villageFilter, setVillageFilter] = useState('all');
+  const [partySortOrder, setPartySortOrder] = useState('newest'); // 'newest' | 'oldest' | 'highest_bal' | 'lowest_bal' | 'name_asc'
+  const [partyDatePreset, setPartyDatePreset] = useState('all'); // 'all' | 'today' | '7d' | 'month' | 'custom'
+  const [partyDateStart, setPartyDateStart] = useState('');
+  const [partyDateEnd, setPartyDateEnd] = useState('');
+  const [showCitySummaryHub, setShowCitySummaryHub] = useState(false);
 
   const [formData, setFormData] = useState({
     name: '',
@@ -3213,58 +3226,52 @@ export default function PartiesPage() {
   });
   const directoryCount = directoryParties.length;
 
-  const getPartyVillageValue = (p) => String(p?.village || p?.city || (p?.address && p.address !== 'Local' ? p.address : '') || '').trim();
+  const getPartyVillageValue = (p) => getPartyVillageLabel(p, '');
   const uniquePartyVillages = Array.from(new Set(deduplicatedParties.map(getPartyVillageValue).filter(Boolean))).sort((a, b) => a.localeCompare(b));
 
-  // Filtered Parties calculation
-  const filteredParties = deduplicatedParties.filter(p => {
-    const matchesVillage = villageFilter === 'all' || getPartyVillageValue(p).toLowerCase() === villageFilter.toLowerCase();
-    if (!matchesVillage) return false;
+  const partiesMatchingTypeAndDate = useMemo(() => {
     const q = searchTerm.toLowerCase().trim();
-    const matchesSearch = !q || 
-      String(p?.name || '').toLowerCase().includes(q) || 
-      String(p?.mobileNumber || p?.phone || '').includes(q) ||
-      String(p?.alternatePhone || p?.alternate_phone || '').includes(q) ||
-      String(p?.village || p?.city || '').toLowerCase().includes(q) ||
-      String(p?.address || '').toLowerCase().includes(q) ||
-      String(p?.profession || '').toLowerCase().includes(q) ||
-      String(p?.contactCategory || '').toLowerCase().includes(q);
-    const pType = (p?.partyType || p?.type || 'customer').toLowerCase();
-    const bal = Number(p?.currentBalance ?? p?.balance ?? 0);
+    return deduplicatedParties.filter(p => {
+      if (!matchesPartyDateFilter(p, partyDatePreset, partyDateStart, partyDateEnd)) return false;
+      const matchesSearch = !q ||
+        String(p?.name || '').toLowerCase().includes(q) ||
+        String(p?.mobileNumber || p?.phone || '').includes(q) ||
+        String(p?.alternatePhone || p?.alternate_phone || '').includes(q) ||
+        String(p?.village || p?.city || '').toLowerCase().includes(q) ||
+        String(p?.address || '').toLowerCase().includes(q) ||
+        String(p?.profession || '').toLowerCase().includes(q) ||
+        String(p?.contactCategory || '').toLowerCase().includes(q);
+      if (q) return matchesSearch;
 
-    let matchesType = true;
-    if (filterType === 'to_collect') {
-      matchesType = bal > 0.01;
-    } else if (filterType === 'to_pay') {
-      matchesType = bal < -0.01;
-    } else if (filterType === 'zero_balance') {
-      matchesType = Math.abs(bal) <= 0.01;
-    } else if (filterType === 'customer') {
-      matchesType = pType === 'customer' || pType === 'both';
-    } else if (filterType === 'supplier') {
-      matchesType = pType === 'supplier' || pType === 'both';
-    } else if (filterType === 'personal') {
-      matchesType = pType === 'personal';
-    } else if (filterType === 'directory') {
-      const cCat = (p?.contactCategory || '').toLowerCase();
-      const prof = (p?.profession || '').toLowerCase();
-      const isTrade = ['painter', 'plumber', 'contractor', 'transporter', 'electrician', 'carpenter', 'mason', 'architect', 'b2b', 'other', 'lead'].includes(cCat) || Boolean(prof);
-      if (!isTrade) {
-        matchesType = false;
-      } else if (tradeCategoryFilter !== 'all') {
-        matchesType = cCat === tradeCategoryFilter || prof.includes(tradeCategoryFilter);
-      } else {
-        matchesType = true;
+      const pType = (p?.partyType || p?.type || 'customer').toLowerCase();
+      const bal = Number(p?.currentBalance ?? p?.balance ?? 0);
+      if (filterType === 'to_collect') return bal > 0.01;
+      if (filterType === 'to_pay') return bal < -0.01;
+      if (filterType === 'zero_balance') return Math.abs(bal) <= 0.01;
+      if (filterType === 'customer') return pType === 'customer' || pType === 'both';
+      if (filterType === 'supplier') return pType === 'supplier' || pType === 'both';
+      if (filterType === 'personal') return pType === 'personal';
+      if (filterType === 'directory') {
+        const cCat = (p?.contactCategory || '').toLowerCase();
+        const prof = (p?.profession || '').toLowerCase();
+        const isTrade = ['painter', 'plumber', 'contractor', 'transporter', 'electrician', 'carpenter', 'mason', 'architect', 'b2b', 'other', 'lead'].includes(cCat) || Boolean(prof);
+        if (!isTrade) return false;
+        if (tradeCategoryFilter !== 'all') return cCat === tradeCategoryFilter || prof.includes(tradeCategoryFilter);
+        return true;
       }
-    }
+      return true;
+    });
+  }, [deduplicatedParties, partyDatePreset, partyDateStart, partyDateEnd, searchTerm, filterType, tradeCategoryFilter]);
 
-    // Always search across all parties when searching so zero-balance parties are never hidden!
-    if (q) {
-      return matchesSearch;
-    }
+  const citySummaryRows = useMemo(() => buildCityWiseSummary(partiesMatchingTypeAndDate), [partiesMatchingTypeAndDate]);
 
-    return matchesType;
-  });
+  // Filtered & Sorted Parties calculation (supports Newer/Oldest switch + Balance Sort + Village Filter)
+  const filteredParties = useMemo(() => {
+    const vilFiltered = partiesMatchingTypeAndDate.filter(p =>
+      villageFilter === 'all' || getPartyVillageValue(p).toLowerCase() === villageFilter.toLowerCase()
+    );
+    return sortPartiesByMode(vilFiltered, partySortOrder);
+  }, [partiesMatchingTypeAndDate, villageFilter, partySortOrder]);
 
   useEffect(() => {
     const updateWidth = () => {
@@ -4568,6 +4575,251 @@ export default function PartiesPage() {
           </div>
         </div>
 
+        {/* Newer/Oldest Switch, Custom Date Filter, City Summary & Detailed/Only-Balance Exports */}
+        <div className="bg-white p-3.5 rounded-2xl shadow-sm border border-gray-200 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            {/* Newer <-> Oldest Switch + Sort */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-black text-slate-500">क्रम:</span>
+              <div className="inline-flex bg-slate-100 p-0.5 rounded-xl border border-slate-200">
+                <button
+                  type="button"
+                  onClick={() => setPartySortOrder('newest')}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer transition ${
+                    partySortOrder === 'newest' ? 'bg-indigo-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  🆕 नया पहले (Newer)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPartySortOrder('oldest')}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-extrabold cursor-pointer transition ${
+                    partySortOrder === 'oldest' ? 'bg-amber-600 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  🕰️ सबसे पुराना पहले (Oldest)
+                </button>
+              </div>
+              <select
+                value={partySortOrder}
+                onChange={e => setPartySortOrder(e.target.value)}
+                className="px-2.5 py-1.5 border border-slate-200 rounded-xl bg-slate-50 text-[11px] font-bold text-slate-700 outline-none cursor-pointer"
+              >
+                <option value="newest">🕒 लेटेस्ट पहले (Newer)</option>
+                <option value="oldest">⏳ सबसे पुराना पहले (Oldest)</option>
+                <option value="highest_bal">💰 सबसे ज्यादा बाकी ₹ पहले</option>
+                <option value="lowest_bal">🪙 सबसे कम बाकी ₹ पहले</option>
+                <option value="name_asc">🔤 नाम A–Z</option>
+              </select>
+            </div>
+
+            {/* Party List Date Range Filter */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] font-black text-slate-500 flex items-center gap-1"><Calendar size={12} className="text-indigo-600" /> तारीख:</span>
+              {[
+                { id: 'all', label: 'सभी' },
+                { id: 'today', label: 'आज' },
+                { id: '7d', label: '7 दिन' },
+                { id: 'month', label: 'इस माह' },
+                { id: 'custom', label: '📅 कस्टम' }
+              ].map(dp => (
+                <button
+                  key={dp.id}
+                  type="button"
+                  onClick={() => setPartyDatePreset(dp.id)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold cursor-pointer transition ${
+                    partyDatePreset === dp.id
+                      ? 'bg-indigo-600 text-white shadow-xs'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {dp.label}
+                </button>
+              ))}
+              {partyDatePreset === 'custom' && (
+                <div className="flex items-center gap-1 bg-indigo-50 px-2 py-1 rounded-xl border border-indigo-200">
+                  <input
+                    type="date"
+                    value={partyDateStart}
+                    onChange={e => setPartyDateStart(e.target.value)}
+                    className="border border-slate-200 rounded px-1.5 py-0.5 text-[11px] bg-white text-slate-700 outline-none"
+                  />
+                  <span className="text-[10px] font-bold text-slate-500">से</span>
+                  <input
+                    type="date"
+                    value={partyDateEnd}
+                    onChange={e => setPartyDateEnd(e.target.value)}
+                    className="border border-slate-200 rounded px-1.5 py-0.5 text-[11px] bg-white text-slate-700 outline-none"
+                  />
+                </div>
+              )}
+              {(partyDatePreset !== 'all' || villageFilter !== 'all') && (
+                <button
+                  type="button"
+                  onClick={() => { setPartyDatePreset('all'); setPartyDateStart(''); setPartyDateEnd(''); setVillageFilter('all'); }}
+                  className="px-2 py-1 rounded-lg text-[11px] font-bold bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 cursor-pointer"
+                >
+                  रीसेट ✕
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* City/Village Summary Strip + Detailed vs Only-Balance Export Buttons */}
+          <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowCitySummaryHub(prev => !prev)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer transition flex items-center gap-1.5 border ${
+                  showCitySummaryHub
+                    ? 'bg-indigo-700 text-white border-indigo-700 shadow-xs'
+                    : 'bg-indigo-50 text-indigo-800 border-indigo-200 hover:bg-indigo-100'
+                }`}
+              >
+                <MapPin size={13} />
+                <span>🏘️ गाँव / शहर-वार हिसाब ({citySummaryRows.length} क्षेत्र • {filteredParties.length} पार्टियां)</span>
+              </button>
+              {citySummaryRows.slice(0, 5).map(c => {
+                const isSelected = villageFilter.toLowerCase() === c.village.toLowerCase();
+                return (
+                  <button
+                    key={c.village}
+                    type="button"
+                    onClick={() => setVillageFilter(isSelected ? 'all' : c.village)}
+                    className={`px-2.5 py-1 rounded-xl text-[11px] font-bold cursor-pointer transition border ${
+                      isSelected
+                        ? 'bg-emerald-700 text-white border-emerald-700 shadow-xs'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
+                    }`}
+                    title={`${c.village}: ${c.totalParties} पार्टियां | ${c.minDaysOld}–${c.maxDaysOld} दिन पुराना | लेने हैं ₹${c.totalToCollect.toLocaleString('en-IN')}`}
+                  >
+                    🏘️ {c.village} ({c.totalParties}) • ₹{Math.round(c.totalToCollect).toLocaleString('en-IN')}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => exportPartiesListExcelOrPrint({
+                  parties: filteredParties,
+                  mode: 'detailed',
+                  villageLabel: villageFilter === 'all' ? 'सभी गाँव / शहर' : villageFilter,
+                  dateLabel: partyDatePreset === 'custom' ? `${partyDateStart || 'शुरुआत'} से ${partyDateEnd || 'आज'}` : partyDatePreset,
+                  sortLabel: partySortOrder,
+                  shopName: selectedCompany?.name || 'गणेश हार्डवेयर',
+                  action: 'excel'
+                })}
+                className="px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold cursor-pointer flex items-center gap-1 shadow-2xs"
+                title="सभी जानकारी + गाँव-वार सारांश Excel डाउनलोड करें"
+              >
+                <FileSpreadsheet size={13} /> 📋 Detailed Excel
+              </button>
+              <button
+                type="button"
+                onClick={() => exportPartiesListExcelOrPrint({
+                  parties: filteredParties,
+                  mode: 'balance',
+                  villageLabel: villageFilter === 'all' ? 'सभी गाँव / शहर' : villageFilter,
+                  dateLabel: partyDatePreset === 'custom' ? `${partyDateStart || 'शुरुआत'} से ${partyDateEnd || 'आज'}` : partyDatePreset,
+                  sortLabel: partySortOrder,
+                  shopName: selectedCompany?.name || 'गणेश हार्डवेयर',
+                  action: 'excel'
+                })}
+                className="px-2.5 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-bold cursor-pointer flex items-center gap-1 shadow-2xs"
+                title="केवल नाम, गाँव, दिन और बकाया राशि Excel डाउनलोड करें"
+              >
+                <Download size={13} /> 💰 Only Balance Excel
+              </button>
+              <button
+                type="button"
+                onClick={() => exportPartiesListExcelOrPrint({
+                  parties: filteredParties,
+                  mode: 'balance',
+                  villageLabel: villageFilter === 'all' ? 'सभी गाँव / शहर' : villageFilter,
+                  dateLabel: partyDatePreset === 'custom' ? `${partyDateStart || 'शुरुआत'} से ${partyDateEnd || 'आज'}` : partyDatePreset,
+                  sortLabel: partySortOrder,
+                  shopName: selectedCompany?.name || 'गणेश हार्डवेयर',
+                  action: 'print'
+                })}
+                className="px-2.5 py-1.5 rounded-xl bg-slate-700 hover:bg-slate-800 text-white text-[11px] font-bold cursor-pointer flex items-center gap-1 shadow-2xs"
+                title="केवल बैलेंस लिस्ट + शहर सारांश प्रिंट / PDF"
+              >
+                <Printer size={13} /> 🖨️ Print / PDF
+              </button>
+            </div>
+          </div>
+
+          {/* Expandable City / Village-Wise Detailed Breakdown Panel */}
+          {showCitySummaryHub && (
+            <div className="bg-slate-50 border border-slate-200 rounded-2xl p-3 overflow-x-auto">
+              <div className="flex items-center justify-between mb-2">
+                <h3 className="text-xs font-black text-slate-800">
+                  📊 शहर / गाँव-वार संख्या, पुराना-नया बकाया व कुल हिसाब (क्लिक करके फ़िल्टर करें)
+                </h3>
+                <button type="button" onClick={() => setShowCitySummaryHub(false)} className="text-xs font-bold text-slate-500 hover:text-slate-800 cursor-pointer">बंद करें ✕</button>
+              </div>
+              <table className="w-full text-xs bg-white rounded-xl overflow-hidden border border-slate-200">
+                <thead className="bg-slate-100 text-slate-700 font-bold">
+                  <tr>
+                    <th className="px-3 py-2 text-left">गाँव / शहर</th>
+                    <th className="px-3 py-2 text-center">कुल पार्टियां</th>
+                    <th className="px-3 py-2 text-center">दिन रेंज (नया–पुराना)</th>
+                    <th className="px-3 py-2 text-right">नया बाकी (≤30 दिन)</th>
+                    <th className="px-3 py-2 text-right">पुराना बाकी (&gt;30 दिन)</th>
+                    <th className="px-3 py-2 text-right">कुल लेने हैं ₹</th>
+                    <th className="px-3 py-2 text-right">कुल देने हैं ₹</th>
+                    <th className="px-3 py-2 text-center">एक्शन</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {citySummaryRows.map(c => (
+                    <tr key={c.village} className={villageFilter.toLowerCase() === c.village.toLowerCase() ? 'bg-indigo-50/70' : 'hover:bg-slate-50'}>
+                      <td className="px-3 py-2 font-black text-slate-800">🏘️ {c.village}</td>
+                      <td className="px-3 py-2 text-center font-bold">{c.totalParties} <span className="text-[10px] text-slate-500">({c.dueParties} लेने)</span></td>
+                      <td className="px-3 py-2 text-center font-bold text-amber-700">{c.minDaysOld} से {c.maxDaysOld} दिन</td>
+                      <td className="px-3 py-2 text-right font-bold text-indigo-700">₹{Math.round(c.newBalance30d).toLocaleString('en-IN')}</td>
+                      <td className="px-3 py-2 text-right font-bold text-amber-700">₹{Math.round(c.oldBalanceOver30d).toLocaleString('en-IN')}</td>
+                      <td className="px-3 py-2 text-right font-black text-emerald-700">₹{Math.round(c.totalToCollect).toLocaleString('en-IN')}</td>
+                      <td className="px-3 py-2 text-right font-bold text-rose-600">₹{Math.round(c.totalToPay).toLocaleString('en-IN')}</td>
+                      <td className="px-3 py-2 text-center">
+                        <div className="flex items-center justify-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setVillageFilter(villageFilter.toLowerCase() === c.village.toLowerCase() ? 'all' : c.village)}
+                            className="px-2 py-1 rounded bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-bold text-[10px] cursor-pointer"
+                          >
+                            {villageFilter.toLowerCase() === c.village.toLowerCase() ? 'सभी दिखाएं' : 'लिस्ट देखें'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => exportPartiesListExcelOrPrint({
+                              parties: partiesMatchingTypeAndDate.filter(p => getPartyVillageLabel(p, 'अन्य / शहर दर्ज नहीं').toLowerCase() === c.village.toLowerCase()),
+                              mode: 'balance',
+                              title: `${c.village} बकाया सूची`,
+                              villageLabel: c.village,
+                              dateLabel: partyDatePreset,
+                              sortLabel: partySortOrder,
+                              shopName: selectedCompany?.name || 'गणेश हार्डवेयर',
+                              action: 'excel'
+                            })}
+                            className="px-2 py-1 rounded bg-emerald-50 text-emerald-700 hover:bg-emerald-100 font-bold text-[10px] cursor-pointer"
+                          >
+                            Excel
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+
         {/* 📇 Trade Category Sub-Filters when in Directory View */}
         {filterType === 'directory' && (
           <div className="bg-indigo-50/60 p-2.5 rounded-2xl border border-indigo-100 flex items-center gap-1.5 overflow-x-auto">
@@ -4748,7 +5000,7 @@ export default function PartiesPage() {
                           )}
                           {bal !== 0 && (p.updatedAt || p.openingBalanceDate || p.createdAt) && (() => {
                             const actDate = p.openingBalanceDate || p.updatedAt || p.createdAt;
-                            const daysOld = actDate ? Math.max(0, Math.floor((new Date() - new Date(actDate)) / (1000 * 60 * 60 * 24))) : 0;
+                            const daysOld = getPartyDaysOld(p);
                             return (
                               <span className="text-[10px] text-slate-500 block mt-0.5 font-medium">
                                 ⏳ {daysOld > 0 ? `${daysOld} दिन पुराना` : 'आज का हिसाब'} ({new Date(actDate).toLocaleDateString('hi-IN', { day: 'numeric', month: 'short' })})
