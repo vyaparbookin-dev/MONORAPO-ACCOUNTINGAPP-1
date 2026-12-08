@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
-import { ArrowLeft, Edit, Printer, Share2, MessageCircle } from 'lucide-react';
+import { ArrowLeft, Edit, Printer, Share2, MessageCircle, Trash2 } from 'lucide-react';
 import Loader from '../../components/Loader';
 import api from '../../services/api';
 import { useCompany } from '../../contexts/CompanyContext';
@@ -142,6 +142,21 @@ export default function QuotationDetailPage() {
           >
             <Edit size={15} /> <span>एडिट</span>
           </Link>
+          <button
+            type="button"
+            onClick={async () => {
+              if (!window.confirm(`क्या आप वाकई कोटेशन #${quotation.quotationNumber} को हटाना चाहते हैं?`)) return;
+              try {
+                await api.delete(`/api/quotations/${id}`);
+                navigate('/quotations');
+              } catch (e) {
+                alert('कोटेशन हटाने में समस्या आई: ' + (e.response?.data?.message || e.message));
+              }
+            }}
+            className="flex items-center gap-1.5 px-3.5 py-1.5 bg-rose-50 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold hover:bg-rose-100 transition cursor-pointer"
+          >
+            <Trash2 size={15} /> <span>हटाएं</span>
+          </button>
         </div>
       </div>
 

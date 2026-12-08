@@ -53,7 +53,12 @@ export default function CreateQuotationPage() {
   // Data Masters
   const [parties, setParties] = useState([]);
   const [products, setProducts] = useState([]);
+  const [masterCategories, setMasterCategories] = useState([]);
+  const [masterSubCategories, setMasterSubCategories] = useState([]);
+  const [masterBrands, setMasterBrands] = useState([]);
   const [currentCompany, setCurrentCompany] = useState(null);
+  const [quotationStatus, setQuotationStatus] = useState('pending');
+  const [showAllCatalog, setShowAllCatalog] = useState(false);
 
   // Customer Mode: 'existing' or 'new'
   const [customerMode, setCustomerMode] = useState('existing');
@@ -83,8 +88,9 @@ export default function CreateQuotationPage() {
   const [whatsappMessage, setWhatsappMessage] = useState('');
   const [sendingWhatsApp, setSendingWhatsApp] = useState(false);
 
-  // Main Form Data
-  const [formData, setFormData] = useState({
+  const DEFAULT_NOTES = '1. यह कोटेशन 15 दिनों तक मान्य है।\n2. ऑर्डर कन्फर्म होने के 3 दिनों के भीतर माल दिया जाएगा।\n3. जीएसटी नियमानुसार लागू है।';
+
+  const createEmptyFormData = () => ({
     partyId: '',
     customerName: '',
     customerPhone: '',
@@ -96,14 +102,36 @@ export default function CreateQuotationPage() {
     expectedPurchaseDate: '',
     followUpDate: '',
     items: [],
-    notes: '1. यह कोटेशन 15 दिनों तक मान्य है।\n2. ऑर्डर कन्फर्म होने के 3 दिनों के भीतर माल दिया जाएगा।\n3. जीएसटी नियमानुसार लागू है।',
+    notes: DEFAULT_NOTES,
     subTotal: 0,
     totalTax: 0,
     totalAmount: 0,
   });
 
-  // Fetch initial data
+  // Main Form Data
+  const [formData, setFormData] = useState(createEmptyFormData);
+
+  const resetQuotationForm = () => {
+    setFormData(createEmptyFormData());
+    setCustomerMode('existing');
+    setSaveNewPartyToList(true);
+    setActiveRateTier('A');
+    setQuotationStatus('pending');
+    setSelectedCategory('');
+    setSelectedGroup('');
+    setSelectedBrand('');
+    setProductSearchTerm('');
+    setShowProductSuggestions(false);
+    setShowAllCatalog(false);
+    setActiveRowPickerIdx(null);
+    setOcrStatus('');
+  };
+
+  // Fetch initial data & reset form cleanly whenever creating new (/quotations/create)
   useEffect(() => {
+    if (!id) {
+      resetQuotationForm();
+    }
     const fetchData = async () => {
       const coId = localStorage.getItem('companyId') || 'default';
       const cachedParties = storageManager.getParties(coId);
@@ -120,11 +148,25 @@ export default function CreateQuotationPage() {
         setLoading(true);
       }
 
+      const extractMasterNames = (resData, key) => {
+        if (!resData) return [];
+        const d = resData.data && !Array.isArray(resData.data) ? resData.data : resData;
+        let list = [];
+        if (Array.isArray(d?.[key])) list = d[key];
+        else if (Array.isArray(resData?.[key])) list = resData[key];
+        else if (Array.isArray(resData?.data)) list = resData.data;
+        else if (Array.isArray(resData)) list = resData;
+        return list.map(c => (typeof c === 'string' ? c : (c?.name || c?.label || ''))).filter(Boolean);
+      };
+
       try {
-        const [partiesRes, productsRes, companyRes] = await Promise.all([
+        const [partiesRes, productsRes, companyRes, catRes, subCatRes, brandRes] = await Promise.all([
           api.get('/api/parties').catch(() => ({ parties: [] })),
-          api.get('/api/inventory?limit=5000').catch(() => ({ products: [] })),
-          api.get('/api/company').catch(() => null)
+          api.get('/api/inventory?limit=all').catch(() => ({ products: [] })),
+          api.get('/api/company').catch(() => null),
+          api.get('/api/category').catch(() => ({ data: [] })),
+          api.get('/api/subcategory').catch(() => ({ data: [] })),
+          api.get('/api/brand').catch(() => ({ data: [] }))
         ]);
 
         const loadedParties = partiesRes.parties || partiesRes.data?.parties || (Array.isArray(partiesRes?.data) ? partiesRes.data : []);
@@ -137,6 +179,10 @@ export default function CreateQuotationPage() {
           setProducts(loadedProducts);
           storageManager.saveProducts(coId, loadedProducts);
         }
+
+        setMasterCategories(extractMasterNames(catRes?.data || catRes, 'categories'));
+        setMasterSubCategories(extractMasterNames(subCatRes?.data || subCatRes, 'subCategories'));
+        setMasterBrands(extractMasterNames(brandRes?.data || brandRes, 'brands'));
 
         if (companyRes?.companies && companyRes.companies.length > 0) {
           setCurrentCompany(companyRes.companies[0]);
@@ -153,6 +199,7 @@ export default function CreateQuotationPage() {
             const hasExistingParty = Boolean(q.partyId?._id || q.partyId);
             setCustomerMode(hasExistingParty ? 'existing' : 'new');
             setActiveRateTier(q.rateTier || 'A');
+            setQuotationStatus(q.status || 'pending');
 
             // Format items with rate tiers
             const enrichedItems = (q.items || []).map((it, idx) => {
@@ -207,25 +254,36 @@ export default function CreateQuotationPage() {
     fetchData();
   }, [id]);
 
-  // Extract unique categories, groups (sub-categories), and cascading brands
-  const categoriesList = useMemo(() => extractCategoryOptions(products), [products]);
-  const groupsList = useMemo(() => extractGroupOptions(products, selectedCategory), [products, selectedCategory]);
+  // Dynamic Categories, Groups (sub-categories), and Brands from live products + masters
+  const categoriesList = useMemo(
+    () => extractCategoryOptions(products, masterCategories, selectedGroup, selectedBrand),
+    [products, masterCategories, selectedGroup, selectedBrand]
+  );
+  const groupsList = useMemo(
+    () => extractGroupOptions(products, selectedCategory, masterSubCategories, selectedBrand),
+    [products, selectedCategory, masterSubCategories, selectedBrand]
+  );
   const brandsList = useMemo(
-    () => extractBrandOptions(products, selectedCategory, selectedGroup),
-    [products, selectedCategory, selectedGroup]
+    () => extractBrandOptions(products, selectedCategory, selectedGroup, masterBrands),
+    [products, selectedCategory, selectedGroup, masterBrands]
   );
 
   // Filtered products list for product selector (Category -> Group -> Brand -> Search)
-  const filteredProducts = useMemo(
+  const allMatchingProducts = useMemo(
     () =>
       filterCatalogProducts(products, {
         category: selectedCategory,
         group: selectedGroup,
         brand: selectedBrand,
         search: productSearchTerm,
-        limit: 40,
+        limit: 0,
       }),
     [products, selectedCategory, selectedGroup, selectedBrand, productSearchTerm]
+  );
+
+  const filteredProducts = useMemo(
+    () => (showAllCatalog ? allMatchingProducts : allMatchingProducts.slice(0, 100)),
+    [allMatchingProducts, showAllCatalog]
   );
 
   // Recalculate totals whenever items change
@@ -420,10 +478,11 @@ export default function CreateQuotationPage() {
 
     const newItem = {
       id: `item_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-      productId: product._id,
+      productId: product._id || product.id,
       name: product.name,
       category: product.category || '',
-      brand: product.brand || '',
+      subCategory: getProductGroup(product) || '',
+      brand: getProductBrand(product) || '',
       quantity,
       unit: product.unit || 'Pcs',
       rateTier: activeRateTier,
@@ -695,9 +754,9 @@ export default function CreateQuotationPage() {
     }
   };
 
-  // Submit Quotation
-  const handleSubmit = async (e) => {
-    if (e) e.preventDefault();
+  // Submit Quotation (optionally create another fresh blank quotation right after saving)
+  const handleSubmit = async (e, andNew = false) => {
+    if (e && typeof e.preventDefault === 'function') e.preventDefault();
 
     if (!formData.customerName.trim() && !formData.partyId) {
       alert('कृपया ग्राहक का नाम दर्ज करें या पार्टी चुनें!');
@@ -778,7 +837,12 @@ export default function CreateQuotationPage() {
         storageManager.saveQuotations(coId, updated);
       }
 
-      navigate('/quotations');
+      if (andNew) {
+        resetQuotationForm();
+        if (id) navigate('/quotations/create');
+      } else {
+        navigate('/quotations');
+      }
     } catch (err) {
       console.error('Failed to save quotation online, saving offline:', err);
       // Offline fallback: save locally so user work is NEVER lost!
@@ -821,7 +885,64 @@ export default function CreateQuotationPage() {
         });
       } catch (qErr) {}
       alert('📶 इंटरनेट धीमा या बंद होने के कारण कोटेशन आपके डिवाइस पर सुरक्षित (Offline) सेव कर लिया गया है। इंटरनेट कनेक्ट होते ही यह अपने आप सिंक हो जाएगा!');
+      if (andNew) {
+        resetQuotationForm();
+        if (id) navigate('/quotations/create');
+      } else {
+        navigate('/quotations');
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // Start fresh blank quotation cleanly
+  const handleStartNewBlankQuotation = () => {
+    if (formData.items.length > 0 || formData.customerName.trim()) {
+      const ok = window.confirm('नया खाली कोटेशन शुरू करें? (मौजूदा स्क्रीन पर भरा डेटा साफ़ हो जाएगा)');
+      if (!ok) return;
+    }
+    resetQuotationForm();
+    if (id) navigate('/quotations/create');
+  };
+
+  // Delete current saved quotation
+  const handleDeleteCurrentQuotation = async () => {
+    if (!id) {
+      handleStartNewBlankQuotation();
+      return;
+    }
+    if (!window.confirm(`क्या आप वाकई कोटेशन #${formData.quotationNumber || id} को हमेशा के लिए हटाना चाहते हैं?`)) return;
+    setSaving(true);
+    try {
+      await api.delete(`/api/quotations/${id}`).catch((err) => {
+        if (!String(id).startsWith('offline_quot_') && !String(id).startsWith('quo_local_')) throw err;
+      });
+      const coId = localStorage.getItem('companyId') || 'default';
+      const updated = (storageManager.getQuotations(coId) || []).filter(q => (q._id || q.id) !== id);
+      storageManager.saveQuotations(coId, updated);
+      alert('🗑️ कोटेशन सफलतापूर्वक हटा दिया गया!');
       navigate('/quotations');
+    } catch (err) {
+      alert('कोटेशन हटाने में समस्या आई: ' + (err.response?.data?.message || err.message));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // Convert current saved quotation directly to Sale Bill
+  const handleConvertCurrentToBill = async () => {
+    if (!id) return;
+    if (!window.confirm(`क्या आप कोटेशन #${formData.quotationNumber || ''} (₹${Number(formData.totalAmount || 0).toLocaleString('en-IN')}) को पक्के बिक्री बिल में बदलना चाहते हैं?`)) return;
+    setSaving(true);
+    try {
+      const res = await api.post(`/api/quotations/${id}/convert-to-bill`, { paymentMode: 'CREDIT' });
+      if (res.data?.success) {
+        alert(`🎉 कोटेशन सफलतापूर्वक बिल में बदल गया!\nबिल नंबर: ${res.data.data?.bill?.billNumber || 'नया बिल'}`);
+        navigate('/billing');
+      }
+    } catch (err) {
+      alert('बिल में बदलने में विफल: ' + (err.response?.data?.message || err.message));
     } finally {
       setSaving(false);
     }
@@ -940,7 +1061,36 @@ export default function CreateQuotationPage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleStartNewBlankQuotation}
+            className="flex items-center gap-1.5 px-3 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold border border-slate-200 transition cursor-pointer"
+            title="नया खाली कोटेशन खोलें"
+          >
+            <Plus size={15} /> <span>नया / खाली करें</span>
+          </button>
+          {id && (
+            <button
+              type="button"
+              onClick={handleDeleteCurrentQuotation}
+              disabled={saving}
+              className="flex items-center gap-1.5 px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl text-xs font-bold transition cursor-pointer"
+              title="इस कोटेशन को हमेशा के लिए हटाएं"
+            >
+              <Trash2 size={15} /> <span>हटाएं</span>
+            </button>
+          )}
+          {id && quotationStatus !== 'converted' && (
+            <button
+              type="button"
+              onClick={handleConvertCurrentToBill}
+              disabled={saving}
+              className="flex items-center gap-1.5 px-3 py-2 bg-teal-600 hover:bg-teal-700 text-white rounded-xl text-xs font-bold shadow-sm transition active:scale-95 cursor-pointer"
+            >
+              <FileText size={15} /> <span>🧾 बिल बनाएं</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={handleOpenWhatsAppModal}
@@ -950,11 +1100,11 @@ export default function CreateQuotationPage() {
           </button>
           <button
             type="button"
-            onClick={handleSubmit}
+            onClick={(e) => handleSubmit(e, false)}
             disabled={saving}
             className="flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-sm transition active:scale-95 cursor-pointer"
           >
-            <Save size={15} /> <span>{saving ? 'सेव हो रहा है...' : (id ? 'अपडेट कोटेशन' : 'कोटेशन सेव करें')}</span>
+            <Save size={15} /> <span>{saving ? 'सेव हो रहा है...' : (id ? 'अपडेट / सेव करें' : 'कोटेशन सेव करें')}</span>
           </button>
         </div>
       </div>
@@ -1433,24 +1583,44 @@ export default function CreateQuotationPage() {
 
         {/* Filtered Product Selection Cards / Chips */}
         <div>
-          <div className="flex items-center justify-between mb-2">
+          <div className="flex items-center justify-between mb-2 gap-2 flex-wrap">
             <span className="text-xs font-bold text-slate-600">
-              उपलब्ध सामान {selectedCategory && `[${selectedCategory}]`} {selectedGroup && `[${selectedGroup}]`} {selectedBrand && `[${selectedBrand}]`} ({filteredProducts.length}):
+              उपलब्ध सामान {selectedCategory && `[${selectedCategory}]`} {selectedGroup && `[${selectedGroup}]`} {selectedBrand && `[${selectedBrand}]`} ({filteredProducts.length}{allMatchingProducts.length > filteredProducts.length ? ` / ${allMatchingProducts.length}` : ''}):
             </span>
-            {(selectedCategory || selectedGroup || selectedBrand || productSearchTerm) && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedCategory('');
-                  setSelectedGroup('');
-                  setSelectedBrand('');
-                  setProductSearchTerm('');
-                }}
-                className="text-[11px] font-bold text-rose-600 hover:underline"
-              >
-                फ़िल्टर साफ़ करें (Clear)
-              </button>
-            )}
+            <div className="flex items-center gap-2">
+              {allMatchingProducts.length > filteredProducts.length && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllCatalog(true)}
+                  className="text-[11px] font-bold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 px-2.5 py-0.5 rounded-lg border border-indigo-200 cursor-pointer"
+                >
+                  सभी {allMatchingProducts.length} दिखाएं
+                </button>
+              )}
+              {showAllCatalog && allMatchingProducts.length > 100 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllCatalog(false)}
+                  className="text-[11px] font-bold text-slate-600 hover:underline cursor-pointer"
+                >
+                  कम दिखाएं (100)
+                </button>
+              )}
+              {(selectedCategory || selectedGroup || selectedBrand || productSearchTerm) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedCategory('');
+                    setSelectedGroup('');
+                    setSelectedBrand('');
+                    setProductSearchTerm('');
+                  }}
+                  className="text-[11px] font-bold text-rose-600 hover:underline cursor-pointer"
+                >
+                  फ़िल्टर साफ़ करें (Clear)
+                </button>
+              )}
+            </div>
           </div>
 
           {filteredProducts.length === 0 ? (
@@ -1475,8 +1645,10 @@ export default function CreateQuotationPage() {
                       <p className="text-xs font-extrabold text-slate-900 truncate group-hover:text-indigo-700">
                         {p.name}
                       </p>
-                      <div className="flex items-center gap-2 text-[10px] text-slate-500 mt-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500 mt-0.5">
                         {p.category && <span className="bg-slate-100 px-1.5 py-0.2 rounded">{p.category}</span>}
+                        {(p.subCategory || p.group) && <span className="bg-indigo-50 text-indigo-700 px-1.5 py-0.2 rounded">{p.subCategory || p.group}</span>}
+                        {p.brand && <span className="bg-amber-50 text-amber-800 px-1.5 py-0.2 rounded">{p.brand}</span>}
                         <span>स्टॉक: <b>{p.currentStock ?? '-'}</b> {p.unit || 'Pcs'}</span>
                       </div>
                     </div>
@@ -1879,15 +2051,34 @@ export default function CreateQuotationPage() {
 
       {/* Bottom Save & Actions Footer */}
       <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-white p-4 rounded-2xl shadow-sm border border-slate-200">
-        <button
-          type="button"
-          onClick={() => navigate('/quotations')}
-          className="w-full sm:w-auto px-4 py-2 border border-slate-300 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-50 transition cursor-pointer"
-        >
-          रद्द करें (Cancel)
-        </button>
+        <div className="flex items-center gap-2 w-full sm:w-auto">
+          <button
+            type="button"
+            onClick={() => navigate('/quotations')}
+            className="flex-1 sm:flex-initial px-4 py-2 border border-slate-300 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-50 transition cursor-pointer"
+          >
+            रद्द करें (Cancel)
+          </button>
+          <button
+            type="button"
+            onClick={handleStartNewBlankQuotation}
+            className="flex-1 sm:flex-initial px-3.5 py-2 border border-slate-300 bg-slate-50 rounded-xl text-xs font-bold text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+          >
+            🆕 नया खाली करें
+          </button>
+          {id && (
+            <button
+              type="button"
+              onClick={handleDeleteCurrentQuotation}
+              disabled={saving}
+              className="px-3.5 py-2 border border-rose-200 bg-rose-50 rounded-xl text-xs font-bold text-rose-700 hover:bg-rose-100 transition cursor-pointer"
+            >
+              🗑️ हटाएं
+            </button>
+          )}
+        </div>
 
-        <div className="flex items-center gap-2.5 w-full sm:w-auto">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           <button
             type="button"
             onClick={handleOpenWhatsAppModal}
@@ -1895,13 +2086,23 @@ export default function CreateQuotationPage() {
           >
             <MessageCircle size={16} /> <span>WhatsApp समीक्षा व भेजें</span>
           </button>
+          {!id && (
+            <button
+              type="button"
+              onClick={(e) => handleSubmit(e, true)}
+              disabled={saving}
+              className="flex-1 sm:flex-none flex items-center justify-center gap-1.5 px-4 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow transition active:scale-95 cursor-pointer"
+            >
+              <Plus size={16} /> <span>सेव व नया (+ Next)</span>
+            </button>
+          )}
           <button
             type="button"
-            onClick={handleSubmit}
+            onClick={(e) => handleSubmit(e, false)}
             disabled={saving}
             className="flex-1 sm:flex-none flex items-center justify-center gap-2 px-6 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-black shadow-md transition active:scale-95 cursor-pointer"
           >
-            <Save size={16} /> <span>{saving ? 'सेव हो रहा है...' : (id ? 'कोटेशन अपडेट करें' : 'कोटेशन सेव करें')}</span>
+            <Save size={16} /> <span>{saving ? 'सेव हो रहा है...' : (id ? 'कोटेशन अपडेट / सेव करें' : 'कोटेशन सेव करें')}</span>
           </button>
         </div>
       </div>

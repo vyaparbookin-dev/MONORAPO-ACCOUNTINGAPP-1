@@ -24,20 +24,37 @@ const dedupSorted = (values) => {
   return Array.from(map.values()).sort((a, b) => a.localeCompare(b));
 };
 
-export const extractCategoryOptions = (products = []) =>
-  dedupSorted((products || []).map((p) => getProductCategory(p)));
-
-export const extractGroupOptions = (products = [], selectedCategory = '') => {
-  const catLower = normStr(selectedCategory).toLowerCase();
+export const extractCategoryOptions = (products = [], extraCategories = [], selectedGroup = '', selectedBrand = '') => {
+  const grpLower = normStr(selectedGroup).toLowerCase();
+  const brLower = normStr(selectedBrand).toLowerCase();
   const list = [];
   (products || []).forEach((p) => {
-    if (catLower && catLower !== 'all' && getProductCategory(p).toLowerCase() !== catLower) return;
-    list.push(getProductGroup(p));
+    if (grpLower && grpLower !== 'all' && getProductGroup(p).toLowerCase() !== grpLower) return;
+    if (brLower && brLower !== 'all' && getProductBrand(p).toLowerCase() !== brLower) return;
+    list.push(getProductCategory(p));
   });
+  if (!grpLower && !brLower && Array.isArray(extraCategories)) {
+    list.push(...extraCategories);
+  }
   return dedupSorted(list);
 };
 
-export const extractBrandOptions = (products = [], selectedCategory = '', selectedGroup = '') => {
+export const extractGroupOptions = (products = [], selectedCategory = '', extraGroups = [], selectedBrand = '') => {
+  const catLower = normStr(selectedCategory).toLowerCase();
+  const brLower = normStr(selectedBrand).toLowerCase();
+  const list = [];
+  (products || []).forEach((p) => {
+    if (catLower && catLower !== 'all' && getProductCategory(p).toLowerCase() !== catLower) return;
+    if (brLower && brLower !== 'all' && getProductBrand(p).toLowerCase() !== brLower) return;
+    list.push(getProductGroup(p));
+  });
+  if (!catLower && !brLower && Array.isArray(extraGroups)) {
+    list.push(...extraGroups);
+  }
+  return dedupSorted(list);
+};
+
+export const extractBrandOptions = (products = [], selectedCategory = '', selectedGroup = '', extraBrands = []) => {
   const catLower = normStr(selectedCategory).toLowerCase();
   const grpLower = normStr(selectedGroup).toLowerCase();
   const list = [];
@@ -46,6 +63,9 @@ export const extractBrandOptions = (products = [], selectedCategory = '', select
     if (grpLower && grpLower !== 'all' && getProductGroup(p).toLowerCase() !== grpLower) return;
     list.push(getProductBrand(p));
   });
+  if (!catLower && !grpLower && Array.isArray(extraBrands)) {
+    list.push(...extraBrands);
+  }
   return dedupSorted(list);
 };
 

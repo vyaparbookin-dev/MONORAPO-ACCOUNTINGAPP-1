@@ -138,6 +138,39 @@ export default function QuotationListPage() {
     }
   };
 
+  // 🗑️ Delete Quotation
+  const handleDeleteQuotation = async (quotation) => {
+    const qId = quotation?._id || quotation?.id;
+    if (!qId) return;
+    const cName = quotation.customerName || quotation.partyId?.name || "ग्राहक";
+    if (!window.confirm(`क्या आप वाकई कोटेशन #${quotation.quotationNumber || qId} (${cName}) को हमेशा के लिए हटाना चाहते हैं?`)) {
+      return;
+    }
+
+    setActionLoadingId(qId);
+    try {
+      await api.delete(`/api/quotations/${qId}`).catch((err) => {
+        if (!String(qId).startsWith('offline_quot_') && !String(qId).startsWith('quo_local_')) {
+          throw err;
+        }
+      });
+      const coId = localStorage.getItem('companyId') || 'default';
+      setQuotations((prev) => {
+        const updated = (prev || []).filter((q) => (q._id || q.id) !== qId);
+        storageManager.saveQuotations(coId, updated);
+        try {
+          const vbl = JSON.parse(localStorage.getItem('vb_local_quotations') || '[]');
+          localStorage.setItem('vb_local_quotations', JSON.stringify(vbl.filter((q) => (q._id || q.id) !== qId)));
+        } catch (e) {}
+        return updated;
+      });
+    } catch (err) {
+      alert("कोटेशन हटाने में समस्या आई: " + (err.response?.data?.message || err.message));
+    } finally {
+      setActionLoadingId(null);
+    }
+  };
+
   // 💬 Send WhatsApp
   const handleSendWhatsApp = async (quotation) => {
     const phone = quotation.customerPhone || quotation.partyId?.mobileNumber;
@@ -514,6 +547,28 @@ export default function QuotationListPage() {
                       <span>🤖 AI फॉलो-अप कॉल</span>
                     </button>
 
+                    {/* ✏️ Edit Button */}
+                    <Link
+                      to={`/quotations/edit/${q._id || q.id}`}
+                      className="px-3 py-2 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-xl font-bold text-xs flex items-center gap-1.5 transition active:scale-95"
+                      title="एडिट / सेव करें"
+                    >
+                      <Edit size={14} />
+                      <span>एडिट</span>
+                    </Link>
+
+                    {/* 🗑️ Delete Button */}
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteQuotation(q)}
+                      disabled={actionLoadingId === (q._id || q.id)}
+                      className="px-3 py-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-xl font-bold text-xs flex items-center gap-1.5 transition active:scale-95 cursor-pointer"
+                      title="कोटेशन हटाएं"
+                    >
+                      <Trash2 size={14} />
+                      <span>हटाएं</span>
+                    </button>
+
                     {/* 🧾 Convert to Bill Button */}
                     <button
                       type="button"
@@ -614,6 +669,15 @@ export default function QuotationListPage() {
                           <Link to={`/quotations/edit/${q._id}`} className="p-1.5 text-blue-600 hover:bg-blue-50 rounded-lg transition" title="एडिट करें">
                             <Edit size={15} />
                           </Link>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteQuotation(q)}
+                            disabled={actionLoadingId === (q._id || q.id)}
+                            className="p-1.5 text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer"
+                            title="हटाएं"
+                          >
+                            <Trash2 size={15} />
+                          </button>
                         </div>
                       </td>
                     </tr>

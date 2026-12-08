@@ -57,6 +57,11 @@ export default function MobileQuotationModal({
   const [viewMode, setViewMode] = useState("list");
   const [loading, setLoading] = useState(false);
   const [quotations, setQuotations] = useState([]);
+  const [liveProducts, setLiveProducts] = useState([]);
+  const [masterCategories, setMasterCategories] = useState([]);
+  const [masterSubCategories, setMasterSubCategories] = useState([]);
+  const [masterBrands, setMasterBrands] = useState([]);
+  const [showAllCatalog, setShowAllCatalog] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("all"); // 'all', 'pending', 'converted'
 
@@ -124,27 +129,65 @@ export default function MobileQuotationModal({
 
   useEffect(() => {
     fetchQuotations();
+    const extractMasterNames = (resData, key) => {
+      if (!resData) return [];
+      const d = resData.data && !Array.isArray(resData.data) ? resData.data : resData;
+      let list = [];
+      if (Array.isArray(d?.[key])) list = d[key];
+      else if (Array.isArray(resData?.[key])) list = resData[key];
+      else if (Array.isArray(resData?.data)) list = resData.data;
+      else if (Array.isArray(resData)) list = resData;
+      return list.map((c) => (typeof c === "string" ? c : (c?.name || c?.label || ""))).filter(Boolean);
+    };
+    Promise.all([
+      api.get("/api/inventory?limit=all").catch(() => null),
+      api.get("/api/category").catch(() => null),
+      api.get("/api/subcategory").catch(() => null),
+      api.get("/api/brand").catch(() => null),
+    ]).then(([invRes, catRes, subCatRes, brandRes]) => {
+      const list = invRes?.products || invRes?.data?.products || invRes?.items || (Array.isArray(invRes?.data) ? invRes.data : []);
+      if (Array.isArray(list) && list.length > 0) setLiveProducts(list);
+      setMasterCategories(extractMasterNames(catRes?.data || catRes, "categories"));
+      setMasterSubCategories(extractMasterNames(subCatRes?.data || subCatRes, "subCategories"));
+      setMasterBrands(extractMasterNames(brandRes?.data || brandRes, "brands"));
+    }).catch(() => {});
   }, []);
 
-  // Extract unique categories, groups (sub-categories), and cascading brands from inventory
-  const categoriesList = useMemo(() => extractCategoryOptions(inventoryItems), [inventoryItems]);
-  const groupsList = useMemo(() => extractGroupOptions(inventoryItems, selectedCategory), [inventoryItems, selectedCategory]);
+  const catalogProducts = useMemo(
+    () => (Array.isArray(liveProducts) && liveProducts.length >= (inventoryItems || []).length ? liveProducts : (inventoryItems || [])),
+    [liveProducts, inventoryItems]
+  );
+
+  // Extract dynamic bidirectional categories, groups (sub-categories), and brands
+  const categoriesList = useMemo(
+    () => extractCategoryOptions(catalogProducts, masterCategories, selectedGroup, selectedBrand),
+    [catalogProducts, masterCategories, selectedGroup, selectedBrand]
+  );
+  const groupsList = useMemo(
+    () => extractGroupOptions(catalogProducts, selectedCategory, masterSubCategories, selectedBrand),
+    [catalogProducts, selectedCategory, masterSubCategories, selectedBrand]
+  );
   const brandsList = useMemo(
-    () => extractBrandOptions(inventoryItems, selectedCategory, selectedGroup),
-    [inventoryItems, selectedCategory, selectedGroup]
+    () => extractBrandOptions(catalogProducts, selectedCategory, selectedGroup, masterBrands),
+    [catalogProducts, selectedCategory, selectedGroup, masterBrands]
   );
 
   // Filtered Products for Mobile Quick-Add (Category -> Group -> Brand -> Search)
-  const filteredProducts = useMemo(
+  const allMatchingProducts = useMemo(
     () =>
-      filterCatalogProducts(inventoryItems, {
+      filterCatalogProducts(catalogProducts, {
         category: selectedCategory,
         group: selectedGroup,
         brand: selectedBrand,
         search: itemSearchTerm,
-        limit: 30,
+        limit: 0,
       }),
-    [inventoryItems, selectedCategory, selectedGroup, selectedBrand, itemSearchTerm]
+    [catalogProducts, selectedCategory, selectedGroup, selectedBrand, itemSearchTerm]
+  );
+
+  const filteredProducts = useMemo(
+    () => (showAllCatalog ? allMatchingProducts : allMatchingProducts.slice(0, 80)),
+    [allMatchingProducts, showAllCatalog]
   );
 
   // Filtered Quotations
@@ -763,6 +806,32 @@ export default function MobileQuotationModal({
     }
   };
 
+  // Delete Quotation
+  const handleDeleteQuotation = async (quo) => {
+    const qId = quo?._id || quo?.id;
+    if (!qId) return;
+    const cName = quo.customerName || quo.partyId?.name || "ग्राहक";
+    if (!window.confirm(`क्या आप वाकई कोटेशन #${quo.quotationNumber || qId} (${cName}) को हटाना चाहते हैं?`)) return;
+
+    try {
+      await api.delete(`/api/quotations/${qId}`).catch((err) => {
+        if (!String(qId).startsWith("quo_local_") && !String(qId).startsWith("offline_quot_")) throw err;
+      });
+      setQuotations((prev) => (prev || []).filter((q) => (q._id || q.id) !== qId));
+      try {
+        const local = JSON.parse(localStorage.getItem("vb_local_quotations") || "[]");
+        localStorage.setItem("vb_local_quotations", JSON.stringify(local.filter((q) => (q._id || q.id) !== qId)));
+      } catch (e) {}
+      if (editingQuotationId === qId) {
+        resetForm();
+        setViewMode("list");
+      }
+      alert("🗑️ कोटेशन सफलतापूर्वक हटा दिया गया!");
+    } catch (err) {
+      alert("कोटेशन हटाने में समस्या आई: " + (err?.response?.data?.message || err.message));
+    }
+  };
+
   // WhatsApp Share Formatting (Baileys Direct + wa.me Fallback)
   const handleShareWhatsApp = async (quo) => {
     const qNo = quo.quotationNumber || "QUO";
@@ -856,12 +925,21 @@ export default function MobileQuotationModal({
           </div>
 
           <div className="flex items-center gap-2">
-            {viewMode === "list" && (
+            {viewMode === "list" ? (
               <button
                 onClick={handleOpenCreate}
                 className="px-3 py-1.5 bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs rounded-xl shadow-xs transition active:scale-95 flex items-center gap-1 cursor-pointer"
               >
                 <Plus size={15} /> + नया कोटेशन
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={handleOpenCreate}
+                className="px-2.5 py-1.5 bg-white/15 hover:bg-white/25 text-white font-bold text-[11px] rounded-xl transition cursor-pointer flex items-center gap-1"
+                title="नया खाली कोटेशन शुरू करें"
+              >
+                <Plus size={13} /> नया खाली
               </button>
             )}
             <button
@@ -1053,8 +1131,17 @@ export default function MobileQuotationModal({
                           <button
                             onClick={() => handleOpenEdit(quo)}
                             className="p-1.5 border border-slate-200 text-slate-600 hover:bg-slate-50 rounded-xl transition"
+                            title="एडिट करें"
                           >
                             <Edit size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteQuotation(quo)}
+                            className="p-1.5 border border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-100 rounded-xl transition"
+                            title="हटाएं"
+                          >
+                            <Trash2 size={14} />
                           </button>
                         </div>
                       </div>
@@ -1389,9 +1476,36 @@ export default function MobileQuotationModal({
 
                 {/* Filtered Product Quick-Add Chips */}
                 <div>
-                  <span className="text-[10px] font-bold text-slate-400 block mb-1">
-                    टैप करके जोड़ें ({filteredProducts.length} सामान उपलब्ध):
-                  </span>
+                  <div className="flex items-center justify-between mb-1 gap-2">
+                    <span className="text-[10px] font-bold text-slate-500">
+                      टैप करके जोड़ें ({filteredProducts.length}{allMatchingProducts.length > filteredProducts.length ? ` / ${allMatchingProducts.length}` : ""} सामान):
+                    </span>
+                    <div className="flex items-center gap-2">
+                      {allMatchingProducts.length > filteredProducts.length && (
+                        <button
+                          type="button"
+                          onClick={() => setShowAllCatalog(true)}
+                          className="text-[10px] font-bold text-indigo-700 underline"
+                        >
+                          सभी ({allMatchingProducts.length})
+                        </button>
+                      )}
+                      {(selectedCategory || selectedGroup || selectedBrand || itemSearchTerm) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedCategory("");
+                            setSelectedGroup("");
+                            setSelectedBrand("");
+                            setItemSearchTerm("");
+                          }}
+                          className="text-[10px] font-bold text-rose-600 underline"
+                        >
+                          साफ़ करें
+                        </button>
+                      )}
+                    </div>
+                  </div>
                   <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
                     {filteredProducts.map((p) => {
                       const rA = Number(p.sellingPrice || p.salePrice || 0);
@@ -1403,9 +1517,14 @@ export default function MobileQuotationModal({
                         <div
                           key={p._id || p.id}
                           onClick={() => handleAddItemFromCatalog(p)}
-                          className="shrink-0 p-2 bg-indigo-50/60 hover:bg-indigo-100 border border-indigo-200 rounded-xl cursor-pointer transition active:scale-95 space-y-0.5"
+                          className="shrink-0 p-2 bg-indigo-50/60 hover:bg-indigo-100 border border-indigo-200 rounded-xl cursor-pointer transition active:scale-95 space-y-0.5 max-w-[155px]"
                         >
-                          <p className="text-[11px] font-black text-slate-900 max-w-[130px] truncate">{p.name}</p>
+                          <p className="text-[11px] font-black text-slate-900 truncate">{p.name}</p>
+                          {(p.subCategory || p.brand) && (
+                            <p className="text-[9px] text-slate-500 truncate">
+                              {[p.subCategory, p.brand].filter(Boolean).join(" • ")}
+                            </p>
+                          )}
                           <div className="flex justify-between items-center text-[10px]">
                             <span className="font-bold text-emerald-700">₹{curRate}</span>
                             <span className="text-indigo-600 font-black">+ जोड़ें</span>
@@ -1663,20 +1782,34 @@ export default function MobileQuotationModal({
                 <span className="text-lg font-black text-indigo-700">₹{formTotalAmount.toLocaleString("en-IN")}</span>
               </div>
 
-              <div className="grid grid-cols-2 gap-2">
+              <div className="flex gap-1.5">
+                {editingQuotationId && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cur = quotations.find((q) => (q._id || q.id) === editingQuotationId) || { _id: editingQuotationId, customerName };
+                      handleDeleteQuotation(cur);
+                    }}
+                    disabled={saving}
+                    className="py-2.5 px-3 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-extrabold text-xs rounded-xl transition active:scale-95 flex items-center justify-center gap-1"
+                    title="कोटेशन हटाएं"
+                  >
+                    <Trash2 size={15} />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => handleSaveQuotation(false)}
                   disabled={saving}
-                  className="py-2.5 px-3 bg-slate-900 hover:bg-slate-800 text-white font-extrabold text-xs rounded-xl shadow-xs transition active:scale-95 flex items-center justify-center gap-1.5"
+                  className="flex-1 py-2.5 px-3 bg-slate-900 hover:bg-slate-800 text-white font-extrabold text-xs rounded-xl shadow-xs transition active:scale-95 flex items-center justify-center gap-1.5"
                 >
-                  <CheckCircle size={15} /> <span>{saving ? "सेव हो रहा है..." : "सेव करें"}</span>
+                  <CheckCircle size={15} /> <span>{saving ? "सेव हो रहा है..." : (editingQuotationId ? "अपडेट / सेव" : "सेव करें")}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => handleSaveQuotation(true)}
                   disabled={saving}
-                  className="py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs rounded-xl shadow-md transition active:scale-95 flex items-center justify-center gap-1.5"
+                  className="flex-1 py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs rounded-xl shadow-md transition active:scale-95 flex items-center justify-center gap-1.5"
                 >
                   <Share2 size={15} /> <span>सेव व WhatsApp</span>
                 </button>
