@@ -38,6 +38,7 @@ import {
 import { useNavigate } from "react-router-dom";
 import RestaurantKotModal from "../../components/modals/RestaurantKotModal";
 import UdharOtpVerificationModal from "../../components/modals/UdharOtpVerificationModal";
+import { scoreAndFilterCatalogProducts, getSearchHighlightParts } from "@repo/shared";
 import CreditLimitHubModal from "../../components/modals/CreditLimitHubModal";
 import { getBusinessMode } from "../../utils/businessMode";
 import { useCompany } from "../../contexts/CompanyContext";
@@ -339,35 +340,65 @@ export default function FastPOSPage() {
     }
   };
 
+  const [posActiveIdx, setPosActiveIdx] = useState(0);
+  const posOptionRefs = useRef([]);
+
+  const renderPosHighlight = (text, query) => {
+    const parts = getSearchHighlightParts(text, query);
+    return parts.map((part, idx) =>
+      part.match ? (
+        <mark key={idx} className="bg-yellow-300 text-slate-950 font-black px-0.5 rounded-xs">
+          {part.text}
+        </mark>
+      ) : (
+        <span key={idx}>{part.text}</span>
+      )
+    );
+  };
+
   const categories = ["All", ...new Set(products.map((p) => p.category || "General").filter(Boolean))];
 
-  const filteredProducts = products.filter((p) => {
-    const matchesCat = selectedCategory === "All" || (p.category || "General") === selectedCategory;
-    const matchesSearch =
-      !searchFilter ||
-      String(p?.name || '').toLowerCase().includes(String(searchFilter || '').toLowerCase()) ||
-      p.barcode?.includes(searchFilter) ||
-      p.sku?.toLowerCase().includes(searchFilter.toLowerCase());
-    return matchesCat && matchesSearch;
-  });
+  const filteredProducts = scoreAndFilterCatalogProducts(products, {
+    category: selectedCategory === "All" ? "" : selectedCategory,
+    search: searchFilter || barcode,
+    limit: 0,
+  }).map((entry) => entry.product);
 
   const handleSearch = (e) => {
-    if (e.key === "Enter" && barcode.trim() !== "") {
+    if (e.key === "ArrowDown" && filteredProducts.length > 0) {
       e.preventDefault();
-      const foundProduct = products.find(
+      const nextIdx = (posActiveIdx + 1) % filteredProducts.length;
+      setPosActiveIdx(nextIdx);
+      posOptionRefs.current[nextIdx]?.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    if (e.key === "ArrowUp" && filteredProducts.length > 0) {
+      e.preventDefault();
+      const prevIdx = (posActiveIdx - 1 + filteredProducts.length) % filteredProducts.length;
+      setPosActiveIdx(prevIdx);
+      posOptionRefs.current[prevIdx]?.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    if (e.key === "Enter" && (barcode.trim() !== "" || searchFilter.trim() !== "")) {
+      e.preventDefault();
+      const query = (barcode || searchFilter).trim();
+      const exactProduct = products.find(
         (p) =>
           p &&
-          (String(p.barcode) === barcode ||
-            String(p.sku) === barcode ||
-            String(p.name || "").toLowerCase() === barcode.toLowerCase())
+          (String(p.barcode || "") === query ||
+            String(p.sku || "") === query ||
+            String(p.name || "").toLowerCase() === query.toLowerCase())
       );
 
-      if (foundProduct) {
-        addToCart(foundProduct);
+      const pickedProduct = exactProduct || filteredProducts[posActiveIdx] || filteredProducts[0];
+      if (pickedProduct) {
+        addToCart(pickedProduct);
+        setPosActiveIdx(0);
+        setBarcode("");
+        setSearchFilter("");
       } else {
         alert("Product not found! Please check the barcode or name.");
       }
-      setBarcode("");
     }
   };
 
@@ -1019,6 +1050,7 @@ export default function FastPOSPage() {
                 onChange={(e) => {
                   setBarcode(e.target.value);
                   setSearchFilter(e.target.value);
+                  setPosActiveIdx(0);
                 }}
                 onKeyDown={handleSearch}
               />
@@ -1046,17 +1078,22 @@ export default function FastPOSPage() {
           {viewMode === "tiles" ? (
             <div className="flex-1 p-2.5 overflow-y-auto bg-slate-50/50">
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5">
-                {filteredProducts.map((p) => {
+                {filteredProducts.map((p, idx) => {
                   const prodId = p._id || p.uuid || p.id;
                   const inCartItem = cart.find((i) => i.productId === prodId);
                   const price = p.sellingPrice || p.price || 0;
+                  const isPosActive = Boolean(searchFilter || barcode) && idx === posActiveIdx;
 
                   return (
                     <div
                       key={prodId}
+                      ref={(el) => { posOptionRefs.current[idx] = el; }}
+                      onMouseEnter={() => setPosActiveIdx(idx)}
                       onClick={() => addToCart(p)}
                       className={`bg-white rounded-2xl border p-2 shadow-sm hover:shadow-md transition cursor-pointer flex flex-col justify-between group relative overflow-hidden ${
-                        inCartItem
+                        isPosActive
+                          ? "border-indigo-600 ring-2 ring-indigo-500 bg-indigo-50/60"
+                          : inCartItem
                           ? "border-amber-500 ring-2 ring-amber-500/30 bg-amber-50/30"
                           : "border-slate-200 hover:border-amber-400"
                       }`}
@@ -1081,9 +1118,9 @@ export default function FastPOSPage() {
                       <div>
                         <div className="flex items-center gap-1">
                           <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0"></span>
-                          <h4 className="text-xs font-bold text-slate-800 line-clamp-1 leading-snug">{p.name}</h4>
+                          <h4 className="text-xs font-bold text-slate-800 line-clamp-1 leading-snug">{renderPosHighlight(p.name, searchFilter || barcode)}</h4>
                         </div>
-                        <p className="text-[10px] text-slate-400 font-medium pl-3">{p.category || "Restaurant"}</p>
+                        <p className="text-[10px] text-slate-400 font-medium pl-3">{renderPosHighlight(p.category || "Restaurant", searchFilter || barcode)}</p>
                       </div>
 
                       <div className="flex items-center justify-between mt-1.5 pt-1 border-t border-slate-100">
@@ -1133,21 +1170,29 @@ export default function FastPOSPage() {
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredProducts.map((p) => {
+                  {filteredProducts.map((p, idx) => {
                     const prodId = p._id || p.uuid || p.id;
                     const inCartItem = cart.find((i) => i.productId === prodId);
                     const price = p.sellingPrice || p.price || 0;
+                    const isPosActive = Boolean(searchFilter || barcode) && idx === posActiveIdx;
                     return (
-                      <tr key={prodId} className={`border-b hover:bg-amber-50/50 transition ${inCartItem ? "bg-amber-50/30" : ""}`}>
+                      <tr
+                        key={prodId}
+                        ref={(el) => { posOptionRefs.current[idx] = el; }}
+                        onMouseEnter={() => setPosActiveIdx(idx)}
+                        className={`border-b hover:bg-amber-50/50 transition ${
+                          isPosActive ? "bg-indigo-100/80 ring-1 ring-indigo-500" : inCartItem ? "bg-amber-50/30" : ""
+                        }`}
+                      >
                         <td className="p-2.5 font-bold text-slate-800 flex items-center gap-2">
                           <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 shrink-0"></span>
                           {p.image && <img src={p.image} alt={p.name} className="w-7 h-7 rounded-lg object-cover" />}
                           <div>
-                            <span className="font-bold text-slate-900 block">{p.name}</span>
-                            <span className="text-[10px] text-slate-400 font-mono">Barcode: {p.barcode}</span>
+                            <span className="font-bold text-slate-900 block">{renderPosHighlight(p.name, searchFilter || barcode)}</span>
+                            <span className="text-[10px] text-slate-400 font-mono">Barcode: {renderPosHighlight(p.barcode || p.sku || "", searchFilter || barcode)}</span>
                           </div>
                         </td>
-                        <td className="p-2.5 text-slate-500 font-medium">{p.category || "Restaurant"}</td>
+                        <td className="p-2.5 text-slate-500 font-medium">{renderPosHighlight(p.category || "Restaurant", searchFilter || barcode)}</td>
                         <td className="p-2.5 text-right font-black text-amber-900 font-mono text-sm">₹{price}</td>
                         <td className="p-2.5 text-center text-slate-600 font-mono">{p.currentStock || 50} {p.unit || "pcs"}</td>
                         <td className="p-2.5 text-center">

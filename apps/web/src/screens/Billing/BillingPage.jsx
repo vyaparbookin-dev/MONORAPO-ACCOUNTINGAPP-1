@@ -59,6 +59,8 @@ import {
   extractGroupOptions,
   extractBrandOptions,
   filterCatalogProducts,
+  scoreAndFilterCatalogProducts,
+  getSearchHighlightParts,
   getProductBrand,
   getProductGroup,
 } from "@repo/shared";
@@ -150,6 +152,25 @@ export default function BillingPage() {
   const [billGroupFilter, setBillGroupFilter] = useState("");
   const [billBrandFilter, setBillBrandFilter] = useState("");
   const [billProdSearch, setBillProdSearch] = useState("");
+  const [billSkuSearch, setBillSkuSearch] = useState("");
+  const [billCatalogActiveIdx, setBillCatalogActiveIdx] = useState(0);
+  const billCatalogOptionRefs = useRef([]);
+  const [showItemNameDropdown, setShowItemNameDropdown] = useState(false);
+  const [itemNameActiveIdx, setItemNameActiveIdx] = useState(0);
+  const itemNameOptionRefs = useRef([]);
+
+  const renderHighlightedMatch = (text, query) => {
+    const parts = getSearchHighlightParts(text, query);
+    return parts.map((part, idx) =>
+      part.match ? (
+        <mark key={idx} className="bg-yellow-300 text-slate-950 font-black px-0.5 rounded-xs">
+          {part.text}
+        </mark>
+      ) : (
+        <span key={idx}>{part.text}</span>
+      )
+    );
+  };
 
   const billCategoriesList = useMemo(() => extractCategoryOptions(inventory), [inventory]);
   const billGroupsList = useMemo(() => extractGroupOptions(inventory, billCatFilter), [inventory, billCatFilter]);
@@ -157,17 +178,29 @@ export default function BillingPage() {
     () => extractBrandOptions(inventory, billCatFilter, billGroupFilter),
     [inventory, billCatFilter, billGroupFilter]
   );
-  const filteredBillingCatalog = useMemo(
+  const scoredBillingCatalog = useMemo(
     () =>
-      filterCatalogProducts(inventory, {
+      scoreAndFilterCatalogProducts(inventory, {
         category: billCatFilter,
         group: billGroupFilter,
         brand: billBrandFilter,
         search: billProdSearch,
-        limit: 30,
+        skuSearch: billSkuSearch,
+        limit: billProdSearch || billSkuSearch ? 100 : 40,
       }),
-    [inventory, billCatFilter, billGroupFilter, billBrandFilter, billProdSearch]
+    [inventory, billCatFilter, billGroupFilter, billBrandFilter, billProdSearch, billSkuSearch]
   );
+  const filteredBillingCatalog = useMemo(
+    () => scoredBillingCatalog.map((entry) => entry.product),
+    [scoredBillingCatalog]
+  );
+  const smartItemNameMatches = useMemo(() => {
+    if (!String(newItem?.name || "").trim()) return [];
+    return scoreAndFilterCatalogProducts(inventory, {
+      search: newItem.name,
+      limit: 80,
+    });
+  }, [inventory, newItem?.name]);
   const [staff, setStaff] = useState([]);
   const [heldBills, setHeldBills] = useState([]);
   const [showHeldBillsModal, setShowHeldBillsModal] = useState(false);
@@ -332,6 +365,24 @@ export default function BillingPage() {
     loadUnits();
     loadInventory();
     loadStaff();
+
+    const handleSyncDone = () => {
+      loadBills(1);
+      loadParties();
+    };
+    const handleBackOnline = async () => {
+      try {
+        const { syncQueue } = await import("@repo/shared");
+        await syncQueue.processQueue();
+      } catch (e) {}
+      handleSyncDone();
+    };
+    window.addEventListener("vb-sync-complete", handleSyncDone);
+    window.addEventListener("online", handleBackOnline);
+    return () => {
+      window.removeEventListener("vb-sync-complete", handleSyncDone);
+      window.removeEventListener("online", handleBackOnline);
+    };
   }, []);
 
   useEffect(() => {
@@ -464,7 +515,7 @@ export default function BillingPage() {
         const dStr = bill.date ? new Date(bill.date).toLocaleDateString('hi-IN') : '';
         const dIso = bill.date ? new Date(bill.date).toISOString().slice(0, 10) : '';
         const cAddr = String(bill?.customerAddress || bill?.partyId?.address || '').toLowerCase();
-        const cCity = String(bill?.partyId?.city || '').toLowerCase();
+        const cVil = String(bill?.village || bill?.partyId?.village || bill?.partyId?.city || '').toLowerCase();
         const bookInfo = `बुक ${bill?.bookNo || ''} पेज ${bill?.pageNo || ''}`.toLowerCase();
         const hasItem = (bill?.items || []).some(it => String(it.name || '').toLowerCase().includes(q));
 
@@ -472,7 +523,7 @@ export default function BillingPage() {
           String(bill?.billNumber || '').toLowerCase().includes(q) ||
           String(bill?.customerName || '').toLowerCase().includes(q) ||
           cAddr.includes(q) ||
-          cCity.includes(q) ||
+          cVil.includes(q) ||
           String(bill?.siteName || '').toLowerCase().includes(q) ||
           bookInfo.includes(q) ||
           String(bill?.bookNo || '').toLowerCase() === q ||
@@ -586,6 +637,24 @@ export default function BillingPage() {
         createdAt: new Date().toISOString()
       };
       storageManager.saveBill(coId, offlineBill);
+      // Keep cached party Udhar balance up to date offline immediately
+      if (!editingId && formData.partyId && formData.status !== "paid") {
+        try {
+          const dueDelta = Math.max(0, Number(payload.finalAmount || 0) - Number(payload.paidAmount || 0));
+          if (dueDelta > 0) {
+            const cachedParties = storageManager.getParties(coId) || [];
+            const updatedParties = cachedParties.map(p => {
+              if (String(p._id || p.id) === String(formData.partyId)) {
+                const nb = Number(p.currentBalance ?? p.balance ?? 0) + dueDelta;
+                return { ...p, balance: nb, currentBalance: nb };
+              }
+              return p;
+            });
+            storageManager.saveParties(coId, updatedParties);
+            setParties(updatedParties);
+          }
+        } catch (balErr) {}
+      }
       try {
         const { syncQueue } = await import("@repo/shared");
         await syncQueue.enqueue({
@@ -1927,9 +1996,9 @@ export default function BillingPage() {
                   <div className="md:col-span-6 mb-2 p-2.5 bg-indigo-50/60 border border-indigo-200 rounded-xl space-y-2">
                     <div className="flex items-center justify-between flex-wrap gap-2">
                       <span className="text-xs font-black text-indigo-950">
-                        🔍 श्रेणी → ग्रुप → ब्रांड चुनकर सामान खोजें और बिल में जोड़ें
+                        🔍 श्रेणी → ग्रुप → ब्रांड → नाम / SKU से खोजें (⬆️⬇️ Arrow + Enter या Mouse से जोड़ें)
                       </span>
-                      {(billCatFilter || billGroupFilter || billBrandFilter || billProdSearch) && (
+                      {(billCatFilter || billGroupFilter || billBrandFilter || billProdSearch || billSkuSearch) && (
                         <button
                           type="button"
                           onClick={() => {
@@ -1937,6 +2006,8 @@ export default function BillingPage() {
                             setBillGroupFilter("");
                             setBillBrandFilter("");
                             setBillProdSearch("");
+                            setBillSkuSearch("");
+                            setBillCatalogActiveIdx(0);
                           }}
                           className="text-[11px] font-bold text-rose-600 hover:underline"
                         >
@@ -1945,13 +2016,14 @@ export default function BillingPage() {
                       )}
                     </div>
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2">
                       <select
                         value={billCatFilter}
                         onChange={(e) => {
                           setBillCatFilter(e.target.value);
                           setBillGroupFilter("");
                           setBillBrandFilter("");
+                          setBillCatalogActiveIdx(0);
                         }}
                         className="px-2.5 py-1.5 bg-white border border-indigo-200 rounded-lg text-xs font-bold text-slate-800 outline-none focus:ring-2 focus:ring-indigo-400"
                       >
@@ -1966,6 +2038,7 @@ export default function BillingPage() {
                         onChange={(e) => {
                           setBillGroupFilter(e.target.value);
                           setBillBrandFilter("");
+                          setBillCatalogActiveIdx(0);
                         }}
                         className="px-2.5 py-1.5 bg-white border border-indigo-200 rounded-lg text-xs font-bold text-slate-800 outline-none focus:ring-2 focus:ring-indigo-400"
                       >
@@ -1977,7 +2050,10 @@ export default function BillingPage() {
 
                       <select
                         value={billBrandFilter}
-                        onChange={(e) => setBillBrandFilter(e.target.value)}
+                        onChange={(e) => {
+                          setBillBrandFilter(e.target.value);
+                          setBillCatalogActiveIdx(0);
+                        }}
                         className="px-2.5 py-1.5 bg-white border border-indigo-200 rounded-lg text-xs font-bold text-slate-800 outline-none focus:ring-2 focus:ring-indigo-400"
                       >
                         <option value="">3. सभी ब्रांड्स ({billBrandsList.length})</option>
@@ -1989,29 +2065,129 @@ export default function BillingPage() {
                       <input
                         type="text"
                         value={billProdSearch}
-                        onChange={(e) => setBillProdSearch(e.target.value)}
-                        placeholder="4. नाम, ब्रांड, बारकोड सर्च..."
+                        onChange={(e) => {
+                          setBillProdSearch(e.target.value);
+                          setBillCatalogActiveIdx(0);
+                        }}
+                        onKeyDown={(e) => {
+                          if (!scoredBillingCatalog.length) return;
+                          if (e.key === "ArrowDown") {
+                            e.preventDefault();
+                            const nextIdx = (billCatalogActiveIdx + 1) % scoredBillingCatalog.length;
+                            setBillCatalogActiveIdx(nextIdx);
+                            billCatalogOptionRefs.current[nextIdx]?.scrollIntoView({ block: "nearest" });
+                          } else if (e.key === "ArrowUp") {
+                            e.preventDefault();
+                            const prevIdx = (billCatalogActiveIdx - 1 + scoredBillingCatalog.length) % scoredBillingCatalog.length;
+                            setBillCatalogActiveIdx(prevIdx);
+                            billCatalogOptionRefs.current[prevIdx]?.scrollIntoView({ block: "nearest" });
+                          } else if (e.key === "Enter") {
+                            const selectedEntry = scoredBillingCatalog[billCatalogActiveIdx] || scoredBillingCatalog[0];
+                            if (!selectedEntry) return;
+                            e.preventDefault();
+                            const qIt = selectedEntry.product;
+                            let sp = Number(qIt.sellingPrice || qIt.price || 0);
+                            if (formData.priceLevel === 'wholesale' && qIt.wholesalePrice) sp = Number(qIt.wholesalePrice);
+                            if (formData.priceLevel === 'special' && (qIt.dealerPrice || qIt.p3Rate || qIt.specialPrice)) sp = Number(qIt.dealerPrice || qIt.p3Rate || qIt.specialPrice);
+                            const prodId = qIt._id || qIt.id;
+                            const existing = (formData.items || []).find(i => i.productId === prodId);
+                            if (existing) {
+                              handleItemChange(existing.id, 'quantity', (Number(existing.quantity) || 0) + 1);
+                            } else {
+                              appendItemsAndRecalc([{
+                                productId: prodId,
+                                name: qIt.name,
+                                category: qIt.category || "General",
+                                quantity: 1,
+                                rate: sp,
+                                unit: qIt.unit || "pcs",
+                                gstRate: Number(qIt.gstRate || 0),
+                                hsnCode: qIt.hsnCode || "",
+                                total: sp,
+                                discountPercent: 0,
+                                discountAmount: 0
+                              }]);
+                            }
+                          }
+                        }}
+                        placeholder="4. नाम (जैसे upvc pipe)..."
                         className="px-2.5 py-1.5 bg-white border border-indigo-200 rounded-lg text-xs font-semibold text-slate-800 outline-none focus:ring-2 focus:ring-indigo-400"
+                      />
+
+                      <input
+                        type="text"
+                        value={billSkuSearch}
+                        onChange={(e) => {
+                          setBillSkuSearch(e.target.value);
+                          setBillCatalogActiveIdx(0);
+                        }}
+                        onKeyDown={(e) => {
+                          if (!scoredBillingCatalog.length) return;
+                          if (e.key === "ArrowDown") {
+                            e.preventDefault();
+                            const nextIdx = (billCatalogActiveIdx + 1) % scoredBillingCatalog.length;
+                            setBillCatalogActiveIdx(nextIdx);
+                            billCatalogOptionRefs.current[nextIdx]?.scrollIntoView({ block: "nearest" });
+                          } else if (e.key === "ArrowUp") {
+                            e.preventDefault();
+                            const prevIdx = (billCatalogActiveIdx - 1 + scoredBillingCatalog.length) % scoredBillingCatalog.length;
+                            setBillCatalogActiveIdx(prevIdx);
+                            billCatalogOptionRefs.current[prevIdx]?.scrollIntoView({ block: "nearest" });
+                          } else if (e.key === "Enter") {
+                            const selectedEntry = scoredBillingCatalog[billCatalogActiveIdx] || scoredBillingCatalog[0];
+                            if (!selectedEntry) return;
+                            e.preventDefault();
+                            const qIt = selectedEntry.product;
+                            let sp = Number(qIt.sellingPrice || qIt.price || 0);
+                            if (formData.priceLevel === 'wholesale' && qIt.wholesalePrice) sp = Number(qIt.wholesalePrice);
+                            if (formData.priceLevel === 'special' && (qIt.dealerPrice || qIt.p3Rate || qIt.specialPrice)) sp = Number(qIt.dealerPrice || qIt.p3Rate || qIt.specialPrice);
+                            const prodId = qIt._id || qIt.id;
+                            const existing = (formData.items || []).find(i => i.productId === prodId);
+                            if (existing) {
+                              handleItemChange(existing.id, 'quantity', (Number(existing.quantity) || 0) + 1);
+                            } else {
+                              appendItemsAndRecalc([{
+                                productId: prodId,
+                                name: qIt.name,
+                                category: qIt.category || "General",
+                                quantity: 1,
+                                rate: sp,
+                                unit: qIt.unit || "pcs",
+                                gstRate: Number(qIt.gstRate || 0),
+                                hsnCode: qIt.hsnCode || "",
+                                total: sp,
+                                discountPercent: 0,
+                                discountAmount: 0
+                              }]);
+                            }
+                          }
+                        }}
+                        placeholder="5. 🔖 SKU / Barcode..."
+                        className="px-2.5 py-1.5 bg-white border border-indigo-200 rounded-lg text-xs font-mono font-semibold text-slate-800 outline-none focus:ring-2 focus:ring-indigo-400"
                       />
                     </div>
 
-                    {(billCatFilter || billGroupFilter || billBrandFilter || billProdSearch) && (
-                      <div className="max-h-40 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 pt-1">
-                        {filteredBillingCatalog.length === 0 ? (
+                    {(billCatFilter || billGroupFilter || billBrandFilter || billProdSearch || billSkuSearch) && (
+                      <div className="max-h-60 overflow-y-auto grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-1.5 pt-1">
+                        {scoredBillingCatalog.length === 0 ? (
                           <div className="col-span-full text-center text-xs text-slate-500 py-2">
                             इस फ़िल्टर में कोई सामान नहीं मिला।
                           </div>
                         ) : (
-                          filteredBillingCatalog.map((qIt) => {
+                          scoredBillingCatalog.map(({ product: qIt, fullMatch }, idx) => {
                             let sp = Number(qIt.sellingPrice || qIt.price || 0);
                             if (formData.priceLevel === 'wholesale' && qIt.wholesalePrice) sp = Number(qIt.wholesalePrice);
                             if (formData.priceLevel === 'special' && (qIt.dealerPrice || qIt.p3Rate || qIt.specialPrice)) sp = Number(qIt.dealerPrice || qIt.p3Rate || qIt.specialPrice);
                             const grpName = getProductGroup(qIt);
                             const brName = getProductBrand(qIt);
+                            const isActiveCursor = idx === billCatalogActiveIdx;
+                            const combinedHighlightQuery = [billProdSearch, billSkuSearch].filter(Boolean).join(' ');
                             return (
                               <button
                                 key={`cat_${qIt._id || qIt.id}`}
+                                ref={(el) => { billCatalogOptionRefs.current[idx] = el; }}
                                 type="button"
+                                onMouseEnter={() => setBillCatalogActiveIdx(idx)}
                                 onClick={() => {
                                   const prodId = qIt._id || qIt.id;
                                   const existing = (formData.items || []).find(i => i.productId === prodId);
@@ -2033,12 +2209,23 @@ export default function BillingPage() {
                                     }]);
                                   }
                                 }}
-                                className="p-2 bg-white hover:bg-indigo-100/70 border border-indigo-200 rounded-lg flex items-center justify-between gap-2 text-left transition cursor-pointer"
+                                className={`p-2 rounded-lg flex items-center justify-between gap-2 text-left transition cursor-pointer border ${
+                                  isActiveCursor
+                                    ? "bg-indigo-100 border-indigo-600 ring-2 ring-indigo-500 shadow-sm"
+                                    : fullMatch && (billProdSearch || billSkuSearch)
+                                    ? "bg-amber-50/70 hover:bg-amber-100/80 border-amber-300"
+                                    : "bg-white hover:bg-indigo-50 border-indigo-200"
+                                }`}
                               >
                                 <div className="min-w-0 flex-1">
-                                  <div className="font-bold text-xs text-slate-900 truncate">{qIt.name}</div>
+                                  <div className="font-bold text-xs text-slate-900 truncate flex items-center gap-1">
+                                    {fullMatch && (billProdSearch || billSkuSearch) && (
+                                      <span className="shrink-0 text-[9px] bg-amber-200 text-amber-900 px-1 rounded font-black">⭐</span>
+                                    )}
+                                    <span className="truncate">{renderHighlightedMatch(qIt.name, billProdSearch)}</span>
+                                  </div>
                                   <div className="text-[10px] text-slate-500 truncate">
-                                    {[qIt.category, grpName, brName].filter(Boolean).join(" • ") || "General"}
+                                    {renderHighlightedMatch([qIt.category, grpName, brName, qIt.sku ? `SKU:${qIt.sku}` : ""].filter(Boolean).join(" • ") || "General", combinedHighlightQuery)}
                                   </div>
                                 </div>
                                 <span className="shrink-0 text-xs font-black text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded">
@@ -2088,35 +2275,177 @@ export default function BillingPage() {
                         <button type="button" onClick={() => setShowQuickProductModal(true)} className="text-xs text-blue-600 hover:text-blue-800 font-bold flex items-center gap-1"><Plus size={12}/> Advanced Tatkal</button>
                       </div>
                     </div>
-                    <input
-                      id="item-name"
-                      list="inventory-options"
-                      type="text"
-                      placeholder="Product Name"
-                      className="w-full px-3 py-2 border border-gray-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
-                      value={newItem.name}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        const matchedProd = inventory.find(p => p.name.toLowerCase() === val.toLowerCase());
-                        if (matchedProd) {
-                          let appliedRate = matchedProd.sellingPrice || matchedProd.price || 0;
-                          if (formData.priceLevel === 'wholesale' && matchedProd.wholesalePrice) appliedRate = matchedProd.wholesalePrice;
-                          if (formData.priceLevel === 'special' && (matchedProd.dealerPrice || matchedProd.p3Rate || matchedProd.specialPrice)) appliedRate = matchedProd.dealerPrice || matchedProd.p3Rate || matchedProd.specialPrice;
-                          setNewItem({
-                            ...newItem, name: matchedProd.name, productId: matchedProd._id, category: matchedProd.category || "",
-                            rate: appliedRate, unit: matchedProd.unit || "pcs", gstRate: Number(matchedProd.gstRate || 0), hsnCode: matchedProd.hsnCode || "",
-                            warranty: matchedProd.warrantyMonths ? `${matchedProd.warrantyMonths} Months` : "", expiryDate: matchedProd.expiryDate || "",
-                          });
-                          setTimeout(() => document.getElementById('item-qty')?.focus(), 100);
-                        } else {
+                    <div className="relative">
+                      <input
+                        id="item-name"
+                        type="text"
+                        autoComplete="off"
+                        placeholder="Product Name / SKU सर्च करें (⬆️⬇️ Arrow + Enter)"
+                        className="w-full px-3 py-2 border border-gray-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
+                        value={newItem.name}
+                        onFocus={() => {
+                          if (String(newItem.name || "").trim()) setShowItemNameDropdown(true);
+                        }}
+                        onBlur={() => {
+                          setTimeout(() => setShowItemNameDropdown(false), 180);
+                        }}
+                        onChange={(e) => {
+                          const val = e.target.value;
                           setNewItem({ ...newItem, name: val, productId: "" });
-                        }
-                      }}
-                      onKeyDown={(e) => handleEnterNavigation(e, 'item-category')}
-                    />
-                    <datalist id="inventory-options">
-                      {inventory.map(p => <option key={p._id} value={p.name} />)}
-                    </datalist>
+                          setItemNameActiveIdx(0);
+                          setShowItemNameDropdown(Boolean(val.trim()));
+                        }}
+                        onKeyDown={(e) => {
+                          if (showItemNameDropdown && smartItemNameMatches.length > 0) {
+                            if (e.key === "ArrowDown") {
+                              e.preventDefault();
+                              const nextIdx = (itemNameActiveIdx + 1) % smartItemNameMatches.length;
+                              setItemNameActiveIdx(nextIdx);
+                              itemNameOptionRefs.current[nextIdx]?.scrollIntoView({ block: "nearest" });
+                              return;
+                            }
+                            if (e.key === "ArrowUp") {
+                              e.preventDefault();
+                              const prevIdx = (itemNameActiveIdx - 1 + smartItemNameMatches.length) % smartItemNameMatches.length;
+                              setItemNameActiveIdx(prevIdx);
+                              itemNameOptionRefs.current[prevIdx]?.scrollIntoView({ block: "nearest" });
+                              return;
+                            }
+                            if (e.key === "Escape") {
+                              e.preventDefault();
+                              setShowItemNameDropdown(false);
+                              return;
+                            }
+                            if (e.key === "Enter") {
+                              const picked = smartItemNameMatches[itemNameActiveIdx] || smartItemNameMatches[0];
+                              if (picked?.product) {
+                                e.preventDefault();
+                                const matchedProd = picked.product;
+                                let appliedRate = matchedProd.sellingPrice || matchedProd.price || 0;
+                                if (formData.priceLevel === 'wholesale' && matchedProd.wholesalePrice) appliedRate = matchedProd.wholesalePrice;
+                                if (formData.priceLevel === 'special' && (matchedProd.dealerPrice || matchedProd.p3Rate || matchedProd.specialPrice)) appliedRate = matchedProd.dealerPrice || matchedProd.p3Rate || matchedProd.specialPrice;
+                                setNewItem({
+                                  ...newItem,
+                                  name: matchedProd.name,
+                                  productId: matchedProd._id || matchedProd.id,
+                                  category: matchedProd.category || "",
+                                  rate: appliedRate,
+                                  unit: matchedProd.unit || "pcs",
+                                  gstRate: Number(matchedProd.gstRate || 0),
+                                  hsnCode: matchedProd.hsnCode || "",
+                                  warranty: matchedProd.warrantyMonths ? `${matchedProd.warrantyMonths} Months` : "",
+                                  expiryDate: matchedProd.expiryDate || "",
+                                });
+                                setShowItemNameDropdown(false);
+                                setTimeout(() => document.getElementById('item-qty')?.focus(), 60);
+                                return;
+                              }
+                            }
+                          }
+                          handleEnterNavigation(e, 'item-category');
+                        }}
+                      />
+
+                      {showItemNameDropdown && smartItemNameMatches.length > 0 && (
+                        <div className="absolute left-0 right-0 top-full mt-1 z-50 bg-white border-2 border-indigo-400 rounded-xl shadow-2xl max-h-72 overflow-y-auto divide-y divide-slate-100">
+                          <div className="px-3 py-1 bg-indigo-50 text-[10px] font-black text-indigo-800 flex items-center justify-between sticky top-0 z-10 border-b border-indigo-200">
+                            <span>⭐ {smartItemNameMatches.length} मैच मिले (सबसे सटीक ऊपर)</span>
+                            <span>⬆️⬇️ + Enter चुनें | + सीधे जोड़ें</span>
+                          </div>
+                          {smartItemNameMatches.map(({ product: matchedProd, fullMatch }, idx) => {
+                            let appliedRate = Number(matchedProd.sellingPrice || matchedProd.price || 0);
+                            if (formData.priceLevel === 'wholesale' && matchedProd.wholesalePrice) appliedRate = Number(matchedProd.wholesalePrice);
+                            if (formData.priceLevel === 'special' && (matchedProd.dealerPrice || matchedProd.p3Rate || matchedProd.specialPrice)) appliedRate = Number(matchedProd.dealerPrice || matchedProd.p3Rate || matchedProd.specialPrice);
+                            const isActive = idx === itemNameActiveIdx;
+                            const grpName = getProductGroup(matchedProd);
+                            const brName = getProductBrand(matchedProd);
+                            return (
+                              <div
+                                key={matchedProd._id || matchedProd.id || idx}
+                                ref={(el) => { itemNameOptionRefs.current[idx] = el; }}
+                                onMouseEnter={() => setItemNameActiveIdx(idx)}
+                                onMouseDown={(e) => {
+                                  e.preventDefault();
+                                  setNewItem({
+                                    ...newItem,
+                                    name: matchedProd.name,
+                                    productId: matchedProd._id || matchedProd.id,
+                                    category: matchedProd.category || "",
+                                    rate: appliedRate,
+                                    unit: matchedProd.unit || "pcs",
+                                    gstRate: Number(matchedProd.gstRate || 0),
+                                    hsnCode: matchedProd.hsnCode || "",
+                                    warranty: matchedProd.warrantyMonths ? `${matchedProd.warrantyMonths} Months` : "",
+                                    expiryDate: matchedProd.expiryDate || "",
+                                  });
+                                  setShowItemNameDropdown(false);
+                                  setTimeout(() => document.getElementById('item-qty')?.focus(), 60);
+                                }}
+                                className={`px-3 py-2 flex items-center justify-between gap-2 cursor-pointer transition ${
+                                  isActive
+                                    ? "bg-indigo-100 border-l-4 border-l-indigo-600"
+                                    : fullMatch
+                                    ? "bg-amber-50/40 hover:bg-indigo-50"
+                                    : "bg-white hover:bg-slate-50"
+                                }`}
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-xs font-extrabold text-slate-900 truncate flex items-center gap-1">
+                                    {fullMatch && (
+                                      <span className="text-[9px] bg-amber-200 text-amber-900 px-1 rounded font-black shrink-0">TOP</span>
+                                    )}
+                                    <span className="truncate">{renderHighlightedMatch(matchedProd.name, newItem.name)}</span>
+                                  </div>
+                                  <div className="text-[10px] text-slate-600 truncate">
+                                    {renderHighlightedMatch(
+                                      [matchedProd.category, grpName, brName, matchedProd.sku ? `SKU:${matchedProd.sku}` : ""].filter(Boolean).join(" • "),
+                                      newItem.name
+                                    )}
+                                    {" • "}
+                                    <span className="font-bold text-slate-700">स्टॉक: {Number(matchedProd.currentStock || 0)} {matchedProd.unit || "pcs"}</span>
+                                  </div>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <span className="text-xs font-black text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">
+                                    ₹{appliedRate}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    title="सीधे 1 पीस बिल में जोड़ें"
+                                    onMouseDown={(e) => {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      const prodId = matchedProd._id || matchedProd.id;
+                                      const existing = (formData.items || []).find(i => i.productId === prodId);
+                                      if (existing) {
+                                        handleItemChange(existing.id, 'quantity', (Number(existing.quantity) || 0) + 1);
+                                      } else {
+                                        appendItemsAndRecalc([{
+                                          productId: prodId,
+                                          name: matchedProd.name,
+                                          category: matchedProd.category || "General",
+                                          quantity: 1,
+                                          rate: appliedRate,
+                                          unit: matchedProd.unit || "pcs",
+                                          gstRate: Number(matchedProd.gstRate || 0),
+                                          hsnCode: matchedProd.hsnCode || "",
+                                          total: appliedRate,
+                                          discountPercent: 0,
+                                          discountAmount: 0
+                                        }]);
+                                      }
+                                    }}
+                                    className="px-2 py-1 bg-blue-600 hover:bg-blue-700 text-white text-[10px] font-black rounded shadow-xs cursor-pointer"
+                                  >
+                                    + जोड़ें
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
                     <div className="flex gap-2 mt-1">
                       <input
                         type="text"
