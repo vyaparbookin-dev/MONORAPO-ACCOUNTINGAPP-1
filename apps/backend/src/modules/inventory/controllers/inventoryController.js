@@ -10,7 +10,7 @@ import Brand from "../models/brand.js";
 import Unit from "../models/unit.js";
 import { supabase } from "../../../config/supabase.js";
 import { getProductsFromSupabase, getProductByIdFromSupabase } from "../../../services/supabaseReadService.js";
-import { syncProductToSupabase, syncProductDeleteToSupabase, mongoIdToUuid, awaitDualWrite } from "../../../services/supabaseSyncService.js";
+import { syncProductToSupabase, syncProductsBatchToSupabase, syncProductDeleteToSupabase, mongoIdToUuid, awaitDualWrite } from "../../../services/supabaseSyncService.js";
 
 // Zod schema for robust validation
 const productSchema = z.object({
@@ -524,6 +524,11 @@ export const bulkImportProducts = async (req, res) => {
 
     console.log(`✅ [DEBUG BULK IMPORT] DB Operation Success! Inserted: ${finalInserted}, Updated: ${finalUpdated}, Matched: ${finalMatched}`);
 
+    // Dual-write imported/updated products to Supabase in background so Supabase stays in sync with MongoDB
+    Product.find({ companyId: req.companyId, isActive: true }).lean()
+      .then((allDocs) => syncProductsBatchToSupabase(allDocs))
+      .catch(() => {});
+
     res.status(200).json({ 
       success: true, 
       message: `Import complete! ${finalInserted || finalUpserted || 0} new products added, ${finalUpdated || 0} products updated (out of ${finalMatched || 0} exact matches found).`
@@ -654,6 +659,11 @@ export const listProducts = async (req, res) => {
       return res.status(400).json({ success: false, message: "Company ID is missing" });
     }
 
+    const isUnfilteredAll =
+      (!req.query.category || req.query.category === "all") &&
+      !req.query.search &&
+      (!req.query.limit || req.query.limit === "all" || Number(req.query.limit) > 1000);
+
     // --- PHASE 2: SUPABASE PRIMARY READ ---
     try {
       const sbProducts = await getProductsFromSupabase({
@@ -663,6 +673,14 @@ export const listProducts = async (req, res) => {
         limit: req.query.limit || "all"
       });
       if (sbProducts && sbProducts.length > 0) {
+        if (isUnfilteredAll) {
+          const mongoCount = await Product.countDocuments({ isActive: true, companyId: req.companyId }).catch(() => 0);
+          if (mongoCount > sbProducts.length) {
+            const mongoProducts = await Product.find({ isActive: true, companyId: req.companyId }).sort({ createdAt: -1 }).lean();
+            syncProductsBatchToSupabase(mongoProducts).catch(() => {});
+            return res.json({ success: true, products: mongoProducts, source: "mongo-complete" });
+          }
+        }
         return res.json({ success: true, products: sbProducts, source: "supabase" });
       }
     } catch (sbErr) {
@@ -670,7 +688,10 @@ export const listProducts = async (req, res) => {
     }
 
     // Removed .select() so the frontend receives all fields (subCategory, costPrice, margins, etc.) for Editing
-    const products = await Product.find({ isActive: true, companyId: req.companyId }).sort({ createdAt: -1 });
+    const products = await Product.find({ isActive: true, companyId: req.companyId }).sort({ createdAt: -1 }).lean();
+    if (products.length > 0 && isUnfilteredAll) {
+      syncProductsBatchToSupabase(products).catch(() => {});
+    }
     res.json({ success: true, products });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
@@ -844,7 +865,11 @@ export const getInventorySummary = async (req, res) => {
       return res.status(400).json({ success: false, message: "Company ID is missing" });
     }
 
-    const products = await Product.find({ isActive: true, companyId: req.companyId });
+    let products = await Product.find({ isActive: true, companyId: req.companyId }).lean();
+    if (!Array.isArray(products) || products.length === 0) {
+      const sbProducts = await getProductsFromSupabase({ companyId: req.companyId, limit: "all" }).catch(() => null);
+      if (Array.isArray(sbProducts) && sbProducts.length > 0) products = sbProducts;
+    }
     
     const totalProducts = products.length;
     const totalStock = products.reduce((acc, curr) => acc + (curr.currentStock || 0), 0);

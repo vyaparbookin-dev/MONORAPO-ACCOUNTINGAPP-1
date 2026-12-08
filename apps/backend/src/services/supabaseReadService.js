@@ -38,6 +38,28 @@ export const executeSupabaseQuery = async (buildQueryFn, maxRetries = 2, delayMs
 };
 
 /**
+ * Paginate past Supabase PostgREST's 1000-row per-request hard cap cleanly using .range() batches.
+ */
+const fetchAllSupabasePages = async (buildQueryFn, maxTotal = null, pageSize = 1000) => {
+  const allRows = [];
+  let offset = 0;
+  const hardCap = maxTotal && Number.isFinite(maxTotal) && maxTotal > 0 ? maxTotal : 100000;
+  while (allRows.length < hardCap) {
+    const remaining = hardCap - allRows.length;
+    const batchSize = Math.min(pageSize, remaining);
+    const { data, error } = await executeSupabaseQuery(() =>
+      buildQueryFn().range(offset, offset + batchSize - 1)
+    );
+    if (error) return { data: null, error };
+    if (!Array.isArray(data) || data.length === 0) break;
+    allRows.push(...data);
+    if (data.length < batchSize) break;
+    offset += batchSize;
+  }
+  return { data: allRows, error: null };
+};
+
+/**
  * Universal Supabase Read Service
  * Enables Supabase as Primary READ Data Store with seamless Mongoose fallbacks.
  */
@@ -315,49 +337,63 @@ export const getBillsFromSupabase = async ({ companyId, search, startDate, endDa
   if (!isSupabaseConfigured || !companyId) return null;
   try {
     const cUuid = mongoIdToUuid(companyId);
-    let q = supabase
-      .from("sales")
-      .select("*", { count: "exact" })
-      .eq("is_deleted", false)
-      .eq("company_id", cUuid)
-      .order("date", { ascending: false });
+    const buildBaseQuery = () => {
+      let q = supabase
+        .from("sales")
+        .select("*", { count: "exact" })
+        .eq("is_deleted", false)
+        .eq("company_id", cUuid)
+        .order("date", { ascending: false });
 
-    if (search) {
-      q = q.or(`bill_number.ilike.%${search}%,customer_name.ilike.%${search}%,customer_mobile.ilike.%${search}%`);
-    }
+      if (search) {
+        q = q.or(`bill_number.ilike.%${search}%,customer_name.ilike.%${search}%,customer_mobile.ilike.%${search}%`);
+      }
 
-    if (partyId) {
-      q = q.eq("party_id", mongoIdToUuid(partyId));
-    }
+      if (partyId) {
+        q = q.eq("party_id", mongoIdToUuid(partyId));
+      }
 
-    if (status) {
-      q = q.eq("status", status);
-    }
+      if (status) {
+        q = q.eq("status", status);
+      }
 
-    if (startDate && endDate) {
-      const parseStartIST = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d)) ? new Date(`${d}T00:00:00.000+05:30`).toISOString() : new Date(d).toISOString());
-      const parseEndIST = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d)) ? new Date(`${d}T23:59:59.999+05:30`).toISOString() : new Date(d).toISOString());
-      q = q.gte("date", parseStartIST(startDate)).lte("date", parseEndIST(endDate));
-    }
+      if (startDate && endDate) {
+        const parseStartIST = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d)) ? new Date(`${d}T00:00:00.000+05:30`).toISOString() : new Date(d).toISOString());
+        const parseEndIST = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d)) ? new Date(`${d}T23:59:59.999+05:30`).toISOString() : new Date(d).toISOString());
+        q = q.gte("date", parseStartIST(startDate)).lte("date", parseEndIST(endDate));
+      }
+      return q;
+    };
 
-    const limitNum = limit === "all" ? 10000 : (parseInt(limit) || 200);
+    const limitNum = limit === "all" ? 50000 : (parseInt(limit) || 200);
     const pageNum = Math.max(1, parseInt(page) || 1);
     const from = (pageNum - 1) * limitNum;
-    const to = from + limitNum - 1;
 
-    q = q.range(from, to);
-
-    const { data, count, error } = await executeSupabaseQuery(() => q);
-    if (error) {
-      console.warn("[Supabase Read] getBills error:", error.message);
-      return null;
+    let allRows = [];
+    let totalCount = 0;
+    let offset = from;
+    const targetEnd = from + limitNum - 1;
+    while (offset <= targetEnd) {
+      const batchEnd = Math.min(targetEnd, offset + 999);
+      const { data, count, error } = await executeSupabaseQuery(() =>
+        buildBaseQuery().range(offset, batchEnd)
+      );
+      if (error) {
+        console.warn("[Supabase Read] getBills error:", error.message);
+        return null;
+      }
+      if (offset === from) totalCount = count || 0;
+      if (!Array.isArray(data) || data.length === 0) break;
+      allRows.push(...data);
+      if (data.length < (batchEnd - offset + 1)) break;
+      offset = batchEnd + 1;
     }
 
     return {
-      bills: (data || []).map(mapSupabaseSalesToBill),
-      total: count || (data ? data.length : 0),
+      bills: allRows.map(mapSupabaseSalesToBill),
+      total: totalCount || allRows.length,
       page: pageNum,
-      pages: Math.ceil((count || 0) / limitNum) || 1
+      pages: Math.ceil((totalCount || allRows.length) / limitNum) || 1
     };
   } catch (err) {
     console.warn("[Supabase Read] getBills exception:", err.message);
@@ -399,22 +435,25 @@ export const getPartiesFromSupabase = async ({ companyId, search, partyType }) =
   if (!isSupabaseConfigured || !companyId) return null;
   try {
     const cUuid = mongoIdToUuid(companyId);
-    let q = supabase
-      .from("parties")
-      .select("*")
-      .eq("company_id", cUuid)
-      .eq("is_active", true)
-      .order("name", { ascending: true });
+    const buildQuery = () => {
+      let q = supabase
+        .from("parties")
+        .select("*")
+        .eq("company_id", cUuid)
+        .eq("is_active", true)
+        .order("name", { ascending: true });
 
-    if (partyType && partyType !== "both") {
-      q = q.or(`party_type.eq.${partyType},party_type.eq.both`);
-    }
+      if (partyType && partyType !== "both") {
+        q = q.or(`party_type.eq.${partyType},party_type.eq.both`);
+      }
 
-    if (search) {
-      q = q.or(`name.ilike.%${search}%,mobile_number.ilike.%${search}%,billing_address.ilike.%${search}%,notes.ilike.%${search}%`);
-    }
+      if (search) {
+        q = q.or(`name.ilike.%${search}%,mobile_number.ilike.%${search}%,billing_address.ilike.%${search}%,notes.ilike.%${search}%`);
+      }
+      return q;
+    };
 
-    const { data, error } = await executeSupabaseQuery(() => q);
+    const { data, error } = await fetchAllSupabasePages(buildQuery);
     if (error) {
       console.warn("[Supabase Read] getParties error:", error.message);
       return null;
@@ -453,23 +492,26 @@ export const getPartyTransactionsFromSupabase = async ({ partyId, companyId, sta
   if (!isSupabaseConfigured || !partyId) return null;
   try {
     const pUuid = mongoIdToUuid(partyId);
-    let q = supabase
-      .from("party_transactions")
-      .select("*")
-      .eq("party_id", pUuid)
-      .order("date", { ascending: true });
+    const buildQuery = () => {
+      let q = supabase
+        .from("party_transactions")
+        .select("*")
+        .eq("party_id", pUuid)
+        .order("date", { ascending: true });
 
-    if (companyId) {
-      q = q.eq("company_id", mongoIdToUuid(companyId));
-    }
+      if (companyId) {
+        q = q.eq("company_id", mongoIdToUuid(companyId));
+      }
 
-    if (startDate && endDate) {
-      const parseStartIST = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d)) ? new Date(`${d}T00:00:00.000+05:30`).toISOString() : new Date(d).toISOString());
-      const parseEndIST = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d)) ? new Date(`${d}T23:59:59.999+05:30`).toISOString() : new Date(d).toISOString());
-      q = q.gte("date", parseStartIST(startDate)).lte("date", parseEndIST(endDate));
-    }
+      if (startDate && endDate) {
+        const parseStartIST = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d)) ? new Date(`${d}T00:00:00.000+05:30`).toISOString() : new Date(d).toISOString());
+        const parseEndIST = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d)) ? new Date(`${d}T23:59:59.999+05:30`).toISOString() : new Date(d).toISOString());
+        q = q.gte("date", parseStartIST(startDate)).lte("date", parseEndIST(endDate));
+      }
+      return q;
+    };
 
-    const { data, error } = await executeSupabaseQuery(() => q);
+    const { data, error } = await fetchAllSupabasePages(buildQuery);
     if (error) {
       console.warn("[Supabase Read] getPartyTransactions error:", error.message);
       return null;
@@ -489,28 +531,28 @@ export const getExpensesFromSupabase = async ({ companyId, category, expenseType
   if (!isSupabaseConfigured || !companyId) return null;
   try {
     const cUuid = mongoIdToUuid(companyId);
-    let q = supabase
-      .from("expenses")
-      .select("*")
-      .eq("is_deleted", false)
-      .eq("company_id", cUuid)
-      .order("date", { ascending: false });
+    const buildQuery = () => {
+      let q = supabase
+        .from("expenses")
+        .select("*")
+        .eq("is_deleted", false)
+        .eq("company_id", cUuid)
+        .order("date", { ascending: false });
 
-    if (category && category !== "all") {
-      q = q.eq("category", category);
-    }
+      if (category && category !== "all") {
+        q = q.eq("category", category);
+      }
 
-    if (startDate && endDate) {
-      const parseStartIST = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d)) ? new Date(`${d}T00:00:00.000+05:30`).toISOString() : new Date(d).toISOString());
-      const parseEndIST = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d)) ? new Date(`${d}T23:59:59.999+05:30`).toISOString() : new Date(d).toISOString());
-      q = q.gte("date", parseStartIST(startDate)).lte("date", parseEndIST(endDate));
-    }
+      if (startDate && endDate) {
+        const parseStartIST = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d)) ? new Date(`${d}T00:00:00.000+05:30`).toISOString() : new Date(d).toISOString());
+        const parseEndIST = (d) => (/^\d{4}-\d{2}-\d{2}$/.test(String(d)) ? new Date(`${d}T23:59:59.999+05:30`).toISOString() : new Date(d).toISOString());
+        q = q.gte("date", parseStartIST(startDate)).lte("date", parseEndIST(endDate));
+      }
+      return q;
+    };
 
-    if (limit && limit !== "all") {
-      q = q.limit(parseInt(limit) || 200);
-    }
-
-    const { data, error } = await executeSupabaseQuery(() => q);
+    const maxExpRows = (!limit || limit === "all") ? null : (parseInt(limit) || 200);
+    const { data, error } = await fetchAllSupabasePages(buildQuery, maxExpRows);
     if (error) {
       console.warn("[Supabase Read] getExpenses error:", error.message);
       return null;
@@ -565,18 +607,15 @@ export const getPurchasesFromSupabase = async ({ companyId, limit = 200 }) => {
   if (!isSupabaseConfigured || !companyId) return null;
   try {
     const cUuid = mongoIdToUuid(companyId);
-    let q = supabase
+    const buildQuery = () => supabase
       .from("purchases")
       .select("*")
       .eq("is_deleted", false)
       .eq("company_id", cUuid)
       .order("date", { ascending: false });
 
-    if (limit && limit !== "all") {
-      q = q.limit(parseInt(limit) || 200);
-    }
-
-    const { data, error } = await executeSupabaseQuery(() => q);
+    const maxPurchRows = (!limit || limit === "all") ? null : (parseInt(limit) || 200);
+    const { data, error } = await fetchAllSupabasePages(buildQuery, maxPurchRows);
     if (error) {
       console.warn("[Supabase Read] getPurchases error:", error.message);
       return null;
@@ -674,28 +713,29 @@ export const getStaffTransactionsFromSupabase = async ({ staffId, companyId }) =
 /**
  * 13. Fetch Products from Supabase
  */
-export const getProductsFromSupabase = async ({ companyId, category, search, limit = 500 }) => {
+export const getProductsFromSupabase = async ({ companyId, category, search, limit = "all" }) => {
   if (!isSupabaseConfigured || !companyId) return null;
   try {
     const cUuid = mongoIdToUuid(companyId);
-    let q = supabase
-      .from("products")
-      .select("*")
-      .eq("company_id", cUuid)
-      .eq("is_active", true)
-      .order("created_at", { ascending: false });
+    const buildQuery = () => {
+      let q = supabase
+        .from("products")
+        .select("*")
+        .eq("company_id", cUuid)
+        .eq("is_active", true)
+        .order("created_at", { ascending: false });
 
-    if (category && category !== "all") {
-      q = q.eq("category", category);
-    }
-    if (search) {
-      q = q.or(`name.ilike.%${search}%,barcode.ilike.%${search}%,brand.ilike.%${search}%`);
-    }
-    if (limit && limit !== "all") {
-      q = q.limit(parseInt(limit) || 500);
-    }
+      if (category && category !== "all") {
+        q = q.eq("category", category);
+      }
+      if (search) {
+        q = q.or(`name.ilike.%${search}%,barcode.ilike.%${search}%,brand.ilike.%${search}%`);
+      }
+      return q;
+    };
 
-    const { data, error } = await executeSupabaseQuery(() => q);
+    const maxProductRows = (!limit || limit === "all") ? null : (parseInt(limit) || null);
+    const { data, error } = await fetchAllSupabasePages(buildQuery, maxProductRows);
     if (error) {
       console.warn("[Supabase Read] getProducts error:", error.message);
       return null;
@@ -839,7 +879,7 @@ export const getQuotationsFromSupabase = async ({ companyId }) => {
   if (!isSupabaseConfigured || !companyId) return null;
   try {
     const cUuid = mongoIdToUuid(companyId);
-    const { data, error } = await executeSupabaseQuery(() =>
+    const { data, error } = await fetchAllSupabasePages(() =>
       supabase.from("quotations").select("*").eq("company_id", cUuid).order("created_at", { ascending: false })
     );
     if (error || !data) return null;

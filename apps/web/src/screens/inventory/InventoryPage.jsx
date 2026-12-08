@@ -233,10 +233,19 @@ const InventoryPage = () => {
         const localInventory = await window.electron.db.getInventory();
         if (Array.isArray(localInventory) && localInventory.length > 0) {
           setInventory(localInventory);
-        } else {
+        }
+        if (typeof navigator === "undefined" || navigator.onLine !== false) {
           const invRes = await api.get("/api/inventory").catch(() => null);
-          const list = invRes?.inventory || invRes?.data?.products || invRes?.data || (Array.isArray(invRes) ? invRes : []);
-          if (Array.isArray(list)) setInventory(list);
+          const list = invRes?.inventory || invRes?.products || invRes?.data?.products || invRes?.data || (Array.isArray(invRes) ? invRes : []);
+          if (Array.isArray(list) && list.length > 0) {
+            setInventory(list);
+            if (!invRes?._isOfflineCached) {
+              try {
+                const { storageManager } = await import("../../services/storageManager");
+                storageManager.saveProducts(coId, list);
+              } catch (e) {}
+            }
+          }
         }
       } else {
         const [invRes, catRes, subCatRes, brandRes] = await Promise.all([
@@ -246,7 +255,7 @@ const InventoryPage = () => {
           api.get("/api/brand").catch(() => ({ data: [] }))
         ]);
 
-        const inventoryList = invRes.inventory || invRes.data?.products || invRes.data || (Array.isArray(invRes) ? invRes : []);
+        const inventoryList = invRes.inventory || invRes.products || invRes.data?.products || invRes.data || (Array.isArray(invRes) ? invRes : []);
         setInventory(inventoryList);
         if (!invRes?._isOfflineCached && Array.isArray(inventoryList)) {
           try {

@@ -532,44 +532,67 @@ export const syncPurchaseDeleteToSupabase = async (purchaseIdOrNumber) => {
 /**
  * Sync Product to Supabase
  */
+const mapProductToSupabasePayload = (product) => ({
+  id: mongoIdToUuid(product._id || product.id),
+  company_id: mongoIdToUuid(product.companyId),
+  name: product.name,
+  category: product.category || 'General',
+  sub_category: product.subCategory || null,
+  brand: product.brand || null,
+  unit: product.unit || 'pc',
+  sku: product.sku || null,
+  barcode: product.barcode || null,
+  hsn_code: product.hsnCode || null,
+  cost_price: Number(product.costPrice) || 0,
+  selling_price: Number(product.sellingPrice) || 0,
+  mrp: Number(product.mrp) || Number(product.sellingPrice) || 0,
+  wholesale_price: Number(product.wholesalePrice) || 0,
+  dealer_price: Number(product.dealerPrice) || 0,
+  current_stock: Number(product.currentStock) || Number(product.stock) || 0,
+  minimum_stock: Number(product.minimumStock) || 0,
+  gst_rate: Number(product.gstRate ?? product.taxRate ?? 0),
+  secondary_unit: product.secondaryUnit || null,
+  conversion_rate: Number(product.conversionRate) || 1,
+  description: product.description || product.notes || null,
+  dimensions: product.dimensions || null,
+  material_type: product.materialType || null,
+  supplier: product.supplier || null,
+  warranty_period: product.warrantyPeriod || null,
+  is_active: product.isActive !== false,
+  created_at: product.createdAt ? new Date(product.createdAt).toISOString() : new Date().toISOString(),
+  updated_at: new Date().toISOString()
+});
+
 export const syncProductToSupabase = async (product) => {
   if (!supabase || !product || !product.name) return;
   try {
-    const pUuid = mongoIdToUuid(product._id || product.id);
-    const payload = {
-      id: pUuid,
-      company_id: mongoIdToUuid(product.companyId),
-      name: product.name,
-      category: product.category || 'General',
-      sub_category: product.subCategory || null,
-      brand: product.brand || null,
-      unit: product.unit || 'pc',
-      sku: product.sku || null,
-      barcode: product.barcode || null,
-      hsn_code: product.hsnCode || null,
-      cost_price: Number(product.costPrice) || 0,
-      selling_price: Number(product.sellingPrice) || 0,
-      mrp: Number(product.mrp) || Number(product.sellingPrice) || 0,
-      wholesale_price: Number(product.wholesalePrice) || 0,
-      dealer_price: Number(product.dealerPrice) || 0,
-      current_stock: Number(product.currentStock) || Number(product.stock) || 0,
-      minimum_stock: Number(product.minimumStock) || 0,
-      gst_rate: Number(product.gstRate ?? product.taxRate ?? 0),
-      secondary_unit: product.secondaryUnit || null,
-      conversion_rate: Number(product.conversionRate) || 1,
-      description: product.description || product.notes || null,
-      dimensions: product.dimensions || null,
-      material_type: product.materialType || null,
-      supplier: product.supplier || null,
-      warranty_period: product.warrantyPeriod || null,
-      is_active: product.isActive !== false,
-      created_at: product.createdAt ? new Date(product.createdAt).toISOString() : new Date().toISOString(),
-      updated_at: new Date().toISOString()
-    };
+    const payload = mapProductToSupabasePayload(product);
     const { error } = await supabase.from("products").upsert(payload, { onConflict: "id" });
     if (error) console.warn("[Supabase Sync] Product sync error:", error.message);
   } catch (err) {
     console.warn("[Supabase Sync] Product sync note:", err.message);
+  }
+};
+
+/**
+ * Batch sync multiple Products to Supabase (chunks of 200)
+ */
+export const syncProductsBatchToSupabase = async (products = []) => {
+  if (!supabase || !Array.isArray(products) || products.length === 0) return;
+  try {
+    const payloads = products
+      .filter((p) => p && (p._id || p.id) && p.name && p.companyId)
+      .map(mapProductToSupabasePayload);
+    const chunkSize = 200;
+    for (let i = 0; i < payloads.length; i += chunkSize) {
+      const chunk = payloads.slice(i, i + chunkSize);
+      const { error } = await supabase.from("products").upsert(chunk, { onConflict: "id" });
+      if (error) {
+        console.warn("[Supabase Sync] Batch product sync error:", error.message);
+      }
+    }
+  } catch (err) {
+    console.warn("[Supabase Sync] Batch product sync note:", err.message);
   }
 };
 
@@ -810,6 +833,7 @@ export default {
   syncPurchaseToSupabase,
   syncPurchaseDeleteToSupabase,
   syncProductToSupabase,
+  syncProductsBatchToSupabase,
   syncProductDeleteToSupabase,
   syncQuotationToSupabase,
   syncQuotationDeleteToSupabase,
