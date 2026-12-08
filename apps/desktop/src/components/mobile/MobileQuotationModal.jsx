@@ -43,6 +43,7 @@ import {
   getProductBrand,
 } from "@repo/shared";
 import { compressImageFile } from "../../utils/photoStorage";
+import storageManager from "../../services/storageManager";
 
 export default function MobileQuotationModal({
   isOpen,
@@ -132,6 +133,10 @@ export default function MobileQuotationModal({
 
   useEffect(() => {
     fetchQuotations();
+    const coId = currentCompany?._id || currentCompany?.id || localStorage.getItem("selectedCompany") || localStorage.getItem("companyId") || "default";
+    const cachedInv = storageManager.getProducts(coId) || [];
+    if (cachedInv.length > 0) setLiveProducts(cachedInv);
+
     const extractMasterNames = (resData, key) => {
       if (!resData) return [];
       const d = resData.data && !Array.isArray(resData.data) ? resData.data : resData;
@@ -148,8 +153,16 @@ export default function MobileQuotationModal({
       api.get("/api/subcategory").catch(() => null),
       api.get("/api/brand").catch(() => null),
     ]).then(([invRes, catRes, subCatRes, brandRes]) => {
-      const list = invRes?.products || invRes?.data?.products || invRes?.items || (Array.isArray(invRes?.data) ? invRes.data : []);
-      if (Array.isArray(list) && list.length > 0) setLiveProducts(list);
+      const list = invRes?.inventory || invRes?.products || invRes?.data?.products || invRes?.items || (Array.isArray(invRes?.data) ? invRes.data : (Array.isArray(invRes) ? invRes : []));
+      if (Array.isArray(list) && list.length > 0) {
+        if (list.length >= cachedInv.length) {
+          setLiveProducts(list);
+        } else {
+          const seen = new Set(cachedInv.map((p) => String(p._id || p.id || p.name || "").toLowerCase()));
+          const extra = list.filter((p) => !seen.has(String(p._id || p.id || p.name || "").toLowerCase()));
+          setLiveProducts([...cachedInv, ...extra]);
+        }
+      }
       setMasterCategories(extractMasterNames(catRes?.data || catRes, "categories"));
       setMasterSubCategories(extractMasterNames(subCatRes?.data || subCatRes, "subCategories"));
       setMasterBrands(extractMasterNames(brandRes?.data || brandRes, "brands"));
@@ -190,8 +203,8 @@ export default function MobileQuotationModal({
   );
 
   const filteredProducts = useMemo(
-    () => (showAllCatalog ? allMatchingProducts : allMatchingProducts.slice(0, 80)),
-    [allMatchingProducts, showAllCatalog]
+    () => (showAllCatalog || Boolean(itemSearchTerm.trim() || skuSearchTerm.trim()) ? allMatchingProducts : allMatchingProducts.slice(0, 250)),
+    [allMatchingProducts, showAllCatalog, itemSearchTerm, skuSearchTerm]
   );
 
   const toggleCatalogTick = (p) => {
@@ -298,7 +311,95 @@ export default function MobileQuotationModal({
     setShowItemSuggestions(false);
   };
 
+  const getMobileDraftKey = () => {
+    const coId = currentCompany?._id || currentCompany?.id || localStorage.getItem("selectedCompany") || localStorage.getItem("companyId") || "default";
+    return `vb_mobile_quotation_work_draft_${coId}`;
+  };
+
+  useEffect(() => {
+    if (viewMode !== "form" || editingQuotationId) return;
+    const hasWork =
+      items.length > 0 ||
+      Object.keys(selectedCatalogQtyMap || {}).length > 0 ||
+      Boolean(customerName.trim()) ||
+      Boolean(selectedPartyId);
+    if (!hasWork) return;
+    try {
+      localStorage.setItem(
+        getMobileDraftKey(),
+        JSON.stringify({
+          customerMode,
+          selectedPartyId,
+          customerName,
+          customerPhone,
+          customerAddress,
+          validUntil,
+          expectedPurchaseDate,
+          followUpDate,
+          quotationDate,
+          notes,
+          activeRateTier,
+          items,
+          selectedCatalogQtyMap,
+          selectedCategory,
+          selectedGroup,
+          selectedBrand,
+          savedAt: Date.now()
+        })
+      );
+    } catch (e) {}
+  }, [
+    viewMode,
+    editingQuotationId,
+    customerMode,
+    selectedPartyId,
+    customerName,
+    customerPhone,
+    customerAddress,
+    validUntil,
+    expectedPurchaseDate,
+    followUpDate,
+    quotationDate,
+    notes,
+    activeRateTier,
+    items,
+    selectedCatalogQtyMap,
+    selectedCategory,
+    selectedGroup,
+    selectedBrand
+  ]);
+
   const handleOpenCreate = () => {
+    resetForm();
+    try {
+      const raw = localStorage.getItem(getMobileDraftKey());
+      if (raw) {
+        const d = JSON.parse(raw);
+        if ((d.items && d.items.length > 0) || Object.keys(d.selectedCatalogQtyMap || {}).length > 0 || d.customerName?.trim() || d.selectedPartyId) {
+          if (d.customerMode) setCustomerMode(d.customerMode);
+          if (d.selectedPartyId) setSelectedPartyId(d.selectedPartyId);
+          if (d.customerName) setCustomerName(d.customerName);
+          if (d.customerPhone) setCustomerPhone(d.customerPhone);
+          if (d.customerAddress) setCustomerAddress(d.customerAddress);
+          if (d.validUntil) setValidUntil(d.validUntil);
+          if (d.expectedPurchaseDate) setExpectedPurchaseDate(d.expectedPurchaseDate);
+          if (d.followUpDate) setFollowUpDate(d.followUpDate);
+          if (d.quotationDate) setQuotationDate(d.quotationDate);
+          if (d.notes !== undefined) setNotes(d.notes);
+          if (d.activeRateTier) setActiveRateTier(d.activeRateTier);
+          if (Array.isArray(d.items)) setItems(d.items);
+          if (d.selectedCatalogQtyMap) setSelectedCatalogQtyMap(d.selectedCatalogQtyMap);
+          if (typeof d.selectedCategory === "string") setSelectedCategory(d.selectedCategory);
+          if (typeof d.selectedGroup === "string") setSelectedGroup(d.selectedGroup);
+          if (typeof d.selectedBrand === "string") setSelectedBrand(d.selectedBrand);
+        }
+      }
+    } catch (e) {}
+    setViewMode("form");
+  };
+
+  const handleStartBlankMobileQuotation = () => {
+    try { localStorage.removeItem(getMobileDraftKey()); } catch (e) {}
     resetForm();
     setViewMode("form");
   };
@@ -815,6 +916,9 @@ export default function MobileQuotationModal({
         localStorage.setItem("vb_local_quotations", JSON.stringify(local));
       } catch (e) {}
 
+      if (!editingQuotationId) {
+        try { localStorage.removeItem(getMobileDraftKey()); } catch (e) {}
+      }
       await fetchQuotations();
       setViewMode("list");
 
@@ -991,7 +1095,7 @@ export default function MobileQuotationModal({
             ) : (
               <button
                 type="button"
-                onClick={handleOpenCreate}
+                onClick={handleStartBlankMobileQuotation}
                 className="px-2.5 py-1.5 bg-white/15 hover:bg-white/25 text-white font-bold text-[11px] rounded-xl transition cursor-pointer flex items-center gap-1"
                 title="नया खाली कोटेशन शुरू करें"
               >

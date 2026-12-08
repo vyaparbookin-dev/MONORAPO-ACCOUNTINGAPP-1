@@ -131,15 +131,17 @@ export const buildSearchHaystack = (p) => {
     .join(' ')
     .toLowerCase();
 
+  const splitUnitGlue = (s) =>
+    String(s || '').replace(/(\d)(mm|cm|mtr|meter|m|ft|inch|in|kg|gm|g|ltr|ml|pc|pcs)\b/gi, '$1 $2');
   const catalogRaw = [nameRaw, skuRaw, barcodeRaw, catRaw, grpRaw, brRaw].filter(Boolean).join(' ');
   const fullRaw = [catalogRaw, extra].filter(Boolean).join(' ');
   const dotStripped = fullRaw.replace(/\./g, '');
-  const spaced = fullRaw.replace(/[-_/.,()*+"'`]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const spaced = splitUnitGlue(fullRaw).replace(/[-_/.,()*+"'`]+/g, ' ').replace(/\s+/g, ' ').trim();
   const compact = fullRaw.replace(/[^a-z0-9\u0900-\u097f]+/gi, '');
   const nameDotStripped = nameRaw.replace(/\./g, '');
-  const nameSpaced = nameRaw.replace(/[-_/.,()*+"'`]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const nameSpaced = splitUnitGlue(nameRaw).replace(/[-_/.,()*+"'`]+/g, ' ').replace(/\s+/g, ' ').trim();
   const nameCompact = nameRaw.replace(/[^a-z0-9\u0900-\u097f]+/gi, '');
-  const catalogSpaced = catalogRaw.replace(/[-_/.,()*+"'`]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const catalogSpaced = splitUnitGlue(catalogRaw).replace(/[-_/.,()*+"'`]+/g, ' ').replace(/\s+/g, ' ').trim();
   const catalogCompact = catalogRaw.replace(/[^a-z0-9\u0900-\u097f]+/gi, '');
 
   return {
@@ -178,7 +180,11 @@ export const scoreCatalogSearchMatch = (p, search = '', skuSearch = '') => {
     return { matched: true, fullMatch: true, score: skuBoost || 1, matchedTokens: 0, totalTokens: 0 };
   }
 
-  const termSpaced = term.replace(/[-_/.,()*+"'`]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const termSpaced = term
+    .replace(/(\d)(mm|cm|mtr|meter|m|ft|inch|in|kg|gm|g|ltr|ml|pc|pcs)\b/gi, '$1 $2')
+    .replace(/[-_/.,()*+"'`]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   const rawTokens = termSpaced.split(/\s+/).filter(Boolean);
   if (rawTokens.length === 0) {
     return { matched: true, fullMatch: true, score: skuBoost || 1, matchedTokens: 0, totalTokens: 0 };
@@ -327,7 +333,7 @@ export const scoreAndFilterCatalogProducts = (
     .sort((a, b) => (b.score - a.score) || familySizeCmp(a.product, b.product));
 
   const combined =
-    fullHits.length >= 3 || totalTokens < 2
+    fullHits.length >= 25 || totalTokens < 2
       ? (fullHits.length > 0 ? fullHits : partialHits)
       : [...fullHits, ...partialHits];
 

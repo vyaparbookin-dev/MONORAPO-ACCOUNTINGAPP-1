@@ -64,6 +64,18 @@ export default function CreateQuotationPage() {
   const [showAllCatalog, setShowAllCatalog] = useState(false);
   const [catalogViewMode, setCatalogViewMode] = useState('list');
   const [expandCatalogList, setExpandCatalogList] = useState(false);
+  const [resumedDraftInfo, setResumedDraftInfo] = useState(null);
+  const draftHydratedRef = useRef(false);
+
+  const getActiveCoId = () =>
+    localStorage.getItem('selectedCompany') || localStorage.getItem('companyId') || 'default';
+  const getQuotationWorkDraftKey = () => `vb_quotation_work_draft_${getActiveCoId()}`;
+  const clearQuotationWorkDraft = () => {
+    try {
+      localStorage.removeItem(getQuotationWorkDraftKey());
+    } catch (e) {}
+    setResumedDraftInfo(null);
+  };
 
   // Customer Mode: 'existing' or 'new'
   const [customerMode, setCustomerMode] = useState('existing');
@@ -136,22 +148,66 @@ export default function CreateQuotationPage() {
     setOcrStatus('');
   };
 
-  // Fetch initial data & reset form cleanly whenever creating new (/quotations/create)
+  // Fetch initial data & restore saved unfinished work draft cleanly whenever creating new (/quotations/create)
   useEffect(() => {
+    draftHydratedRef.current = false;
     if (!id) {
-      resetQuotationForm();
+      const hasPrefillFromInventory = Array.isArray(location.state?.prefillProducts) && location.state.prefillProducts.length > 0;
+      let restored = false;
+      if (!hasPrefillFromInventory) {
+        try {
+          const rawDraft = localStorage.getItem(getQuotationWorkDraftKey());
+          if (rawDraft) {
+            const parsed = JSON.parse(rawDraft);
+            const draftItems = parsed?.formData?.items || [];
+            const draftTicked = parsed?.selectedCatalogQtyMap || {};
+            const hasCustomer = Boolean(parsed?.formData?.customerName?.trim() || parsed?.formData?.partyId);
+            if (draftItems.length > 0 || Object.keys(draftTicked).length > 0 || hasCustomer) {
+              if (parsed.formData) setFormData(parsed.formData);
+              if (parsed.selectedCatalogQtyMap) setSelectedCatalogQtyMap(parsed.selectedCatalogQtyMap);
+              if (parsed.activeRateTier) setActiveRateTier(parsed.activeRateTier);
+              if (parsed.customerMode) setCustomerMode(parsed.customerMode);
+              if (parsed.quotationStatus) setQuotationStatus(parsed.quotationStatus);
+              if (typeof parsed.selectedCategory === 'string') setSelectedCategory(parsed.selectedCategory);
+              if (typeof parsed.selectedGroup === 'string') setSelectedGroup(parsed.selectedGroup);
+              if (typeof parsed.selectedBrand === 'string') setSelectedBrand(parsed.selectedBrand);
+              setResumedDraftInfo({
+                itemsCount: draftItems.length,
+                tickedCount: Object.keys(draftTicked).length,
+                savedAt: parsed.savedAt || Date.now()
+              });
+              restored = true;
+            }
+          }
+        } catch (e) {}
+      }
+      if (!restored) {
+        resetQuotationForm();
+        setResumedDraftInfo(null);
+      }
     }
+    draftHydratedRef.current = true;
+
     const fetchData = async () => {
-      const coId = localStorage.getItem('companyId') || 'default';
+      const coId = getActiveCoId();
       const cachedParties = storageManager.getParties(coId);
-      const cachedProducts = storageManager.getProducts(coId);
+      let bestProducts = storageManager.getProducts(coId) || [];
       const cachedCompany = storageManager.getCompany(coId);
 
+      if (window.electron && window.electron.db && typeof window.electron.db.getInventory === 'function') {
+        try {
+          const electronInv = await window.electron.db.getInventory();
+          if (Array.isArray(electronInv) && electronInv.length > bestProducts.length) {
+            bestProducts = electronInv;
+          }
+        } catch (e) {}
+      }
+
       if (cachedParties && cachedParties.length > 0) setParties(cachedParties);
-      if (cachedProducts && cachedProducts.length > 0) setProducts(cachedProducts);
+      if (bestProducts && bestProducts.length > 0) setProducts(bestProducts);
       if (cachedCompany) setCurrentCompany(cachedCompany);
 
-      if (!id && (cachedParties.length > 0 || cachedProducts.length > 0)) {
+      if (!id && (cachedParties.length > 0 || bestProducts.length > 0)) {
         setLoading(false);
       } else {
         setLoading(true);
@@ -179,14 +235,23 @@ export default function CreateQuotationPage() {
         ]);
 
         const loadedParties = partiesRes.parties || partiesRes.data?.parties || (Array.isArray(partiesRes?.data) ? partiesRes.data : []);
-        const loadedProducts = productsRes.products || productsRes.data?.products || productsRes.items || (Array.isArray(productsRes?.data) ? productsRes.data : []);
+        const loadedProducts = productsRes.inventory || productsRes.products || productsRes.data?.products || productsRes.items || (Array.isArray(productsRes?.data) ? productsRes.data : (Array.isArray(productsRes) ? productsRes : []));
         if (loadedParties.length > 0) {
           setParties(loadedParties);
           storageManager.saveParties(coId, loadedParties);
         }
-        if (loadedProducts.length > 0) {
-          setProducts(loadedProducts);
-          storageManager.saveProducts(coId, loadedProducts);
+        if (Array.isArray(loadedProducts) && loadedProducts.length > 0) {
+          if (loadedProducts.length >= bestProducts.length) {
+            setProducts(loadedProducts);
+            storageManager.saveProducts(coId, loadedProducts);
+          } else {
+            // Merge any items present in server response into bestProducts without losing items
+            const seenIds = new Set(bestProducts.map((p) => String(p._id || p.id || p.name || '').toLowerCase()));
+            const extra = loadedProducts.filter((p) => !seenIds.has(String(p._id || p.id || p.name || '').toLowerCase()));
+            const merged = [...bestProducts, ...extra];
+            setProducts(merged);
+            storageManager.saveProducts(coId, merged);
+          }
         }
 
         setMasterCategories(extractMasterNames(catRes?.data || catRes, 'categories'));
@@ -308,9 +373,46 @@ export default function CreateQuotationPage() {
   };
 
   const filteredProducts = useMemo(
-    () => (showAllCatalog ? allMatchingProducts : allMatchingProducts.slice(0, 250)),
-    [allMatchingProducts, showAllCatalog]
+    () => (showAllCatalog || Boolean(productSearchTerm.trim() || skuSearchTerm.trim()) ? allMatchingProducts : allMatchingProducts.slice(0, 500)),
+    [allMatchingProducts, showAllCatalog, productSearchTerm, skuSearchTerm]
   );
+
+  // Auto-save work-in-progress quotation draft (items, ticked catalog items & customer) for seamless resume
+  useEffect(() => {
+    if (id || !draftHydratedRef.current) return;
+    const hasWork =
+      (formData.items && formData.items.length > 0) ||
+      Object.keys(selectedCatalogQtyMap || {}).length > 0 ||
+      Boolean(formData.customerName && formData.customerName.trim()) ||
+      Boolean(formData.partyId);
+    if (!hasWork) return;
+    try {
+      localStorage.setItem(
+        getQuotationWorkDraftKey(),
+        JSON.stringify({
+          formData,
+          selectedCatalogQtyMap,
+          activeRateTier,
+          customerMode,
+          selectedCategory,
+          selectedGroup,
+          selectedBrand,
+          quotationStatus,
+          savedAt: Date.now()
+        })
+      );
+    } catch (e) {}
+  }, [
+    id,
+    formData,
+    selectedCatalogQtyMap,
+    activeRateTier,
+    customerMode,
+    selectedCategory,
+    selectedGroup,
+    selectedBrand,
+    quotationStatus
+  ]);
 
   useEffect(() => {
     const prefill = location.state?.prefillProducts;
@@ -967,13 +1069,14 @@ export default function CreateQuotationPage() {
         alert('✅ नया कोटेशन सफलतापूर्वक सेव हो गया!');
       }
 
-      const coId = localStorage.getItem('companyId') || 'default';
+      const coId = getActiveCoId();
       if (savedQuotation) {
         const localQuotations = storageManager.getQuotations(coId);
         const qId = savedQuotation._id || savedQuotation.id || id;
         const updated = [savedQuotation, ...localQuotations.filter(q => (q._id || q.id) !== qId)];
         storageManager.saveQuotations(coId, updated);
       }
+      if (!id) clearQuotationWorkDraft();
 
       if (andNew) {
         resetQuotationForm();
@@ -1023,6 +1126,7 @@ export default function CreateQuotationPage() {
         });
       } catch (qErr) {}
       alert('📶 इंटरनेट धीमा या बंद होने के कारण कोटेशन आपके डिवाइस पर सुरक्षित (Offline) सेव कर लिया गया है। इंटरनेट कनेक्ट होते ही यह अपने आप सिंक हो जाएगा!');
+      if (!id) clearQuotationWorkDraft();
       if (andNew) {
         resetQuotationForm();
         if (id) navigate('/quotations/create');
@@ -1036,10 +1140,11 @@ export default function CreateQuotationPage() {
 
   // Start fresh blank quotation cleanly
   const handleStartNewBlankQuotation = () => {
-    if (formData.items.length > 0 || formData.customerName.trim()) {
-      const ok = window.confirm('नया खाली कोटेशन शुरू करें? (मौजूदा स्क्रीन पर भरा डेटा साफ़ हो जाएगा)');
+    if (formData.items.length > 0 || formData.customerName.trim() || Object.keys(selectedCatalogQtyMap).length > 0) {
+      const ok = window.confirm('नया खाली कोटेशन शुरू करें? (मौजूदा अधूरा ड्राफ्ट व चुने गए आइटम साफ़ हो जाएंगे)');
       if (!ok) return;
     }
+    clearQuotationWorkDraft();
     resetQuotationForm();
     if (id) navigate('/quotations/create');
   };
@@ -1246,6 +1351,27 @@ export default function CreateQuotationPage() {
           </button>
         </div>
       </div>
+
+      {/* Resume Draft / Auto-Save Active Strip */}
+      {!id && (resumedDraftInfo || formData.items.length > 0 || Object.keys(selectedCatalogQtyMap).length > 0) && (
+        <div className="bg-emerald-50 border border-emerald-300 rounded-2xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex items-center gap-2 text-emerald-950 font-bold">
+            <span>📌</span>
+            <span>
+              {resumedDraftInfo
+                ? `अधूरा कोटेशन ऑटो-सेव से वापस लोड हो गया (${formData.items.length} आइटम्स बिल में, ${Object.keys(selectedCatalogQtyMap).length} टिक किए गए) — काम जारी रखें!`
+                : `ऑटो-सेव चालू है (${formData.items.length} आइटम्स, ${Object.keys(selectedCatalogQtyMap).length} टिक किए गए) — पेज बदलने पर भी डेटा सुरक्षित रहेगा।`}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={handleStartNewBlankQuotation}
+            className="px-3 py-1 bg-white hover:bg-rose-50 text-rose-700 border border-rose-200 rounded-lg font-extrabold cursor-pointer"
+          >
+            🆕 नया खाली शुरू करें
+          </button>
+        </div>
+      )}
 
       {/* 🤖 Inbuilt AI Slip Scanner Banner */}
       <div className="bg-gradient-to-r from-violet-600 via-indigo-600 to-purple-700 text-white p-5 rounded-3xl shadow-md space-y-3">
@@ -1873,13 +1999,13 @@ export default function CreateQuotationPage() {
                   सभी {allMatchingProducts.length} दिखाएं
                 </button>
               )}
-              {showAllCatalog && allMatchingProducts.length > 250 && (
+              {showAllCatalog && allMatchingProducts.length > 500 && (
                 <button
                   type="button"
                   onClick={() => setShowAllCatalog(false)}
                   className="text-[11px] font-bold text-slate-600 hover:underline cursor-pointer"
                 >
-                  कम दिखाएं (250)
+                  कम दिखाएं (500)
                 </button>
               )}
               <button
