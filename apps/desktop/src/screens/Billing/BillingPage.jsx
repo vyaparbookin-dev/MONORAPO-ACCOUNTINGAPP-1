@@ -3442,7 +3442,12 @@ export default function BillingPage() {
                   🧾
                 </div>
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {selectedCompany?.name && (
+                      <span className="text-[11px] font-black text-amber-300 uppercase tracking-wide">
+                        🏢 {selectedCompany.name} •
+                      </span>
+                    )}
                     <h3 className="font-black text-base text-white">{quickViewBill.billNumber}</h3>
                     <span className="text-[10px] px-2 py-0.5 rounded-full font-bold uppercase tracking-wider bg-amber-400 text-slate-950">
                       {quickViewBill.orderType || (quickViewBill.customerAddress?.includes("Parcel") ? "Takeaway" : "Dine-in")}

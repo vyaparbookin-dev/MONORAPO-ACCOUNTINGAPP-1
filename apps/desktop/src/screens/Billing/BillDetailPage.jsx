@@ -5,6 +5,7 @@ import Loader from "../../components/Loader";
 import { useCompany } from "../../contexts/CompanyContext";
 import { useLanguage } from "../../contexts/LanguageContext";
 import { ShieldCheck, KeyRound } from "lucide-react";
+import storageManager from "../../services/storageManager";
 import UdharOtpVerificationModal from "../../components/modals/UdharOtpVerificationModal";
 import { formatCompanyContactsWhatsApp, formatCompanyContactsInline, getCompanyBrandInfo } from "@repo/shared";
 
@@ -17,6 +18,11 @@ export default function BillDetailPage({ bill: propBill, onBack }) {
   const [showUdharOtpModal, setShowUdharOtpModal] = useState(false);
 
   const { selectedCompany } = useCompany();
+  const activeCompany = React.useMemo(() => {
+    if (selectedCompany && (selectedCompany.name || selectedCompany.tradeName)) return selectedCompany;
+    const coId = localStorage.getItem("selectedCompany") || localStorage.getItem("companyId") || "default";
+    return storageManager.getCompany(coId) || selectedCompany || {};
+  }, [selectedCompany]);
   const { invoicePrintLanguage, toggleInvoicePrintLanguage, tInvoice } = useLanguage();
   const gstType = selectedCompany?.gstType || "regular";
   const isComposition = String(gstType).toLowerCase() === "composition";
@@ -60,14 +66,40 @@ export default function BillDetailPage({ bill: propBill, onBack }) {
     window.print();
   };
 
-  const handleWhatsAppShare = () => {
+  const handleWhatsAppShare = async () => {
     if (!bill) return;
-    const contactsBlock = formatCompanyContactsWhatsApp(selectedCompany);
-    const text = `Hello ${bill.customerName || 'Customer'},\n\n*${selectedCompany?.name || 'हमारी दुकान'}* से आपका इनवॉइस *${bill.billNumber || bill.billNo}* (राशि: *Rs. ${(bill.total || bill.finalAmount || bill.totalAmount || 0).toLocaleString('en-IN')}*) तैयार है।${contactsBlock ? `\n\n${contactsBlock}` : ''}\n\nThank you for your business!`;
-    const encodedText = encodeURIComponent(text);
-    const phone = bill.customerMobile ? bill.customerMobile.replace(/\D/g, '') : '';
-    const url = `https://web.whatsapp.com/send?phone=91${phone}&text=${encodedText}`;
-    window.open(url, '_blank');
+    let phone = bill.customerMobile || bill.customerPhone || bill.phone || '';
+    if (String(phone).replace(/\D/g, '').length < 10) {
+      const entered = window.prompt('ग्राहक का 10-अंकीय WhatsApp नंबर डालें:', phone);
+      if (entered === null) return;
+      phone = entered.trim();
+    }
+    const cleanPhone = String(phone).replace(/\D/g, '');
+    const brand = getCompanyBrandInfo(activeCompany);
+    const contactsBlock = formatCompanyContactsWhatsApp(activeCompany);
+    const text = `नमस्ते ${bill.customerName || 'Customer'},\n\n*${brand.brandName || activeCompany?.name || 'हमारी दुकान'}* से आपका इनवॉइस *${bill.billNumber || bill.billNo}* (राशि: *Rs. ${(bill.finalAmount || bill.total || bill.totalAmount || 0).toLocaleString('en-IN')}*) तैयार है।${contactsBlock ? `\n\n${contactsBlock}` : ''}\n\nThank you for your business!`;
+
+    if (cleanPhone.length >= 10) {
+      try {
+        const res = await api.post('/api/whatsapp/send-invoice', {
+          billId: bill._id || bill.id,
+          mobileNumber: cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone,
+          customText: text
+        });
+        if (res?.data?.sentDirectly) {
+          alert(`✅ बिल #${bill.billNumber || bill.billNo} WhatsApp (+91 ${cleanPhone.slice(-10)}) पर बैकग्राउंड में भेज दिया गया!`);
+          return;
+        }
+      } catch (e) {}
+    }
+
+    if (window.confirm("⚠️ दुकान का WhatsApp QR कनेक्ट नहीं है — सीधे बिना Chrome खोले भेजने हेतु Company Profile से WhatsApp QR स्कैन करें।\n\nक्या आप अभी Chrome/WhatsApp Web से भेजना चाहते हैं?")) {
+      const encodedText = encodeURIComponent(text);
+      const url = cleanPhone
+        ? `https://wa.me/91${cleanPhone.slice(-10)}?text=${encodedText}`
+        : `https://wa.me/?text=${encodedText}`;
+      window.open(url, '_blank');
+    }
   };
 
   if (loading) return <Loader />;
@@ -91,14 +123,14 @@ export default function BillDetailPage({ bill: propBill, onBack }) {
       <div className="flex justify-between items-start mb-6 border-b pb-6">
         <div>
           {(() => {
-            const brand = getCompanyBrandInfo(selectedCompany);
+            const brand = getCompanyBrandInfo(activeCompany);
             return (
               <div className="mb-1 flex items-center gap-2.5">
                 {brand.logo && (
                   <img src={brand.logo} alt="" className="w-10 h-10 rounded-lg object-cover border border-slate-200" />
                 )}
                 <div>
-                  {brand.brandName && <p className="text-sm font-black text-slate-900">{brand.brandName}</p>}
+                  {brand.brandName && <p className="text-base font-black text-slate-900 uppercase">{brand.brandName}</p>}
                   {(brand.hasDistinctLegal || brand.gstNumber) && (
                     <p className="text-[11px] font-semibold text-indigo-700">
                       {brand.hasDistinctLegal ? `Operated by: ${brand.legalName}` : ""}
@@ -110,9 +142,9 @@ export default function BillDetailPage({ bill: propBill, onBack }) {
               </div>
             );
           })()}
-          {formatCompanyContactsInline(selectedCompany) && (
+          {formatCompanyContactsInline(activeCompany) && (
             <p className="text-xs font-semibold text-slate-600 mb-1">
-              📞 {formatCompanyContactsInline(selectedCompany)}
+              📞 {formatCompanyContactsInline(activeCompany)}
             </p>
           )}
           <h1 className="text-2xl font-bold text-gray-900">

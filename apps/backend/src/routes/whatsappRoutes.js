@@ -10,6 +10,7 @@ import {
   sendDirectWhatsAppDocument
 } from "../services/whatsappQrService.js";
 import { buildStatementPdfBuffer } from "../utils/statementPdfBuilder.js";
+import { buildQuotationPdfBuffer } from "../utils/quotationPdfBuilder.js";
 import { formatCompanyContactsWhatsApp, getCompanyBrandInfo } from "../utils/companyContacts.js";
 import { protect, requireCompany } from "../middleware/authmiddleware.js";
 
@@ -200,6 +201,69 @@ router.post("/send-statement-pdf", async (req, res) => {
       messageType: "recovery",
       documentId: String(party?._id || party?.id || ""),
       documentNumber: fileName,
+      sentByUserId: req.user?._id || "",
+      sentByUserName: req.user?.name || req.user?.email || "व्यापारी"
+    };
+
+    const sendRes = await sendDirectWhatsAppDocument(req.companyId, toMobile, pdfBuffer, fileName, caption, channel, metadata);
+    if (!sendRes.success) {
+      return res.status(sendRes.isQrRequired ? 428 : 400).json(sendRes);
+    }
+
+    res.json({ ...sendRes, fileName });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+/**
+ * POST /api/whatsapp/quotation-pdf
+ * Generate Kagaj (A4 Paper Bill) Style Quotation PDF containing Firm Name, Customer & Items
+ */
+router.post("/quotation-pdf", async (req, res) => {
+  try {
+    const { quotation = {}, company = null } = req.body || {};
+    const resolvedCompany = company || (await Company.findById(req.companyId).lean().catch(() => null)) || {};
+    const pdfBuffer = await buildQuotationPdfBuffer({ quotation, company: resolvedCompany });
+    const qNo = String(quotation?.quotationNumber || "Quotation").replace(/[^a-zA-Z0-9_-]+/g, "_") || "Quotation";
+    const fileName = `Quotation_${qNo}.pdf`;
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", `attachment; filename="${fileName}"`);
+    res.send(pdfBuffer);
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+});
+
+/**
+ * POST /api/whatsapp/send-quotation-pdf
+ * Generate Kagaj (A4 Paper Bill) Style Quotation PDF and send directly via WhatsApp (no Chrome launch)
+ */
+router.post("/send-quotation-pdf", async (req, res) => {
+  try {
+    const {
+      toMobile,
+      channel = "billing",
+      caption = "",
+      quotation = {},
+      company = null,
+      recipientName
+    } = req.body || {};
+
+    if (!toMobile) {
+      return res.status(400).json({ success: false, message: "मोबाइल नंबर आवश्यक है!" });
+    }
+
+    const resolvedCompany = company || (await Company.findById(req.companyId).lean().catch(() => null)) || {};
+    const pdfBuffer = await buildQuotationPdfBuffer({ quotation, company: resolvedCompany });
+    const qNo = String(quotation?.quotationNumber || Date.now().toString().slice(-4)).replace(/[^a-zA-Z0-9_-]+/g, "_");
+    const fileName = `Quotation_${qNo}.pdf`;
+
+    const metadata = {
+      recipientName: recipientName || quotation?.customerName || "ग्राहक",
+      messageType: "quotation",
+      documentId: String(quotation?._id || quotation?.id || ""),
+      documentNumber: String(quotation?.quotationNumber || fileName),
       sentByUserId: req.user?._id || "",
       sentByUserName: req.user?.name || req.user?.email || "व्यापारी"
     };

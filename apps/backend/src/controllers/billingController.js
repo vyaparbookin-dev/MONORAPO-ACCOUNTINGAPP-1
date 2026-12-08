@@ -577,7 +577,10 @@ export const downloadBillPDF = async (req, res) => {
     if (!companyId) {
       return res.status(400).json({ success: false, message: "Company ID is missing." });
     }
-    const bill = await Bill.findOne({ _id: req.params.id, companyId });
+    let bill = await Bill.findOne({ _id: req.params.id, companyId });
+    if (!bill) {
+      bill = await getBillByIdFromSupabase(req.params.id, companyId).catch(() => null);
+    }
     if (!bill) {
       return res.status(404).json({ success: false, error: "Bill not found" });
     }

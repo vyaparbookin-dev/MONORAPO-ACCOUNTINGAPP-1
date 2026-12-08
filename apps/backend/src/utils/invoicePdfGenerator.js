@@ -43,8 +43,12 @@ export const generateInvoicePdf = async (invoiceData, companyData, res) => {
        .text('Item', 60, tableTop + 5).text('Qty', 250, tableTop + 5).text('Price', 300, tableTop + 5).text('Total', 490, tableTop + 5);
 
     let y = tableTop + 25;
-    invoiceData.items.forEach(item => {
-      doc.fillColor('#333').fontSize(10).text(item.productName || 'N/A', 60, y).text(item.quantity, 250, y).text(item.price.toFixed(2), 300, y).text(item.total.toFixed(2), 490, y);
+    (invoiceData.items || []).forEach(item => {
+      const iName = item.name || item.productName || item.itemName || 'N/A';
+      const iPrice = Number(item.price ?? item.rate ?? 0);
+      const iQty = Number(item.quantity || 1);
+      const iTotal = Number(item.total ?? (iPrice * iQty));
+      doc.fillColor('#333').fontSize(10).text(iName, 60, y).text(String(iQty), 250, y).text(iPrice.toFixed(2), 300, y).text(iTotal.toFixed(2), 490, y);
       y += 20;
       doc.lineWidth(0.5).strokeColor('#eee').moveTo(50, y-5).lineTo(565, y-5).stroke();
     });
@@ -78,8 +82,12 @@ export const generateInvoicePdf = async (invoiceData, companyData, res) => {
     doc.lineWidth(1).strokeColor('#000').moveTo(50, tableTop + 25).lineTo(565, tableTop + 25).stroke();
 
     let y = tableTop + 35;
-    invoiceData.items.forEach(item => {
-      doc.fillColor('#444').fontSize(10).text(`${item.productName || 'N/A'} (x${item.quantity})`, 50, y).text(item.total.toFixed(2), 490, y);
+    (invoiceData.items || []).forEach(item => {
+      const iName = item.name || item.productName || item.itemName || 'N/A';
+      const iQty = Number(item.quantity || 1);
+      const iPrice = Number(item.price ?? item.rate ?? 0);
+      const iTotal = Number(item.total ?? (iPrice * iQty));
+      doc.fillColor('#444').fontSize(10).text(`${iName} (x${iQty})`, 50, y).text(iTotal.toFixed(2), 490, y);
       y += 20;
     });
     doc.lineWidth(1).strokeColor('#ccc').moveTo(50, y+10).lineTo(565, y+10).stroke();
@@ -138,16 +146,22 @@ export const generateInvoicePdf = async (invoiceData, companyData, res) => {
        .text('Total', 490, tableTop + 5);
 
     let y = tableTop + 20;
-    invoiceData.items.forEach(item => {
+    (invoiceData.items || []).forEach(item => {
+      const iName = item.name || item.productName || item.itemName || 'N/A';
+      const iQty = Number(item.quantity || 1);
+      const iPrice = Number(item.price ?? item.rate ?? 0);
+      const iGst = Number(item.gstRate || 0);
+      const iGstAmt = Number(item.gstAmount || 0);
+      const iTotal = Number(item.total ?? (iPrice * iQty));
       doc.rect(50, y, 515, 20).stroke();
       doc.fillColor('#333')
          .fontSize(10)
-         .text(item.productName || 'N/A', 60, y + 5)
-         .text(item.quantity, 250, y + 5)
-         .text(item.price.toFixed(2), 300, y + 5)
-         .text(item.gstRate ? `${item.gstRate}%` : '0%', 370, y + 5)
-         .text((item.gstAmount || 0).toFixed(2), 420, y + 5)
-         .text(item.total.toFixed(2), 490, y + 5);
+         .text(iName, 60, y + 5)
+         .text(String(iQty), 250, y + 5)
+         .text(iPrice.toFixed(2), 300, y + 5)
+         .text(iGst ? `${iGst}%` : '0%', 370, y + 5)
+         .text(iGstAmt.toFixed(2), 420, y + 5)
+         .text(iTotal.toFixed(2), 490, y + 5);
       y += 20;
     });
 
@@ -167,7 +181,7 @@ export const generateInvoicePdf = async (invoiceData, companyData, res) => {
   // --- DYNAMIC UPI PAYMENT QR CODE ---
   try {
     const upiId = companyData.upiId || 'vyaparbook.in@gmail.com';
-    const upiUrl = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(companyData.name || 'Ganesh Hardware')}&am=${invoiceData.finalAmount.toFixed(2)}&cu=INR&tn=${encodeURIComponent(`Bill #${invoiceData.billNumber}`)}`;
+    const upiUrl = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(brandInfo.brandName || companyData.name || 'VyaparBook Store')}&am=${Number(invoiceData.finalAmount || invoiceData.total || 0).toFixed(2)}&cu=INR&tn=${encodeURIComponent(`Bill #${invoiceData.billNumber}`)}`;
     const qrBuffer = await QRCode.toBuffer(upiUrl, { width: 90, margin: 1 });
     const qrY = doc.page.height - 150;
     doc.image(qrBuffer, 50, qrY, { width: 75 });

@@ -44,6 +44,7 @@ import {
 } from "@repo/shared";
 import { compressImageFile } from "../../utils/photoStorage";
 import storageManager from "../../services/storageManager";
+import { downloadKagajQuotationPdf, openKagajQuotationPrint } from "../../utils/quotationPdfGenerator";
 
 export default function MobileQuotationModal({
   isOpen,
@@ -992,11 +993,16 @@ export default function MobileQuotationModal({
     }
   };
 
-  // WhatsApp Share Formatting (Baileys Direct + wa.me Fallback)
+  // WhatsApp Share Formatting (PDF Direct via Baileys + Prompt before Browser Fallback)
   const handleShareWhatsApp = async (quo) => {
     const qNo = quo.quotationNumber || "QUO";
-    const cName = (quo.customerName || customerName || quo.partyId?.name || "ग्राहक").trim();
-    const rawPhone = String(quo.customerPhone || customerPhone || "").trim();
+    const cName = (quo.customerName || customerName || quo.partyId?.name || "अनाम / नकद ग्राहक").trim();
+    let rawPhone = String(quo.customerPhone || customerPhone || "").trim();
+    if (rawPhone.replace(/[^0-9]/g, "").length < 10) {
+      const entered = window.prompt("ग्राहक का 10-अंकीय WhatsApp नंबर डालें:", rawPhone);
+      if (entered === null) return;
+      rawPhone = entered.trim();
+    }
     const dateStr = quo.date
       ? new Date(quo.date).toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" })
       : "आज";
@@ -1033,26 +1039,33 @@ export default function MobileQuotationModal({
     const digits = rawPhone.replace(/[^0-9]/g, "");
     if (digits.length >= 10) {
       try {
-        const res = await api.post("/api/whatsapp/send-direct", {
+        const res = await api.post("/api/whatsapp/send-quotation-pdf", {
           toMobile: digits.slice(-10),
-          messageText: msg,
           channel: "billing",
+          caption: msg,
+          quotation: quo,
+          company: currentCompany,
+          recipientName: cName
         });
         if (res?.success || res?.data?.success) {
-          alert(`✅ कोटेशन '${cName}' के WhatsApp (${digits.slice(-10)}) पर सीधे भेज दिया गया!`);
+          alert(`✅ कोटेशन '${cName}' को कागज़-स्टाइल PDF (+91 ${digits.slice(-10)}) पर सीधे भेज दिया गया!`);
           return;
         }
       } catch (directErr) {
-        // Fallback smoothly to WhatsApp link below
+        if (!directErr?.response?.data?.isQrRequired) {
+          alert("⚠️ WhatsApp PDF भेजने में समस्या आई: " + (directErr?.response?.data?.message || directErr.message));
+          return;
+        }
       }
     }
 
-    const waUrl =
-      digits.length >= 10
-        ? `https://wa.me/91${digits.slice(-10)}?text=${encodeURIComponent(msg)}`
-        : `https://wa.me/?text=${encodeURIComponent(msg)}`;
-
-    window.open(waUrl, "_blank");
+    if (window.confirm("⚠️ दुकान का WhatsApp QR कनेक्ट नहीं है — सीधे PDF भेजने हेतु Company Profile से WhatsApp QR स्कैन करें।\n\nक्या आप Chrome WhatsApp Web से टेक्स्ट संदेश खोलना चाहते हैं?")) {
+      const waUrl =
+        digits.length >= 10
+          ? `https://wa.me/91${digits.slice(-10)}?text=${encodeURIComponent(msg)}`
+          : `https://wa.me/?text=${encodeURIComponent(msg)}`;
+      window.open(waUrl, "_blank");
+    }
   };
 
   return (
@@ -1271,13 +1284,22 @@ export default function MobileQuotationModal({
                       </div>
 
                       {/* Action Buttons */}
-                      <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-1.5">
-                        <button
-                          onClick={() => handleShareWhatsApp(quo)}
-                          className="flex items-center gap-1 px-3 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-xl text-xs font-bold transition"
-                        >
-                          <Share2 size={13} /> WhatsApp
-                        </button>
+                      <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-1.5 flex-wrap">
+                        <div className="flex items-center gap-1">
+                          <button
+                            onClick={() => handleShareWhatsApp(quo)}
+                            className="flex items-center gap-1 px-2.5 py-1.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-xl text-xs font-bold transition"
+                          >
+                            <Share2 size={13} /> WhatsApp
+                          </button>
+                          <button
+                            onClick={() => downloadKagajQuotationPdf(api, quo, currentCompany)}
+                            className="flex items-center gap-1 px-2.5 py-1.5 bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 rounded-xl text-xs font-bold transition"
+                            title="कागज़-स्टाइल PDF"
+                          >
+                            <FileText size={13} /> PDF
+                          </button>
+                        </div>
 
                         <div className="flex items-center gap-1.5">
                           {!isConverted && (
@@ -2048,6 +2070,19 @@ export default function MobileQuotationModal({
                 )}
                 <button
                   type="button"
+                  onClick={() =>
+                    openKagajQuotationPrint(
+                      { customerName, customerPhone, customerAddress, date: quotationDate, validUntil, rateTier: activeRateTier, notes, items, subTotal: formSubTotal, totalAmount: formTotalAmount },
+                      currentCompany
+                    )
+                  }
+                  className="py-2.5 px-2.5 bg-purple-50 hover:bg-purple-100 text-purple-800 border border-purple-200 font-extrabold text-xs rounded-xl transition active:scale-95 flex items-center justify-center"
+                  title="कागज़ स्टाइल PDF / प्रिंट"
+                >
+                  <Printer size={15} />
+                </button>
+                <button
+                  type="button"
                   onClick={() => handleSaveQuotation(false)}
                   disabled={saving}
                   className="flex-1 py-2.5 px-3 bg-slate-900 hover:bg-slate-800 text-white font-extrabold text-xs rounded-xl shadow-xs transition active:scale-95 flex items-center justify-center gap-1.5"
@@ -2060,7 +2095,7 @@ export default function MobileQuotationModal({
                   disabled={saving}
                   className="flex-1 py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs rounded-xl shadow-md transition active:scale-95 flex items-center justify-center gap-1.5"
                 >
-                  <Share2 size={15} /> <span>सेव व WhatsApp</span>
+                  <Share2 size={15} /> <span>सेव व PDF</span>
                 </button>
               </div>
             </div>

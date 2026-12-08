@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
-import { ArrowLeft, Edit, Printer, Share2, MessageCircle, Trash2 } from 'lucide-react';
+import { ArrowLeft, Edit, Printer, Share2, MessageCircle, Trash2, Download } from 'lucide-react';
 import Loader from '../../components/Loader';
 import api from '../../services/api';
 import { useCompany } from '../../contexts/CompanyContext';
 import { formatCompanyContactsInline, formatCompanyContactsWhatsApp, getCompanyBrandInfo } from '@repo/shared';
+import { openKagajQuotationPrint, downloadKagajQuotationPdf } from '../../utils/quotationPdfGenerator';
 
 export default function QuotationDetailPage() {
   const { id } = useParams();
@@ -35,11 +36,20 @@ export default function QuotationDetailPage() {
   const subTotal = items.reduce((sum, item) => sum + (Number(item.quantity || 0) * Number(item.rate || 0)), 0);
 
   const handlePrint = () => {
-    window.print();
+    openKagajQuotationPrint(quotation, selectedCompany || {});
+  };
+
+  const handleDownloadPdf = () => {
+    downloadKagajQuotationPdf(api, quotation, selectedCompany || {});
   };
 
   const handleShareWhatsApp = async () => {
-    const phone = quotation.customerPhone || quotation.partyId?.mobileNumber || '';
+    let phone = String(quotation.customerPhone || quotation.partyId?.mobileNumber || '').trim();
+    if (!phone.replace(/\D/g, '') || phone.replace(/\D/g, '').length < 10) {
+      const entered = window.prompt('ग्राहक या रिसीवर का 10-अंकीय WhatsApp मोबाइल नंबर डालें:', phone);
+      if (entered === null) return;
+      phone = entered.trim();
+    }
     const cName = quotation.customerName || quotation.partyId?.name || 'सम्मानित ग्राहक';
     let itemLines = '';
     items.forEach((it, i) => {
@@ -65,30 +75,33 @@ export default function QuotationDetailPage() {
     const cleanPhone = phone.replace(/\D/g, '');
     if (cleanPhone.length >= 10) {
       try {
-        const res = await api.post('/api/whatsapp/send-direct', {
+        const res = await api.post('/api/whatsapp/send-quotation-pdf', {
           toMobile: cleanPhone,
-          messageText: msg,
           channel: 'billing',
-          recipientName: cName,
-          messageType: 'quotation',
-          documentNumber: quotation.quotationNumber || ''
+          caption: msg,
+          quotation,
+          company: selectedCompany,
+          recipientName: cName
         });
-        if (res.data?.success) {
-          alert(`✅ कोटेशन #${quotation.quotationNumber} WhatsApp (+91 ${cleanPhone.slice(-10)}) पर बैकग्राउंड में भेज दिया गया!`);
+        if (res?.data?.success || res?.success) {
+          alert(`✅ कोटेशन #${quotation.quotationNumber} की कागज़-स्टाइल PDF WhatsApp (+91 ${cleanPhone.slice(-10)}) पर भेज दी गई!`);
           return;
         }
       } catch (err) {
         if (!err.response?.data?.isQrRequired) {
-          alert(`⚠️ WhatsApp संदेश नहीं जा सका: ${err.response?.data?.message || err.message}`);
+          alert(`⚠️ WhatsApp PDF नहीं जा सकी: ${err.response?.data?.message || err.message}`);
           return;
         }
       }
     }
-    const encoded = encodeURIComponent(msg);
-    if (cleanPhone) {
-      window.open(`https://wa.me/91${cleanPhone.slice(-10)}?text=${encoded}`, '_blank');
-    } else {
-      window.open(`https://wa.me/?text=${encoded}`, '_blank');
+
+    if (window.confirm('⚠️ WhatsApp QR कनेक्ट नहीं है — बिना Chrome खोले PDF भेजने हेतु Company Profile से WhatsApp QR स्कैन करें।\n\nक्या आप अभी Chrome/WhatsApp Web से टेक्स्ट संदेश खोलना चाहते हैं?')) {
+      const encoded = encodeURIComponent(msg);
+      if (cleanPhone) {
+        window.open(`https://wa.me/91${cleanPhone.slice(-10)}?text=${encoded}`, '_blank');
+      } else {
+        window.open(`https://wa.me/?text=${encoded}`, '_blank');
+      }
     }
   };
 
@@ -124,17 +137,24 @@ export default function QuotationDetailPage() {
           )}
           <button
             onClick={handleShareWhatsApp}
-            title="WhatsApp शेयर"
+            title="WhatsApp पर PDF भेजें"
             className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-xs transition cursor-pointer"
           >
-            <MessageCircle size={15} /> <span>WhatsApp</span>
+            <MessageCircle size={15} /> <span>WhatsApp PDF</span>
+          </button>
+          <button
+            onClick={handleDownloadPdf}
+            title="PDF डाउनलोड करें"
+            className="flex items-center gap-1 px-3 py-1.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold shadow-xs transition cursor-pointer"
+          >
+            <Download size={15} /> <span>PDF</span>
           </button>
           <button
             onClick={handlePrint}
-            title="प्रिंट करें"
-            className="p-2 border border-slate-200 rounded-xl hover:bg-slate-50 text-slate-700 transition"
+            title="कागज़ स्टाइल प्रिंट करें"
+            className="flex items-center gap-1 px-2.5 py-1.5 border border-slate-300 bg-slate-800 text-white rounded-xl hover:bg-slate-900 text-xs font-bold transition cursor-pointer"
           >
-            <Printer size={18} />
+            <Printer size={15} /> <span>प्रिंट</span>
           </button>
           <Link
             to={`/quotations/edit/${id}`}

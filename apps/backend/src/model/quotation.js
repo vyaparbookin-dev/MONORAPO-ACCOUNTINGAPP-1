@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 
 const itemSchema = new mongoose.Schema({
-  productId: { type: mongoose.Schema.Types.ObjectId, ref: 'Product', required: false },
+  productId: { type: String, required: false },
   name: { type: String, required: true },
   category: { type: String, default: '' },
   brand: { type: String, default: '' },
@@ -24,8 +24,7 @@ const quotationSchema = new mongoose.Schema({
     required: true,
   },
   partyId: {
-    type: mongoose.Schema.Types.ObjectId,
-    ref: 'Party',
+    type: String,
     required: false,
   },
   customerName: {

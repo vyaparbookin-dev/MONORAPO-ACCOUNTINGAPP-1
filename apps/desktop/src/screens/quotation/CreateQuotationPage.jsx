@@ -39,12 +39,14 @@ import {
   Calendar,
   X,
   MessageCircle,
-  Printer
+  Printer,
+  Download
 } from 'lucide-react';
 import api from '../../services/api';
 import Loader from '../../components/Loader';
 import storageManager from '../../services/storageManager';
 import { formatCompanyContactsWhatsApp, getCompanyBrandInfo } from '@repo/shared';
+import { openKagajQuotationPrint, downloadKagajQuotationPdf } from '../../utils/quotationPdfGenerator';
 
 export default function CreateQuotationPage() {
   const navigate = useNavigate();
@@ -105,6 +107,8 @@ export default function CreateQuotationPage() {
   const [showWhatsAppModal, setShowWhatsAppModal] = useState(false);
   const [whatsappPhone, setWhatsappPhone] = useState('');
   const [whatsappMessage, setWhatsappMessage] = useState('');
+  const [whatsappAttachPdf, setWhatsappAttachPdf] = useState(true);
+  const [whatsappFallbackNotice, setWhatsappFallbackNotice] = useState('');
   const [sendingWhatsApp, setSendingWhatsApp] = useState(false);
 
   const DEFAULT_NOTES = '1. यह कोटेशन 15 दिनों तक मान्य है।\n2. ऑर्डर कन्फर्म होने के 3 दिनों के भीतर माल दिया जाएगा।\n3. जीएसटी नियमानुसार लागू है।';
@@ -267,8 +271,15 @@ export default function CreateQuotationPage() {
         }
 
         if (id) {
-          const quotationRes = await api.get(`/api/quotations/${id}`);
-          const q = quotationRes.data?.data || quotationRes.data;
+          let q = null;
+          if (!String(id).startsWith('offline_quot_') && !String(id).startsWith('quo_local_')) {
+            const quotationRes = await api.get(`/api/quotations/${id}`).catch(() => null);
+            q = quotationRes?.data?.data || quotationRes?.data || null;
+          }
+          if (!q) {
+            const localQs = storageManager.getQuotations(coId) || [];
+            q = localQs.find((item) => String(item._id || item.id) === String(id)) || null;
+          }
           if (q) {
             const hasExistingParty = Boolean(q.partyId?._id || q.partyId);
             setCustomerMode(hasExistingParty ? 'existing' : 'new');
@@ -994,19 +1005,16 @@ export default function CreateQuotationPage() {
     }
   };
 
-  // Submit Quotation (optionally create another fresh blank quotation right after saving)
+  // Submit Quotation (Customer name is optional -> defaults cleanly to Walk-in/Cash Customer)
   const handleSubmit = async (e, andNew = false) => {
     if (e && typeof e.preventDefault === 'function') e.preventDefault();
-
-    if (!formData.customerName.trim() && !formData.partyId) {
-      alert('कृपया ग्राहक का नाम दर्ज करें या पार्टी चुनें!');
-      return;
-    }
 
     if (formData.items.length === 0) {
       alert('कृपया कोटेशन में कम से कम 1 सामान जोड़ें!');
       return;
     }
+
+    const resolvedCustomerName = formData.customerName.trim() || 'अनाम / नकद ग्राहक';
 
     // Check if any item has 0 rate and confirm
     const zeroRateItems = formData.items.filter(it => Number(it.rate || 0) <= 0);
@@ -1017,7 +1025,7 @@ export default function CreateQuotationPage() {
 
     setSaving(true);
     try {
-      // 1. If new party mode and checkbox checked, save new party to parties list
+      // 1. If explicit new party name entered and checkbox checked, save to parties list
       let finalPartyId = formData.partyId;
       if (customerMode === 'new' && saveNewPartyToList && !finalPartyId && formData.customerName.trim()) {
         try {
@@ -1038,6 +1046,7 @@ export default function CreateQuotationPage() {
 
       let payload = {
         ...formData,
+        customerName: resolvedCustomerName,
         partyId: finalPartyId || undefined,
         rateTier: activeRateTier,
         items: formData.items.map(it => ({
@@ -1059,7 +1068,8 @@ export default function CreateQuotationPage() {
       };
 
       let savedQuotation = null;
-      if (id) {
+      const isLocalOfflineId = Boolean(id && (String(id).startsWith('offline_quot_') || String(id).startsWith('quo_local_')));
+      if (id && !isLocalOfflineId) {
         const updateRes = await api.put(`/api/quotations/${id}`, payload);
         savedQuotation = updateRes.data?.data || updateRes.data;
         alert('✅ कोटेशन सफलतापूर्वक अपडेट हो गया!');
@@ -1073,7 +1083,10 @@ export default function CreateQuotationPage() {
       if (savedQuotation) {
         const localQuotations = storageManager.getQuotations(coId);
         const qId = savedQuotation._id || savedQuotation.id || id;
-        const updated = [savedQuotation, ...localQuotations.filter(q => (q._id || q.id) !== qId)];
+        const updated = [
+          savedQuotation,
+          ...localQuotations.filter(q => (q._id || q.id) !== qId && (q._id || q.id) !== id)
+        ];
         storageManager.saveQuotations(coId, updated);
       }
       if (!id) clearQuotationWorkDraft();
@@ -1220,36 +1233,58 @@ export default function CreateQuotationPage() {
 
     setWhatsappPhone(phone);
     setWhatsappMessage(msg);
+    setWhatsappFallbackNotice('');
     setShowWhatsAppModal(true);
   };
 
-  // Send WhatsApp Direct in Background
+  // Send WhatsApp PDF/Message directly in Background via QR Session (Never silently open Chrome)
   const handleSendWhatsAppReview = async () => {
-    if (!whatsappPhone.trim()) {
-      alert('कृपया ग्राहक का मोबाइल नंबर दर्ज करें!');
+    const cleanDigits = whatsappPhone.replace(/\D/g, '');
+    if (cleanDigits.length < 10) {
+      alert('कृपया कम से कम 10 अंकों का WhatsApp मोबाइल नंबर दर्ज करें!');
       return;
     }
     setSendingWhatsApp(true);
+    setWhatsappFallbackNotice('');
     try {
-      const res = await api.post('/api/whatsapp/send-direct', {
-        toMobile: whatsappPhone.trim(),
-        messageText: whatsappMessage,
-        channel: 'billing'
-      });
+      const quotationPayload = {
+        ...formData,
+        _id: id || undefined,
+        customerName: formData.customerName.trim() || 'अनाम / नकद ग्राहक',
+        rateTier: activeRateTier
+      };
+
+      const res = whatsappAttachPdf
+        ? await api.post('/api/whatsapp/send-quotation-pdf', {
+            toMobile: cleanDigits,
+            channel: 'billing',
+            caption: whatsappMessage,
+            quotation: quotationPayload,
+            company: currentCompany,
+            recipientName: quotationPayload.customerName
+          })
+        : await api.post('/api/whatsapp/send-direct', {
+            toMobile: cleanDigits,
+            messageText: whatsappMessage,
+            channel: 'billing',
+            recipientName: quotationPayload.customerName,
+            messageType: 'quotation',
+            documentNumber: formData.quotationNumber || ''
+          });
 
       if (res?.success || res?.data?.success) {
-        alert('✅ WhatsApp कोटेशन संदेश ग्राहक को भेज दिया गया!');
+        alert(
+          whatsappAttachPdf
+            ? `✅ कोटेशन कागज़-स्टाइल PDF (+91 ${cleanDigits.slice(-10)}) पर सफलतापूर्वक भेज दिया गया!`
+            : `✅ WhatsApp कोटेशन संदेश (+91 ${cleanDigits.slice(-10)}) पर भेज दिया गया!`
+        );
         setShowWhatsAppModal(false);
       } else {
-        alert('WhatsApp भेजने में विफल: ' + (res?.message || res?.data?.message || 'अज्ञात त्रुटि'));
+        setWhatsappFallbackNotice(res?.message || res?.data?.message || 'WhatsApp भेजने में समस्या आई।');
       }
     } catch (err) {
-      // Fallback to wa.me URL
-      const digits = whatsappPhone.replace(/\D/g, '');
-      const cleanPhone = digits.length >= 10 ? digits.slice(-10) : digits;
-      const encodedMsg = encodeURIComponent(whatsappMessage);
-      window.open(`https://wa.me/91${cleanPhone}?text=${encodedMsg}`, '_blank');
-      setShowWhatsAppModal(false);
+      const errMsg = err?.response?.data?.message || err?.message || 'WhatsApp कनेक्शन उपलब्ध नहीं है।';
+      setWhatsappFallbackNotice(errMsg);
     } finally {
       setSendingWhatsApp(false);
     }
@@ -1336,10 +1371,26 @@ export default function CreateQuotationPage() {
           )}
           <button
             type="button"
+            onClick={() => openKagajQuotationPrint({ ...formData, rateTier: activeRateTier }, currentCompany)}
+            className="flex items-center gap-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-xs font-bold shadow-sm transition active:scale-95 cursor-pointer"
+            title="कागज़ स्टाइल बिल जैसा प्रिंट देखें"
+          >
+            <Printer size={15} /> <span>प्रिंट (कागज़)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => downloadKagajQuotationPdf(api, { ...formData, rateTier: activeRateTier }, currentCompany)}
+            className="flex items-center gap-1.5 px-3 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold shadow-sm transition active:scale-95 cursor-pointer"
+            title="PDF डाउनलोड करें"
+          >
+            <Download size={15} /> <span>PDF</span>
+          </button>
+          <button
+            type="button"
             onClick={handleOpenWhatsAppModal}
             className="flex items-center gap-1.5 px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold shadow-sm transition active:scale-95 cursor-pointer"
           >
-            <MessageCircle size={15} /> <span>WhatsApp शेयर</span>
+            <MessageCircle size={15} /> <span>WhatsApp PDF</span>
           </button>
           <button
             type="button"
@@ -1519,38 +1570,46 @@ export default function CreateQuotationPage() {
           </div>
         </div>
 
-        {/* Customer Input Row */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-          {customerMode === 'existing' ? (
-            <div className="sm:col-span-1">
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                पार्टी / खाता चुनें <span className="text-rose-500">*</span>
-              </label>
-              <select
-                value={formData.partyId}
-                onChange={(e) => handlePartySelect(e.target.value)}
-                className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-blue-500 outline-none bg-white text-slate-800"
-              >
-                <option value="">-- पार्टी सूची में से चुनें --</option>
-                {parties.map(p => (
-                  <option key={p._id} value={p._id}>
-                    {p.name} {p.mobileNumber ? `(${p.mobileNumber})` : ''}
-                  </option>
-                ))}
-              </select>
-            </div>
-          ) : (
-            <div className="sm:col-span-1">
-              <label className="block text-xs font-bold text-slate-700 mb-1">
-                ग्राहक का पूरा नाम <span className="text-rose-500">*</span>
-              </label>
-              <input
-                type="text"
-                placeholder="उदा. श्री रमेश जी, वर्मा ट्रेडर्स"
-                value={formData.customerName}
-                onChange={(e) => setFormData(prev => ({ ...prev, customerName: e.target.value }))}
-                className="w-full px-3 py-2 border border-blue-300 rounded-xl text-xs font-bold focus:ring-2 focus:ring-blue-500 outline-none bg-blue-50/30 text-slate-800"
-              />
+        {/* Customer Input Row: Always Editable Name + Quick Party Dropdown */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1">
+              मौजूदा पार्टी से भरें (वैकल्पिक)
+            </label>
+            <select
+              value={formData.partyId || ''}
+              onChange={(e) => {
+                if (e.target.value) {
+                  setCustomerMode('existing');
+                  handlePartySelect(e.target.value);
+                } else {
+                  setCustomerMode('new');
+                  setFormData(prev => ({ ...prev, partyId: '' }));
+                }
+              }}
+              className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-blue-500 outline-none bg-white text-slate-800"
+            >
+              <option value="">-- नई पार्टी / बिना नाम --</option>
+              {parties.map(p => (
+                <option key={p._id} value={p._id}>
+                  {p.name} {p.mobileNumber ? `(${p.mobileNumber})` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1">
+              ग्राहक का नाम <span className="text-[10px] font-semibold text-slate-400">(वैकल्पिक - खाली छोड़ सकते हैं)</span>
+            </label>
+            <input
+              type="text"
+              placeholder="नाम लिखें या खाली छोड़ें (अनाम ग्राहक)"
+              value={formData.customerName}
+              onChange={(e) => setFormData(prev => ({ ...prev, customerName: e.target.value }))}
+              className="w-full px-3 py-2 border border-blue-300 rounded-xl text-xs font-bold focus:ring-2 focus:ring-blue-500 outline-none bg-blue-50/30 text-slate-800"
+            />
+            {!formData.partyId && formData.customerName.trim() && (
               <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-slate-600">
                 <input
                   type="checkbox"
@@ -1563,8 +1622,8 @@ export default function CreateQuotationPage() {
                   💾 पार्टी लेजर में भी स्वतः जोड़ें
                 </label>
               </div>
-            </div>
-          )}
+            )}
+          </div>
 
           <div>
             <label className="block text-xs font-bold text-slate-700 mb-1">
@@ -2690,7 +2749,7 @@ export default function CreateQuotationPage() {
 
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">
-                ग्राहक का WhatsApp नंबर:
+                ग्राहक / रिसीवर का WhatsApp नंबर (10 अंक):
               </label>
               <input
                 type="text"
@@ -2701,17 +2760,59 @@ export default function CreateQuotationPage() {
               />
             </div>
 
+            <label className="flex items-center gap-2 p-2.5 bg-indigo-50 border border-indigo-200 rounded-xl text-xs font-bold text-indigo-950 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={whatsappAttachPdf}
+                onChange={(e) => setWhatsappAttachPdf(e.target.checked)}
+                className="w-4 h-4 text-indigo-600 rounded"
+              />
+              <span>📄 कागज़-स्टाइल A4 PDF बिल (फर्म के नाम सहित) WhatsApp पर भेजें</span>
+            </label>
+
             <div>
               <label className="block text-xs font-bold text-slate-700 mb-1">
                 संदेश सामग्री (Editable WhatsApp Message):
               </label>
               <textarea
-                rows={9}
+                rows={7}
                 value={whatsappMessage}
                 onChange={(e) => setWhatsappMessage(e.target.value)}
                 className="w-full p-3 border border-slate-300 rounded-xl text-xs font-mono font-medium focus:ring-2 focus:ring-emerald-500 outline-none text-slate-800 bg-slate-50 leading-relaxed"
               />
             </div>
+
+            {whatsappFallbackNotice && (
+              <div className="p-3 bg-amber-50 border border-amber-300 rounded-xl space-y-2 text-xs text-amber-950">
+                <p className="font-bold">⚠️ {whatsappFallbackNotice}</p>
+                <p className="text-[11px] text-amber-800">
+                  सीधे बिना ब्राउज़र खोले PDF भेजने के लिए कंपनी प्रोफ़ाइल से WhatsApp QR स्कैन करें, या नीचे से PDF डाउनलोड करके शेयर करें:
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={() => downloadKagajQuotationPdf(api, { ...formData, rateTier: activeRateTier }, currentCompany)}
+                    className="px-3 py-1.5 bg-purple-600 text-white rounded-lg font-bold text-[11px] cursor-pointer"
+                  >
+                    ⬇️ PDF डाउनलोड करें
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const digits = whatsappPhone.replace(/\D/g, '');
+                      const cleanPhone = digits.length >= 10 ? digits.slice(-10) : digits;
+                      const url = cleanPhone
+                        ? `https://wa.me/91${cleanPhone}?text=${encodeURIComponent(whatsappMessage)}`
+                        : `https://wa.me/?text=${encodeURIComponent(whatsappMessage)}`;
+                      window.open(url, '_blank');
+                    }}
+                    className="px-3 py-1.5 bg-white border border-amber-400 text-amber-900 rounded-lg font-bold text-[11px] cursor-pointer"
+                  >
+                    🌐 ब्राउज़र WhatsApp Web से टेक्स्ट भेजें
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
               <button

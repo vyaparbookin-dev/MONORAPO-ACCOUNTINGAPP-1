@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import Quotation from '../model/quotation.js';
 import Bill from '../model/bill.js';
 import Party from '../model/party.js';
@@ -51,8 +52,10 @@ export const createQuotation = async (req, res) => {
     if (!payload.partyId || String(payload.partyId).trim() === '') {
       delete payload.partyId;
     }
-    if (!payload.customerName) {
-      payload.customerName = payload.partyName || 'ग्राहक';
+    if (!payload.customerName || !String(payload.customerName).trim()) {
+      payload.customerName = payload.partyName || 'अनाम / नकद ग्राहक';
+    } else {
+      payload.customerName = String(payload.customerName).trim();
     }
 
     const quotation = new Quotation(payload);
@@ -95,9 +98,11 @@ export const getQuotationById = async (req, res) => {
     if (sbQ) {
       return res.status(200).json({ success: true, data: sbQ, source: 'supabase' });
     }
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(404).json({ success: false, message: "Quotation not found" });
+    }
 
     const quotation = await Quotation.findOne({ _id: req.params.id, companyId: req.companyId })
-      .populate('partyId', 'name mobileNumber address')
       .populate('convertedBillId', 'billNumber invoiceNumber total finalAmount');
     if (!quotation) return res.status(404).json({ success: false, message: "Quotation not found" });
     syncQuotationToSupabase(quotation).catch(() => {});
@@ -109,9 +114,15 @@ export const getQuotationById = async (req, res) => {
 
 export const updateQuotation = async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(404).json({ success: false, message: "Quotation not found" });
+    }
     const updateData = { ...req.body };
     if (!updateData.partyId || String(updateData.partyId).trim() === '') {
       updateData.partyId = null;
+    }
+    if (updateData.customerName !== undefined && !String(updateData.customerName || '').trim()) {
+      updateData.customerName = 'अनाम / नकद ग्राहक';
     }
     const quotation = await Quotation.findOneAndUpdate(
       { _id: req.params.id, companyId: req.companyId, isDeleted: false },
@@ -128,6 +139,9 @@ export const updateQuotation = async (req, res) => {
 
 export const updateQuotationStatus = async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(404).json({ success: false, message: "Quotation not found" });
+    }
     const { status, convertedBillId } = req.body;
     const updateFields = { status };
     if (convertedBillId) {
@@ -148,6 +162,10 @@ export const updateQuotationStatus = async (req, res) => {
 
 export const deleteQuotation = async (req, res) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      await awaitDualWrite(syncQuotationDeleteToSupabase(req.params.id), 'deleteQuotation').catch(() => {});
+      return res.status(200).json({ success: true, message: "Local/Supabase quotation deleted" });
+    }
     const quotation = await Quotation.findOneAndUpdate(
       { _id: req.params.id, companyId: req.companyId },
       { isDeleted: true },
