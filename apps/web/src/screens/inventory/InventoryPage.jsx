@@ -7,7 +7,7 @@ import DataTable from "../../components/Datatable";
 import ReportCard from "../../components/ReportCard";
 import Loader from "../../components/Loader";
 import api from "../../services/api";
-import { formatCurrency, syncQueue, filterCatalogProducts, getSearchHighlightParts } from "@repo/shared";
+import { formatCurrency, syncQueue, filterCatalogProducts, getSearchHighlightParts, extractScopedFilterCounts } from "@repo/shared";
 import { generateBarcode } from "../../utils/barcodeGenerator";
 import { getGstFlags, normalizeGstType } from "../../utils/gst";
 import { useCompany } from "../../contexts/CompanyContext";
@@ -999,44 +999,49 @@ const InventoryPage = () => {
   const filteredLowStockCount = filteredInventory.filter(item => (Number(item.currentStock) || 0) < (Number(item.minimumStock) || 10)).length;
   const filteredHighStockCount = filteredInventory.filter(item => (Number(item.currentStock) || 0) >= 50).length;
 
-  // 100% Dynamic Category Detection from real inventory products
-  const categoryCounts = {};
-  safeInventoryList.forEach(p => {
-    const c = String(typeof p.category === 'string' ? p.category : (p.category?.name || '')).trim();
-    if (c) {
-      categoryCounts[c] = (categoryCounts[c] || 0) + 1;
-    }
+  // 100% Bidirectional Dynamic Category <-> Sub-Category <-> Brand Detection from real inventory products
+  const isSpecialCatStock = ["ALL", "LOW_STOCK", "OUT_OF_STOCK", "IN_STOCK"].includes(selectedCategoryFilter);
+  const scopedFacets = extractScopedFilterCounts(safeInventoryList, {
+    selectedCategory: isSpecialCatStock ? "" : selectedCategoryFilter,
+    selectedGroup: selectedSubCategoryFilter === "ALL" ? "" : selectedSubCategoryFilter,
+    selectedBrand: selectedBrandFilter === "ALL" ? "" : selectedBrandFilter,
   });
-  // Sort by count descending so most popular / most stocked categories appear first
-  const sortedDistinctCats = Object.keys(categoryCounts).sort((a, b) => categoryCounts[b] - categoryCounts[a]);
+
+  const categoryCounts = {};
+  scopedFacets.categories.forEach((c) => { categoryCounts[c.name] = c.count; });
+  const sortedDistinctCats = scopedFacets.categories.map((c) => c.name);
 
   const categoryFilterTabs = [
-    { id: "ALL", label: "All Products", icon: "📦", count: safeInventoryList.length },
-    ...sortedDistinctCats.map(cat => ({
-      id: cat,
-      label: cat,
+    {
+      id: "ALL",
+      label: selectedBrandFilter !== "ALL" ? `All ${selectedBrandFilter === "__EMPTY__" ? "Unbranded" : selectedBrandFilter}` : "All Products",
+      icon: "📦",
+      count: scopedFacets.totalForCategories
+    },
+    ...scopedFacets.categories.map(cat => ({
+      id: cat.name,
+      label: cat.name,
       icon: "📁",
-      count: categoryCounts[cat]
+      count: cat.count
     })),
+    ...(scopedFacets.emptyCategoryCount > 0 ? [{
+      id: "__EMPTY__",
+      label: "बिना Category",
+      icon: "⚠️",
+      count: scopedFacets.emptyCategoryCount
+    }] : []),
     { id: "IN_STOCK", label: "All In Stock", icon: "✨", count: safeInventoryList.filter(p => (Number(p.currentStock) || 0) > 0).length },
   ];
 
   // 2-Level Category-scoped Sub-Categories + Dynamic Brands from real products
-  const categoryScopedList = ["ALL", "LOW_STOCK", "OUT_OF_STOCK", "IN_STOCK"].includes(selectedCategoryFilter)
+  const categoryScopedList = isSpecialCatStock
     ? safeInventoryList
     : safeInventoryList.filter(item => matchCategory(item, selectedCategoryFilter));
 
   const subCategoryCounts = {};
-  let emptySubCatCount = 0;
-  categoryScopedList.forEach(p => {
-    const sc = String(p.subCategory || p.sub_category || p.group || '').trim();
-    if (sc) {
-      subCategoryCounts[sc] = (subCategoryCounts[sc] || 0) + 1;
-    } else {
-      emptySubCatCount++;
-    }
-  });
-  const dynamicSubCategoriesList = Object.keys(subCategoryCounts).sort((a, b) => subCategoryCounts[b] - subCategoryCounts[a]);
+  scopedFacets.groups.forEach((g) => { subCategoryCounts[g.name] = g.count; });
+  const emptySubCatCount = scopedFacets.emptyGroupCount;
+  const dynamicSubCategoriesList = scopedFacets.groups.map((g) => g.name);
 
   const subCatScopedList = selectedSubCategoryFilter === "ALL"
     ? categoryScopedList
@@ -1047,16 +1052,53 @@ const InventoryPage = () => {
 
   // Dynamic Brands detection (scoped to active Category & Sub-Category!)
   const brandCounts = {};
-  let emptyBrandCount = 0;
-  subCatScopedList.forEach(p => {
-    const b = String(typeof p.brand === 'string' ? p.brand : (p.brand?.name || '')).trim();
-    if (b && b.toLowerCase() !== 'general') {
-      brandCounts[b] = (brandCounts[b] || 0) + 1;
-    } else {
-      emptyBrandCount++;
+  scopedFacets.brands.forEach((b) => { brandCounts[b.name] = b.count; });
+  const emptyBrandCount = scopedFacets.emptyBrandCount;
+  const dynamicBrandsList = scopedFacets.brands.map((b) => b.name);
+
+  const handleInventoryCategoryClick = (catId) => {
+    setSelectedCategoryFilter(catId);
+    setSelectedSubCategoryFilter("ALL");
+    if (["ALL", "LOW_STOCK", "OUT_OF_STOCK", "IN_STOCK"].includes(catId)) {
+      return;
     }
-  });
-  const dynamicBrandsList = Object.keys(brandCounts).sort((a, b) => brandCounts[b] - brandCounts[a]);
+    const nextScoped = extractScopedFilterCounts(safeInventoryList, {
+      selectedCategory: catId,
+      selectedGroup: "",
+      selectedBrand: "",
+    });
+    if (selectedBrandFilter !== "ALL") {
+      const stillExists =
+        selectedBrandFilter === "__EMPTY__"
+          ? nextScoped.emptyBrandCount > 0
+          : nextScoped.brands.some((b) => b.name.toLowerCase() === selectedBrandFilter.toLowerCase());
+      if (stillExists) return;
+    }
+    if (nextScoped.brands.length === 1 && nextScoped.emptyBrandCount === 0) {
+      setSelectedBrandFilter(nextScoped.brands[0].name);
+    } else {
+      setSelectedBrandFilter("ALL");
+    }
+  };
+
+  const handleInventoryBrandClick = (brandId) => {
+    setSelectedBrandFilter(brandId);
+    if (brandId !== "ALL" && !isSpecialCatStock && selectedCategoryFilter) {
+      const nextCats = extractScopedFilterCounts(safeInventoryList, {
+        selectedCategory: "",
+        selectedGroup: "",
+        selectedBrand: brandId,
+      });
+      const catStillExists =
+        selectedCategoryFilter === "__EMPTY__"
+          ? nextCats.emptyCategoryCount > 0
+          : nextCats.categories.some((c) => c.name.toLowerCase() === selectedCategoryFilter.toLowerCase());
+      if (!catStillExists) {
+        setSelectedCategoryFilter("ALL");
+        setSelectedSubCategoryFilter("ALL");
+      }
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -1235,11 +1277,7 @@ const InventoryPage = () => {
           {categoryFilterTabs.map(tab => (
             <button
               key={tab.id}
-              onClick={() => {
-                setSelectedCategoryFilter(tab.id);
-                setSelectedSubCategoryFilter("ALL");
-                setSelectedBrandFilter("ALL");
-              }}
+              onClick={() => handleInventoryCategoryClick(tab.id)}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap transition cursor-pointer ${
                 selectedCategoryFilter === tab.id
                   ? 'bg-blue-600 text-white shadow-sm'
@@ -1270,7 +1308,7 @@ const InventoryPage = () => {
                     : 'bg-indigo-50/70 text-indigo-800 hover:bg-indigo-100'
                 }`}
               >
-                All Groups ({categoryScopedList.length})
+                All Groups ({scopedFacets.totalForGroups})
               </button>
               {dynamicSubCategoriesList.map(sc => (
                 <button
@@ -1311,19 +1349,19 @@ const InventoryPage = () => {
           </span>
           <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
             <button
-              onClick={() => setSelectedBrandFilter("ALL")}
+              onClick={() => handleInventoryBrandClick("ALL")}
               className={`px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap transition cursor-pointer ${
                 selectedBrandFilter === "ALL"
                   ? 'bg-amber-600 text-white shadow-xs'
                   : 'bg-amber-50/70 text-amber-900 hover:bg-amber-100'
               }`}
             >
-              All Brands ({subCatScopedList.length})
+              All Brands ({scopedFacets.totalForBrands})
             </button>
             {dynamicBrandsList.map(b => (
               <button
                 key={b}
-                onClick={() => setSelectedBrandFilter(b)}
+                onClick={() => handleInventoryBrandClick(b)}
                 className={`px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap transition cursor-pointer flex items-center gap-1 ${
                   selectedBrandFilter === b
                     ? 'bg-amber-600 text-white shadow-xs'
@@ -1338,7 +1376,7 @@ const InventoryPage = () => {
             ))}
             {emptyBrandCount > 0 && (
               <button
-                onClick={() => setSelectedBrandFilter("__EMPTY__")}
+                onClick={() => handleInventoryBrandClick("__EMPTY__")}
                 className={`px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap transition cursor-pointer ${
                   selectedBrandFilter === "__EMPTY__"
                     ? 'bg-rose-600 text-white'
