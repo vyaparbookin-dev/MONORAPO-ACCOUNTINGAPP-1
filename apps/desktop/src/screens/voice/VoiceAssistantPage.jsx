@@ -20,7 +20,14 @@ import {
   IndianRupee
 } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { syncQueue, parseVoicePartyLedger, formatLocalIsoDate } from "@repo/shared";
+import {
+  syncQueue,
+  parseVoicePartyLedger,
+  formatLocalIsoDate,
+  findHardwareCandidates,
+  extractScopedFilterCounts,
+  getProductBrand,
+} from "@repo/shared";
 import api from "../../services/api";
 import { storageManager } from "../../services/storageManager";
 import { parseSpeechToItems } from "../../utils/voiceOrderParser";
@@ -67,6 +74,12 @@ export default function VoiceAssistantPage() {
   // Loaded inventory & parties for fuzzy matching
   const [inventoryList, setInventoryList] = useState([]);
   const [partiesList, setPartiesList] = useState([]);
+  const [preferredBrand, setPreferredBrand] = useState("");
+  const [autoSaveAlias, setAutoSaveAlias] = useState(true);
+  const [aiParsing, setAiParsing] = useState(false);
+  const [aiStatusBanner, setAiStatusBanner] = useState("");
+  const [activeRowPickerId, setActiveRowPickerId] = useState(null);
+  const [rowSearchQuery, setRowSearchQuery] = useState("");
 
   // Parsed Items List for Billing / Quotation / Inventory modes
   const [parsedItems, setParsedItems] = useState([]);
@@ -115,6 +128,7 @@ export default function VoiceAssistantPage() {
   const inventoryListRef = useRef(inventoryList);
   const partiesListRef = useRef(partiesList);
   const transcriptRef = useRef(transcript);
+  const preferredBrandRef = useRef(preferredBrand);
 
   useEffect(() => {
     activeModeRef.current = activeMode;
@@ -132,6 +146,15 @@ export default function VoiceAssistantPage() {
     transcriptRef.current = transcript;
   }, [transcript]);
 
+  useEffect(() => {
+    preferredBrandRef.current = preferredBrand;
+  }, [preferredBrand]);
+
+  const voiceBrandsList = React.useMemo(
+    () => extractScopedFilterCounts(inventoryList).brands.map((b) => b.name),
+    [inventoryList]
+  );
+
   // Load Inventory & Parties on mount
   useEffect(() => {
     loadInventory();
@@ -148,10 +171,11 @@ export default function VoiceAssistantPage() {
       if (Array.isArray(cached) && cached.length > 0) {
         setInventoryList(cached);
       }
-      const res = await api.get("/api/inventory?limit=2000").catch(() => null);
-      const items = res?.data?.products || res?.data || [];
+      const res = await api.get("/api/inventory?limit=all").catch(() => null);
+      const items = res?.data?.products || res?.products || res?.inventory || res?.data || [];
       if (Array.isArray(items) && items.length > 0) {
         setInventoryList(items);
+        storageManager.saveProducts?.(coId, items);
       }
     } catch (err) {
       console.warn("Failed to load inventory for voice matching:", err);
@@ -258,13 +282,15 @@ export default function VoiceAssistantPage() {
     }
   };
 
-  // Parse incoming speech chunk according to active tab mode
+  // Parse incoming speech chunk according to active tab mode (Layer 1: Size-aware + Aliases + Brand)
   const handleSpeechChunk = (speechChunk) => {
     if (!speechChunk || !speechChunk.trim()) return;
     if (activeModeRef.current === "party_ledger") {
       applyParsedPartyLedger(speechChunk.trim());
     } else {
-      const newItems = parseSpeechToItems(speechChunk, inventoryListRef.current);
+      const newItems = parseSpeechToItems(speechChunk, inventoryListRef.current, {
+        preferredBrand: preferredBrandRef.current
+      });
       if (newItems.length > 0) {
         setParsedItems((prev) => [...prev, ...newItems]);
       }
@@ -324,12 +350,176 @@ export default function VoiceAssistantPage() {
       return;
     }
 
-    const newItems = parseSpeechToItems(cleaned, inventoryList);
+    const newItems = parseSpeechToItems(cleaned, inventoryList, { preferredBrand });
     if (newItems.length > 0) {
       setParsedItems((prev) => [...prev, ...newItems]);
       setManualText("");
     } else {
-      alert("कोई सामान नहीं पहचाना गया। कृपया सही प्रारूप में लिखें जैसे: '2 प्लेट पनीर 250'");
+      alert("कोई सामान नहीं पहचाना गया। कृपया सही प्रारूप में लिखें जैसे: '2 पीस 4\" टी' या ऊपर '🤖 AI से समझें' दबाएं।");
+    }
+  };
+
+  // Layer 3: Assign confirmed inventory product to a row + optionally save spoken phrase into Product Aliases forever!
+  const handleAssignVoiceCandidate = async (itemId, prod) => {
+    if (!prod) return;
+    const targetRow = parsedItems.find((x) => x.id === itemId);
+    const spokenPhrase = String(targetRow?.spokenName || targetRow?.rawSpokenText || "").trim();
+
+    setParsedItems((prev) =>
+      prev.map((it) => {
+        if (it.id !== itemId) return it;
+        const qty = Number(it.quantity) || 1;
+        const rate = Number(prod.sellingPrice || prod.price || it.rate || 0);
+        return {
+          ...it,
+          productId: prod._id || prod.id,
+          name: prod.name,
+          unit: prod.unit || it.unit || "pcs",
+          rate,
+          costPrice: Number(prod.costPrice || prod.purchasePrice || Math.round(rate * 0.75)),
+          total: Math.round(qty * rate),
+          category: prod.category || it.category || "General",
+          brand: getProductBrand(prod) || "",
+          sku: prod.sku || "",
+          isMatched: true,
+          matchScore: 100,
+          matchSource: "alias-saved",
+          matchedInventoryItem: prod,
+          isNewItem: false,
+          autoCreateInInventory: false
+        };
+      })
+    );
+    setActiveRowPickerId(null);
+    setRowSearchQuery("");
+
+    // Save Alias in Product Memory (so next time 4" tee -> singale tee 110 mm happens automatically offline too!)
+    if (
+      autoSaveAlias &&
+      spokenPhrase &&
+      spokenPhrase.length >= 2 &&
+      spokenPhrase.toLowerCase() !== String(prod.name || "").toLowerCase()
+    ) {
+      const pid = prod._id || prod.id;
+      try {
+        // Optimistic local alias update immediately
+        setInventoryList((prev) => {
+          const updated = prev.map((p) => {
+            if (String(p._id || p.id) !== String(pid)) return p;
+            const curAliases = Array.isArray(p.aliases) ? [...p.aliases] : [];
+            if (!curAliases.some((a) => String(a).toLowerCase() === spokenPhrase.toLowerCase())) {
+              curAliases.push(spokenPhrase);
+            }
+            return { ...p, aliases: curAliases };
+          });
+          storageManager.saveProducts?.(getActiveCoId(), updated);
+          return updated;
+        });
+
+        await api.post("/api/billing/link-item-alias", {
+          productId: pid,
+          productName: prod.name,
+          alias: spokenPhrase
+        });
+        setAiStatusBanner(`🧠 याद कर लिया गया: अगली बार "${spokenPhrase}" बोलने पर सीधे "${prod.name}" आएगा!`);
+        setTimeout(() => setAiStatusBanner(""), 4500);
+      } catch (e) {}
+    }
+  };
+
+  // Dedicated AI Smart Parse & Catalog Match Button (Gemini / OpenAI backend)
+  const handleRunAiVoiceParse = async () => {
+    const rawInput = (manualText.trim() || transcript.trim()).trim();
+    if (!rawInput) {
+      alert("⚠️ कृपया पहले माइक से बोलें या नीचे बॉक्स में कुछ लिखें, फिर '🤖 AI से समझें' दबाएं!");
+      return;
+    }
+
+    setAiParsing(true);
+    setAiStatusBanner("🤖 AI आपके बोले हुए शब्दों को दुकान की इन्वेंटरी से मिला रहा है...");
+    try {
+      const res = await api.post("/api/ai-advisor/voice-parse", {
+        transcript: rawInput,
+        mode: activeMode,
+        preferredBrand
+      });
+      const payload = res?.data || res;
+
+      if (!payload?.success) {
+        // Clean local Layer 1 fallback if AI key missing / offline
+        if (activeMode === "party_ledger") {
+          applyParsedPartyLedger(rawInput);
+        } else {
+          const fallbackItems = parseSpeechToItems(rawInput, inventoryList, { preferredBrand });
+          if (fallbackItems.length > 0) setParsedItems(fallbackItems);
+        }
+        setAiStatusBanner(`⚠️ ${payload?.message || "AI उपलब्ध नहीं है — लोकल हार्डवेयर मैच से आइटम तैयार किए गए हैं।"}`);
+        return;
+      }
+
+      if (activeMode === "party_ledger") {
+        const { party, entries } = payload.data || {};
+        if (party) {
+          if (party.matchedPartyId) setSelectedExistingPartyId(String(party.matchedPartyId));
+          setPartyForm((prev) => ({
+            name: party.name || prev.name,
+            phone: party.phone || prev.phone,
+            address: party.address || prev.address,
+            partyType: party.partyType || prev.partyType
+          }));
+        }
+        if (Array.isArray(entries) && entries.length > 0) {
+          setLedgerEntries(
+            entries.map((en, i) => ({
+              id: `ai_led_${Date.now()}_${i}`,
+              date: en.date || formatLocalIsoDate(new Date()),
+              entryType: en.entryType === "payment" ? "payment" : "bill",
+              amount: Number(en.amount) || 0,
+              billNumber: en.billNumber || "",
+              details: en.details || (en.entryType === "payment" ? "जमा" : "बिल")
+            }))
+          );
+        }
+        setAiStatusBanner(`🤖 ${payload.provider || "AI"} द्वारा पार्टी व ${entries?.length || 0} एंट्रियां सफलतापूर्वक निकाली गईं!`);
+        return;
+      }
+
+      const aiData = payload.data || {};
+      if (aiData.customerName && aiData.customerName.trim()) {
+        setCustomerName(aiData.customerName.trim());
+      }
+      const mapped = (aiData.items || []).map((it, idx) => ({
+        id: `ai_voice_${Date.now()}_${idx}`,
+        rawSpokenText: it.spokenPhrase || it.name,
+        name: it.name,
+        spokenName: it.spokenPhrase || it.name,
+        brand: it.brand || "",
+        sku: it.sku || "",
+        quantity: Number(it.quantity) || 1,
+        unit: it.unit || "pcs",
+        rate: Number(it.rate) || 0,
+        costPrice: Number(it.costPrice) || 0,
+        total: Math.round((Number(it.quantity) || 1) * (Number(it.rate) || 0)),
+        category: it.category || "General",
+        productId: it.productId || null,
+        isMatched: Boolean(it.productId),
+        matchScore: Number(it.confidence || (it.productId ? 95 : 0)),
+        matchSource: it.productId ? "ai" : "none",
+        aiReason: it.reason || "",
+        matchedInventoryItem: it.matchedProduct || null,
+        candidates: Array.isArray(it.candidates) ? it.candidates : [],
+        isNewItem: !it.productId,
+        autoCreateInInventory: !it.productId
+      }));
+      if (mapped.length > 0) {
+        setParsedItems(mapped);
+        setManualText("");
+      }
+      setAiStatusBanner(`🤖 ${payload.provider || "AI"} ने ${mapped.filter((m) => m.isMatched).length}/${mapped.length} आइटम्स इन्वेंटरी से सही मैच कर दिए!`);
+    } catch (err) {
+      setAiStatusBanner("⚠️ AI अनुरोध विफल: " + (err?.response?.data?.message || err.message));
+    } finally {
+      setAiParsing(false);
     }
   };
 
@@ -1031,22 +1221,67 @@ export default function VoiceAssistantPage() {
             </div>
           )}
 
-          {/* Text / Phone Keyboard Mic Fallback */}
-          <form onSubmit={handleManualParse} className="mt-4 w-full max-w-xl flex gap-2">
+          {/* Text / Phone Keyboard Mic Fallback + Dedicated AI Smart Match Button */}
+          <form onSubmit={handleManualParse} className="mt-4 w-full max-w-xl flex flex-wrap gap-2">
             <input
               type="text"
               placeholder={getManualPlaceholder()}
               value={manualText}
               onChange={(e) => setManualText(e.target.value)}
-              className="flex-1 px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white placeholder-slate-500 outline-none focus:border-purple-500"
+              className="flex-1 min-w-[200px] px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs text-white placeholder-slate-500 outline-none focus:border-purple-500"
             />
             <button
               type="submit"
-              className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs rounded-xl shadow-sm transition cursor-pointer shrink-0"
+              className="px-3.5 py-2 bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs rounded-xl shadow-sm transition cursor-pointer shrink-0"
+              title="तुरंत लोकल हार्डवेयर नियम (4 inch = 110mm, Alias Memory) से जोड़ें"
             >
-              + जोड़ें
+              + सिस्टम से जोड़ें
+            </button>
+            <button
+              type="button"
+              disabled={aiParsing || (!manualText.trim() && !transcript.trim())}
+              onClick={handleRunAiVoiceParse}
+              className="px-3.5 py-2 bg-gradient-to-r from-amber-400 to-orange-500 hover:from-amber-300 hover:to-orange-400 disabled:opacity-45 text-slate-950 font-black text-xs rounded-xl shadow-md transition cursor-pointer shrink-0 flex items-center gap-1"
+              title="बोलचाल के कठिन नाम (जैसे '4 inch tee' -> 'singale tee 110 mm') को AI से समझकर सही मैच करें"
+            >
+              <Sparkles size={13} />
+              <span>{aiParsing ? "AI सोच रहा..." : "🤖 AI से समझें"}</span>
             </button>
           </form>
+
+          {/* Brand Preference & Self-Learning Alias Toggle Bar */}
+          {isItemCartMode && (
+            <div className="mt-3 w-full max-w-xl flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-800/80 text-[11px]">
+              <div className="flex items-center gap-1.5">
+                <span className="text-slate-400 font-bold">🏷️ ब्रांड प्राथमिकता:</span>
+                <select
+                  value={preferredBrand}
+                  onChange={(e) => setPreferredBrand(e.target.value)}
+                  className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] font-bold text-amber-300 outline-none"
+                >
+                  <option value="">सभी ब्रांड्स ({voiceBrandsList.length})</option>
+                  {voiceBrandsList.map((b) => (
+                    <option key={b} value={b}>{b}</option>
+                  ))}
+                </select>
+              </div>
+              <label className="inline-flex items-center gap-1.5 text-slate-300 font-bold cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={autoSaveAlias}
+                  onChange={(e) => setAutoSaveAlias(e.target.checked)}
+                  className="accent-emerald-500"
+                />
+                <span>🧠 सही चुनते ही बोल हमेशा के लिए याद रखें (Alias)</span>
+              </label>
+            </div>
+          )}
+
+          {aiStatusBanner && (
+            <div className="mt-2.5 w-full max-w-xl px-3 py-2 rounded-xl bg-indigo-950/80 border border-indigo-500/40 text-indigo-200 text-[11px] font-bold text-left">
+              {aiStatusBanner}
+            </div>
+          )}
         </div>
 
         {/* ==================================================================== */}
@@ -1405,17 +1640,123 @@ export default function VoiceAssistantPage() {
                         <div className="flex items-center gap-1.5 flex-wrap text-[10px]">
                           {item.isMatched && item.matchedInventoryItem ? (
                             <span className="px-2 py-0.5 rounded-md bg-emerald-950/80 border border-emerald-500/40 text-emerald-300 font-bold flex items-center gap-1">
-                              ✓ {item.matchScore}% मैच: {item.matchedInventoryItem.name} (स्टॉक: {item.matchedInventoryItem.currentStock || 0})
+                              {item.matchSource === "alias" || item.matchSource === "alias-saved"
+                                ? "🧠 Alias Memory:"
+                                : item.matchSource === "ai"
+                                ? "🤖 AI Match:"
+                                : `✓ ${item.matchScore}% हार्डवेयर मैच:`}{" "}
+                              {item.matchedInventoryItem.name}
+                              {item.brand ? ` [${item.brand}]` : ""} (स्टॉक: {item.matchedInventoryItem.currentStock || 0})
                             </span>
                           ) : (
                             <span className="px-2 py-0.5 rounded-md bg-amber-950/80 border border-amber-500/40 text-amber-300 font-bold flex items-center gap-1">
-                              ✨ नया सामान (ऑटो इन्वेंटरी में जुड़ेगा)
+                              ⚠️ पुष्टि करें या नीचे स्टॉक से चुनें (नहीं मिला)
                             </span>
                           )}
-                          {item.spokenName && item.spokenName !== item.name && (
-                            <span className="text-slate-500">बोला गया: &quot;{item.spokenName}&quot;</span>
+                          {item.aiReason && (
+                            <span className="text-indigo-300 font-semibold">({item.aiReason})</span>
                           )}
+                          {item.spokenName && item.spokenName !== item.name && (
+                            <span className="text-slate-400">बोला गया: &quot;{item.spokenName}&quot;</span>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setActiveRowPickerId(activeRowPickerId === item.id ? null : item.id);
+                              setRowSearchQuery(item.spokenName || item.name || "");
+                            }}
+                            className="px-2 py-0.5 rounded-md bg-slate-800 hover:bg-indigo-700 text-indigo-300 hover:text-white border border-slate-700 font-bold cursor-pointer"
+                          >
+                            🔍 स्टॉक से चुनें
+                          </button>
                         </div>
+
+                        {/* Layer 2: Top Catalog Candidate Pills (1-tap confirmation + Layer 3 Alias save) */}
+                        {(() => {
+                          const cands =
+                            Array.isArray(item.candidates) && item.candidates.length > 0
+                              ? item.candidates
+                              : findHardwareCandidates(item.spokenName || item.name, inventoryList, {
+                                  preferredBrand,
+                                  limit: 5
+                                });
+                          if (!cands || cands.length === 0) return null;
+                          return (
+                            <div className="flex items-center gap-1.5 flex-wrap pt-1">
+                              <span className="text-[9px] text-slate-400 font-bold">सुझाव:</span>
+                              {cands.slice(0, 4).map((cand) => {
+                                const cid = String(cand._id || cand.id || cand.name);
+                                const isSel = String(item.productId || "") === String(cand._id || cand.id || "");
+                                return (
+                                  <button
+                                    key={cid}
+                                    type="button"
+                                    onClick={() => handleAssignVoiceCandidate(item.id, cand)}
+                                    className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border transition cursor-pointer ${
+                                      isSel
+                                        ? "bg-emerald-600 text-white border-emerald-500"
+                                        : "bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700"
+                                    }`}
+                                    title="चुनने पर बोला गया नाम इस प्रोडक्ट में याद कर लिया जाएगा"
+                                  >
+                                    {cand.brand ? `[${cand.brand}] ` : ""}
+                                    {cand.name} • ₹{cand.sellingPrice || cand.price || 0}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          );
+                        })()}
+
+                        {/* Inline Full Inventory Search Picker for Exact Manual Mapping + Alias Save */}
+                        {activeRowPickerId === item.id && (
+                          <div className="mt-1.5 p-2 bg-slate-950 border border-indigo-500/40 rounded-xl space-y-1.5">
+                            <input
+                              type="text"
+                              value={rowSearchQuery}
+                              onChange={(e) => setRowSearchQuery(e.target.value)}
+                              placeholder="सही प्रोडक्ट खोजें (जैसे 110mm tee)..."
+                              className="w-full px-2.5 py-1 bg-slate-900 border border-slate-700 rounded-lg text-[11px] text-white outline-none"
+                            />
+                            <div className="max-h-36 overflow-y-auto divide-y divide-slate-800">
+                              {(() => {
+                                const hCands = findHardwareCandidates(rowSearchQuery || item.spokenName || "", inventoryList, { preferredBrand, limit: 8 });
+                                const qLower = String(rowSearchQuery || "").toLowerCase().trim();
+                                const txtCands = qLower
+                                  ? inventoryList.filter((p) => {
+                                      const nm = String(p.name || "").toLowerCase();
+                                      const words = qLower.split(/\s+/).filter(Boolean);
+                                      return nm.includes(qLower) || words.every((w) => nm.includes(w));
+                                    }).slice(0, 10)
+                                  : [];
+                                const seenP = new Set();
+                                const mergedP = [];
+                                [...hCands, ...txtCands].forEach((p) => {
+                                  const k = String(p._id || p.id || p.name);
+                                  if (!seenP.has(k)) {
+                                    seenP.add(k);
+                                    mergedP.push(p);
+                                  }
+                                });
+                                return mergedP.slice(0, 10).map((p) => (
+                                  <button
+                                    key={p._id || p.id || p.name}
+                                    type="button"
+                                    onClick={() => handleAssignVoiceCandidate(item.id, p)}
+                                    className="w-full text-left px-2 py-1.5 hover:bg-indigo-950/60 flex items-center justify-between gap-2 text-[11px] cursor-pointer"
+                                  >
+                                    <span className="font-bold text-slate-100 truncate">
+                                      {p.brand ? `[${p.brand}] ` : ""}{p.name}
+                                    </span>
+                                    <span className="font-mono text-emerald-400 font-bold shrink-0">
+                                      ₹{p.sellingPrice || p.price || 0}
+                                    </span>
+                                  </button>
+                                ));
+                              })()}
+                            </div>
+                          </div>
+                        )}
                       </div>
 
                       <button

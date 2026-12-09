@@ -29,9 +29,9 @@ import { processStampAwardOnBill } from "./stampController.js";
 import Coupon from "../modules/loyalty/models/coupon.js";
 import CustomerStampCard from "../modules/loyalty/models/customerStampCard.js";
 import { adjustStockForLineItems } from "../utils/stockUnitHelper.js";
-import { syncBillToSupabase, syncBillDeleteToSupabase, syncPartyToSupabase, syncPartyTxToSupabase, syncBankAccountToSupabase, awaitDualWrite, mongoIdToUuid } from "../services/supabaseSyncService.js";
+import { syncBillToSupabase, syncBillDeleteToSupabase, syncPartyToSupabase, syncPartyTxToSupabase, syncBankAccountToSupabase, syncProductToSupabase, awaitDualWrite, mongoIdToUuid } from "../services/supabaseSyncService.js";
 import { supabase } from "../config/supabase.js";
-import { getBillsFromSupabase, getBillByIdFromSupabase } from "../services/supabaseReadService.js";
+import { getBillsFromSupabase, getBillByIdFromSupabase, getProductByIdFromSupabase } from "../services/supabaseReadService.js";
 import { scanBillToEntry } from "../bill-scanner/index.js";
 import { parseBillMetadata, parseLineItems, parseStatementRows, parseStatementReport } from "../bill-scanner/ocrExtractor.js";
 import { findSmartHardwareMatch as sharedFindHardwareMatch, findHardwareCandidates as sharedFindCandidates } from "../../../../packages/shared/src/utils/hardwareProductMatcher.js";
@@ -2378,42 +2378,65 @@ export const bypassUdharOtp = async (req, res) => {
  */
 export const linkItemAlias = async (req, res) => {
   try {
-    const { productId, alias, keepName } = req.body;
-    if (!productId || !alias) {
+    const { productId, alias, keepName, productName } = req.body;
+    if (!alias || (!productId && !productName)) {
       return res.status(400).json({ success: false, message: "Product ID and Alias are required" });
     }
 
-    const product = await Product.findOne({ _id: productId, companyId: req.companyId });
-    if (!product) {
-      return res.status(404).json({ success: false, message: "Product not found" });
-    }
-
     const cleanAlias = String(alias).trim();
-    if (!Array.isArray(product.aliases)) {
-      product.aliases = [];
+    let product = null;
+
+    if (productId && mongoose.Types.ObjectId.isValid(productId)) {
+      product = await Product.findOne({ _id: productId, companyId: req.companyId });
+    }
+    if (!product && productName) {
+      product = await Product.findOne({ companyId: req.companyId, name: String(productName).trim() });
     }
 
-    // Add clean alias if not already present
-    if (!product.aliases.some(a => a.toLowerCase() === cleanAlias.toLowerCase())) {
-      product.aliases.push(cleanAlias);
-    }
-
-    // If user chose to update main product name to the new scanned name
-    if (keepName === "new" && cleanAlias.length > 1) {
-      const oldName = product.name;
-      if (!product.aliases.some(a => a.toLowerCase() === oldName.toLowerCase())) {
-        product.aliases.push(oldName);
+    if (product) {
+      if (!Array.isArray(product.aliases)) product.aliases = [];
+      if (!product.aliases.some(a => String(a || "").toLowerCase() === cleanAlias.toLowerCase())) {
+        product.aliases.push(cleanAlias);
       }
-      product.name = cleanAlias;
+      if (keepName === "new" && cleanAlias.length > 1) {
+        const oldName = product.name;
+        if (!product.aliases.some(a => String(a || "").toLowerCase() === oldName.toLowerCase())) {
+          product.aliases.push(oldName);
+        }
+        product.name = cleanAlias;
+      }
+      await product.save();
+      syncProductToSupabase(product).catch(() => {});
+      return res.json({
+        success: true,
+        message: `✅ '${cleanAlias}' को '${product.name}' की मेमोरी (Alias) में हमेशा के लिए जोड़ दिया गया!`,
+        product
+      });
     }
 
-    await product.save();
+    // Fallback for Supabase-only UUID products
+    if (productId && supabase) {
+      const sbProd = await getProductByIdFromSupabase(productId, req.companyId).catch(() => null);
+      if (sbProd) {
+        const existingAliases = Array.isArray(sbProd.aliases) ? [...sbProd.aliases] : [];
+        if (!existingAliases.some(a => String(a || "").toLowerCase() === cleanAlias.toLowerCase())) {
+          existingAliases.push(cleanAlias);
+        }
+        const { error: upErr } = await supabase
+          .from("products")
+          .update({ aliases: existingAliases, updated_at: new Date().toISOString() })
+          .eq("id", String(productId));
+        if (!upErr) {
+          return res.json({
+            success: true,
+            message: `✅ '${cleanAlias}' को '${sbProd.name}' की मेमोरी (Alias) में जोड़ दिया गया!`,
+            product: { ...sbProd, aliases: existingAliases }
+          });
+        }
+      }
+    }
 
-    res.json({
-      success: true,
-      message: `✅ '${cleanAlias}' को '${product.name}' से सफलतापुर्वक लिंक कर दिया गया!`,
-      product
-    });
+    return res.status(404).json({ success: false, message: "Product not found" });
   } catch (err) {
     console.error("linkItemAlias error:", err);
     res.status(500).json({ success: false, message: err.message });

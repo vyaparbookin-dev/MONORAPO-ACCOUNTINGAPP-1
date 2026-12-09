@@ -40,7 +40,8 @@ import {
   X,
   MessageCircle,
   Printer,
-  Download
+  Download,
+  Mic
 } from 'lucide-react';
 import api from '../../services/api';
 import Loader from '../../components/Loader';
@@ -1722,6 +1723,14 @@ export default function CreateQuotationPage() {
               <FileText size={15} /> <span>🧾 बिल बनाएं</span>
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => navigate('/voice-assistant?mode=quotation')}
+            className="flex items-center gap-1.5 px-3 py-2 bg-gradient-to-r from-purple-600 to-indigo-600 hover:from-purple-700 hover:to-indigo-700 text-white rounded-xl text-xs font-bold shadow-sm transition active:scale-95 cursor-pointer"
+            title="एक ही AI वॉइस पेज पर बोलकर कोटेशन / बिल / खाता बनाएं"
+          >
+            <Mic size={15} className="text-amber-300" /> <span>🎙️ बोलकर बनाएं</span>
+          </button>
           <button
             type="button"
             onClick={() => openKagajQuotationPrint(buildPublicQuotationPayload(), currentCompany)}

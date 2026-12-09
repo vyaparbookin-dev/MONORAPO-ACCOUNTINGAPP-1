@@ -1,7 +1,9 @@
 import express from "express";
 import Bill from "../model/bill.js";
 import Company from "../model/company.js";
+import PartyTransaction from "../model/PartyTransaction.js";
 import WhatsAppMessageLog from "../model/whatsappMessageLog.js";
+import { getPartyTransactionsFromSupabase } from "../services/supabaseReadService.js";
 import {
   initWhatsAppSession,
   getWhatsAppStatus,
@@ -15,6 +17,40 @@ import { formatCompanyContactsWhatsApp, getCompanyBrandInfo } from "../utils/com
 import { protect, requireCompany } from "../middleware/authmiddleware.js";
 
 const router = express.Router();
+
+// Safety Net: If caller omits transactions array, load party's real ledger transactions & bill items from DB
+async function resolveStatementTransactionsFallback(party = {}, transactions = [], companyId = null) {
+  if (Array.isArray(transactions) && transactions.length > 0) return transactions;
+  const pId = String(party?._id || party?.id || "").trim();
+  if (!pId) return [];
+  try {
+    let rows = [];
+    const sbRows = await getPartyTransactionsFromSupabase({ companyId, partyId: pId }).catch(() => []);
+    if (Array.isArray(sbRows) && sbRows.length > 0) {
+      rows = sbRows;
+    } else if (/^[0-9a-fA-F]{24}$/.test(pId)) {
+      rows = await PartyTransaction.find({ companyId, partyId: pId }).sort({ date: 1, createdAt: 1 }).lean();
+    }
+    if (rows.length > 0 && companyId) {
+      const bills = await Bill.find({ companyId, partyId: pId, isDeleted: { $ne: true } }).select("billNumber invoiceNumber items billImageUrl billImageUrls siteName").lean().catch(() => []);
+      const billByNo = new Map();
+      bills.forEach((b) => {
+        const bNo = String(b.billNumber || b.invoiceNumber || "").trim().toLowerCase();
+        if (bNo) billByNo.set(bNo, b);
+      });
+      rows = rows.map((tx) => {
+        const ref = String(tx.refNo || tx.billNumber || "").trim().toLowerCase();
+        const bMatch = ref ? billByNo.get(ref) : null;
+        return bMatch && (!Array.isArray(tx.items) || tx.items.length === 0)
+          ? { ...tx, items: bMatch.items || [], siteName: tx.siteName || bMatch.siteName }
+          : tx;
+      });
+    }
+    return rows;
+  } catch (e) {
+    return [];
+  }
+}
 
 // Enforce authenticated multi-tenant company scope on all WhatsApp routes
 router.use(protect, requireCompany);
@@ -132,10 +168,11 @@ router.post("/statement-pdf", async (req, res) => {
     } = req.body || {};
 
     const resolvedCompany = company || (await Company.findById(req.companyId).lean().catch(() => null)) || {};
+    const resolvedTxs = await resolveStatementTransactionsFallback(party, transactions, req.companyId);
     const pdfBuffer = await buildStatementPdfBuffer({
       party,
       company: resolvedCompany,
-      transactions,
+      transactions: resolvedTxs,
       openingBalance,
       currentBalance,
       siteFilter,
@@ -181,10 +218,11 @@ router.post("/send-statement-pdf", async (req, res) => {
     }
 
     const resolvedCompany = company || (await Company.findById(req.companyId).lean().catch(() => null)) || {};
+    const resolvedTxs = await resolveStatementTransactionsFallback(party, transactions, req.companyId);
     const pdfBuffer = await buildStatementPdfBuffer({
       party,
       company: resolvedCompany,
-      transactions,
+      transactions: resolvedTxs,
       openingBalance,
       currentBalance,
       siteFilter,

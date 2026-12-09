@@ -5,6 +5,24 @@ import { getCompanyBrandInfo, formatCompanyContactsInline } from "./companyConta
  * Convert common Hindi accounting phrases & sanitize non-Latin1 text so built-in
  * Helvetica fonts in PDFKit render cleanly without missing-glyph boxes.
  */
+const DEVANAGARI_ROMAN_MAP = {
+  "०": "0", "१": "1", "२": "2", "३": "3", "४": "4", "५": "5", "६": "6", "७": "7", "८": "8", "९": "9",
+  "अ": "a", "आ": "aa", "इ": "i", "ई": "ee", "उ": "u", "ऊ": "oo", "ऋ": "ri", "ए": "e", "ऐ": "ai", "ओ": "o", "औ": "au",
+  "क": "k", "ख": "kh", "ग": "g", "घ": "gh", "ङ": "n", "च": "ch", "छ": "chh", "ज": "j", "झ": "jh", "ञ": "n",
+  "ट": "t", "ठ": "th", "ड": "d", "ढ": "dh", "ण": "n", "त": "t", "थ": "th", "द": "d", "ध": "dh", "न": "n",
+  "प": "p", "फ": "ph", "ब": "b", "भ": "bh", "म": "m", "य": "y", "र": "r", "ल": "l", "व": "v",
+  "श": "sh", "ष": "sh", "स": "s", "ह": "h", "क्ष": "ksh", "त्र": "tr", "ज्ञ": "gy",
+  "ा": "a", "ि": "i", "ी": "ee", "ु": "u", "ू": "oo", "ृ": "ri", "े": "e", "ै": "ai", "ो": "o", "ौ": "au",
+  "ं": "n", "ँ": "n", "ः": "h", "्": "", "़": "", "।": "."
+};
+
+function transliterateDevanagari(str = "") {
+  if (!/[\u0900-\u097F]/.test(str)) return str;
+  return Array.from(str)
+    .map((ch) => (DEVANAGARI_ROMAN_MAP[ch] !== undefined ? DEVANAGARI_ROMAN_MAP[ch] : ch))
+    .join("");
+}
+
 function toPdfSafeText(input = "") {
   let s = String(input || "");
   const replacements = [
@@ -26,6 +44,8 @@ function toPdfSafeText(input = "") {
     [/बिल पर नकद\/UPI जमा \(Payment Received\)/g, "Cash/UPI Payment Received on Bill"],
     [/नकद\/UPI जमा/g, "Cash/UPI Received"],
     [/संपादित प्रविष्टि/g, "Edited Entry"],
+    [/सामान/g, "Saman"],
+    [/जमा/g, "Jama"],
     [/उधार/g, "Udhar"],
     [/नकद/g, "Cash"],
     [/₹/g, "Rs. "]
@@ -33,7 +53,7 @@ function toPdfSafeText(input = "") {
   for (const [pattern, rep] of replacements) {
     s = s.replace(pattern, rep);
   }
-  // Keep printable ASCII (plus basic currency/punctuation) cleanly
+  s = transliterateDevanagari(s);
   s = s.replace(/[^\x20-\x7E]/g, " ").replace(/\s+/g, " ").trim();
   return s || "-";
 }

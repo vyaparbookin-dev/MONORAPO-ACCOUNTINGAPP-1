@@ -63,6 +63,7 @@ export const getBusinessSidebarMenu = (company) => {
   }
 
   add({ iconKey: 'ShoppingCart', label: posLabel, href: '/fast-pos', color: 'text-amber-500', roles: BASE_ROLES_ALL });
+  add({ iconKey: 'Mic', label: '🎙️ AI वॉइस Hub (Bill / Quote / Khata)', href: '/voice-assistant', color: 'text-purple-400', roles: BASE_ROLES_ALL });
 
   // 2. Sales, B2B, Quotations & Returns
   add({ iconKey: 'FileText', label: billingLabel, href: '/billing', color: 'text-green-500', roles: BASE_ROLES_ALL });

@@ -1670,7 +1670,7 @@ function MobileVyaparAppContent() {
     fetchWhatsAppLogs();
   };
 
-  const openWhatsAppShareModal = ({ title, recipientName, phone, partyId, messageText, billId }) => {
+  const openWhatsAppShareModal = ({ title, recipientName, phone, partyId, messageText, billId, transactions, partyObj }) => {
     fetchWhatsAppStatus();
     const cleanP = String(phone || "").replace(/[^0-9]/g, "");
     const formattedP = cleanP.length >= 10 ? cleanP.slice(-10) : cleanP;
@@ -1680,7 +1680,9 @@ function MobileVyaparAppContent() {
       phone: formattedP,
       partyId: partyId || null,
       messageText: messageText || "",
-      billId: billId || null
+      billId: billId || null,
+      transactions: Array.isArray(transactions) ? transactions : null,
+      partyObj: partyObj || null
     });
     setWaInputPhone(formattedP);
     setWaSavePhoneToParty(true);
@@ -1811,8 +1813,30 @@ function MobileVyaparAppContent() {
 
   const handleSharePwaStatementPdf = async () => {
     if (!waShareConfig.partyId) return;
-    const matchedP = parties.find(p => (p._id === waShareConfig.partyId || p.id === waShareConfig.partyId)) || selectedPartyDetail || { _id: waShareConfig.partyId, name: waShareConfig.recipientName };
-    const matchedTxs = (allPartyTransactions || []).filter(t => String(t.partyId?._id || t.partyId || '') === String(waShareConfig.partyId));
+    const pIdStr = String(waShareConfig.partyId);
+    const matchedP =
+      waShareConfig.partyObj ||
+      parties.find(p => String(p._id || p.id || '') === pIdStr) ||
+      selectedPartyDetail ||
+      { _id: pIdStr, name: waShareConfig.recipientName };
+
+    let matchedTxs = Array.isArray(waShareConfig.transactions) && waShareConfig.transactions.length > 0
+      ? waShareConfig.transactions
+      : (selectedPartyDetail && String(selectedPartyDetail._id || selectedPartyDetail.id || '') === pIdStr && Array.isArray(partyTransactions) && partyTransactions.length > 0)
+        ? partyTransactions
+        : (allPartyTransactions || []).filter(t => String(t.partyId?._id || t.partyId?.id || t.partyId || t.party_id || '') === pIdStr);
+
+    if (!matchedTxs || matchedTxs.length === 0) {
+      try {
+        const stRes = await api.get(`/api/parties/public/${pIdStr}/statement`, { timeout: 4000 }).catch(() => null)
+          || await api.get(`/api/party/${pIdStr}/statement`, { timeout: 4000 }).catch(() => null);
+        const fetchedTxs = stRes?.data?.transactions || stRes?.transactions || [];
+        if (Array.isArray(fetchedTxs) && fetchedTxs.length > 0) {
+          matchedTxs = fetchedTxs;
+        }
+      } catch (e) {}
+    }
+
     const phoneToSend = (waInputPhone || waShareConfig.phone || "").replace(/[^0-9]/g, "");
     const pdfBody = {
       toMobile: phoneToSend,
@@ -1824,8 +1848,8 @@ function MobileVyaparAppContent() {
       transactions: matchedTxs,
       openingBalance: matchedP?.openingBalance ?? 0,
       currentBalance: matchedP?.currentBalance ?? matchedP?.balance ?? 0,
-      includeItems: mobileStmtDetailedItems,
-      includeBillPhotos: mobileStmtDetailedItems
+      includeItems: true,
+      includeBillPhotos: true
     };
 
     setWaBackgroundSending(true);
@@ -7882,7 +7906,9 @@ function MobileVyaparAppContent() {
       recipientName: party.name,
       phone: cleanPhone,
       partyId: party._id || party.id,
-      messageText: text
+      messageText: text,
+      transactions: rawTxs,
+      partyObj: stData?.party || party
     });
   };
 
@@ -8036,7 +8062,9 @@ function MobileVyaparAppContent() {
       recipientName: party.name,
       phone: cleanPhone,
       partyId: party._id || party.id,
-      messageText: text
+      messageText: text,
+      transactions: txs,
+      partyObj: party
     });
   };
 
@@ -14804,8 +14832,11 @@ function MobileVyaparAppContent() {
                 <button
                   type="button"
                   onClick={() => {
-                    const matchedTxs = (allPartyTransactions || []).filter(t => t.partyId === (selectedPartyDetail._id || selectedPartyDetail.id));
-                    downloadOrPrintA4Statement(selectedPartyDetail, null, matchedTxs, selectedCompany);
+                    const pIdStr = String(selectedPartyDetail._id || selectedPartyDetail.id || '');
+                    const matchedTxs = (Array.isArray(partyTransactions) && partyTransactions.length > 0)
+                      ? partyTransactions
+                      : (allPartyTransactions || []).filter(t => String(t.partyId?._id || t.partyId?.id || t.partyId || t.party_id || '') === pIdStr);
+                    downloadOrPrintA4Statement(selectedPartyDetail, null, matchedTxs, selectedCompany, { includeItems: true, includeBillPhotos: true });
                   }}
                   className="py-2 px-3 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-extrabold text-xs rounded-xl flex items-center justify-center gap-1 cursor-pointer active:scale-95 transition shadow-xs"
                   title="A4 साइज में आधिकारिक खाता विवरण PDF डाउनलोड करें"

@@ -1,5 +1,13 @@
 // Smart Voice Order & Inventory Parser
-// Supports Hindi, Hinglish, English spoken numbers, units, pricing, and fuzzy inventory matching
+// Layer 1: Hindi/Hinglish numbers + units + Size-aware Hardware Matcher (e.g. 4" tee <-> single tee 110mm) + Saved Aliases
+// Layer 2: Returns top matching catalog candidates so user can 1-tap confirm instead of guessing wrong items
+
+import {
+  findSmartHardwareMatch,
+  findHardwareCandidates,
+  normalizeHardwareName,
+  getProductBrand,
+} from "@repo/shared";
 
 const HINDI_NUMBERS = {
   "आधा": 0.5,
@@ -48,19 +56,9 @@ const HINDI_NUMBERS = {
   "अठारह": 18,
   "उन्नीस": 19,
   "बीस": 20,
-  "इक्कीस": 21,
-  "बाईस": 22,
-  "तेईस": 23,
-  "चौबीस": 24,
   "पच्चीस": 25,
-  "छब्बीस": 26,
-  "सत्ताईस": 27,
-  "अट्ठाईस": 28,
-  "उनतीस": 29,
   "तीस": 30,
-  "पैंतीस": 35,
   "चालीस": 40,
-  "पैंतालीस": 45,
   "पचास": 50,
   "साठ": 60,
   "सत्तर": 70,
@@ -104,6 +102,7 @@ const UNIT_MAP = {
   "दाना": "pcs",
   "pcs": "pcs",
   "pc": "pcs",
+  "nag": "pcs",
   "piece": "pcs",
   "pieces": "pcs",
   "बोतल": "bottle",
@@ -120,10 +119,18 @@ const UNIT_MAP = {
   "बोरी": "bag",
   "बैग": "bag",
   "कट्टा": "bag",
-  "bag": "bag"
+  "bag": "bag",
+  "लेंथ": "pcs",
+  "length": "pcs",
+  "पाइप": "pcs"
 };
 
-// Levenshtein distance for fuzzy matching
+const QTY_UNIT_WORDS = Object.keys(UNIT_MAP)
+  .filter((u) => !["पाइप"].includes(u))
+  .sort((a, b) => b.length - a.length)
+  .map((u) => u.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+  .join("|");
+
 export function levenshteinDistance(s1, s2) {
   const a = String(s1 || "").toLowerCase().trim();
   const b = String(s2 || "").toLowerCase().trim();
@@ -141,9 +148,9 @@ export function levenshteinDistance(s1, s2) {
         matrix[i][j] = matrix[i - 1][j - 1];
       } else {
         matrix[i][j] = Math.min(
-          matrix[i - 1][j - 1] + 1, // substitution
-          matrix[i][j - 1] + 1,     // insertion
-          matrix[i - 1][j] + 1      // deletion
+          matrix[i - 1][j - 1] + 1,
+          matrix[i][j - 1] + 1,
+          matrix[i - 1][j] + 1
         );
       }
     }
@@ -151,67 +158,111 @@ export function levenshteinDistance(s1, s2) {
   return matrix[b.length][a.length];
 }
 
-// Compute fuzzy similarity score between 0.0 and 1.0
 export function calculateSimilarity(query, target) {
   const q = String(query || "").toLowerCase().trim();
   const t = String(target || "").toLowerCase().trim();
   if (!q || !t) return 0;
   if (q === t) return 1;
-
-  // Exact substring match bonus
   if (t.includes(q)) return 0.85 + (q.length / t.length) * 0.15;
   if (q.includes(t)) return 0.80 + (t.length / q.length) * 0.15;
 
-  // Word token overlap
   const qWords = q.split(/\s+/);
   const tWords = t.split(/\s+/);
   let matchedTokens = 0;
   for (const qw of qWords) {
-    if (qw.length > 1 && tWords.some(tw => tw.includes(qw) || qw.includes(tw))) {
+    if (qw.length > 1 && tWords.some((tw) => tw.includes(qw) || qw.includes(tw))) {
       matchedTokens++;
     }
   }
   const tokenScore = matchedTokens / Math.max(qWords.length, tWords.length);
   if (tokenScore > 0.6) return 0.75 + tokenScore * 0.2;
 
-  // Levenshtein distance
   const dist = levenshteinDistance(q, t);
   const maxLen = Math.max(q.length, t.length);
-  const levScore = 1 - dist / maxLen;
-
-  return Math.max(levScore, tokenScore * 0.8);
+  return Math.max(1 - dist / maxLen, tokenScore * 0.8);
 }
 
-// Find closest matching product from inventory
-export function findBestProductMatch(rawName, inventoryList = []) {
-  if (!rawName || !inventoryList || inventoryList.length === 0) {
-    return { matchedProduct: null, score: 0, isMatch: false };
+/**
+ * Layer 1+2 Product Matcher:
+ * 1) Saved Product Aliases (exact or normalized)
+ * 2) Hardware Size-Aware Matcher (4" <-> 110mm, typos like singale <-> single, Hindi terms)
+ * 3) Fuzzy Levenshtein fallback ONLY when query has no conflicting pipe dimensions
+ * Plus returns Top 5 Inventory Candidates so user can 1-tap confirm!
+ */
+export function findBestProductMatch(rawName, inventoryList = [], options = {}) {
+  if (!rawName || !Array.isArray(inventoryList) || inventoryList.length === 0) {
+    return { matchedProduct: null, score: 0, isMatch: false, matchSource: "none", candidates: [] };
   }
 
-  const cleanQuery = rawName.toLowerCase().replace(/[^\w\s\u0900-\u097F]/gi, " ").trim();
+  const preferredBrand = options?.preferredBrand || "";
+  const cleanRaw = String(rawName).toLowerCase().trim();
+  const normRaw = normalizeHardwareName(rawName);
+
+  // Check if explicit Alias exists
+  const aliasHit = inventoryList.find((p) =>
+    Array.isArray(p.aliases) &&
+    p.aliases.some((al) => {
+      const s = String(al || "").toLowerCase().trim();
+      return s === cleanRaw || (normRaw && normalizeHardwareName(s) === normRaw);
+    })
+  );
+
+  // Layer 1: Smart Hardware Match (Inch <-> MM + Material + Fitting Guards + Preferred Brand)
+  const smartMatch = findSmartHardwareMatch(rawName, inventoryList, { preferredBrand });
+  const candidates = findHardwareCandidates(rawName, inventoryList, { preferredBrand, limit: 6 });
+
+  if (aliasHit) {
+    return {
+      matchedProduct: aliasHit,
+      score: 100,
+      isMatch: true,
+      matchSource: "alias",
+      candidates: [aliasHit, ...candidates.filter((c) => String(c._id || c.id) !== String(aliasHit._id || aliasHit.id))].slice(0, 6)
+    };
+  }
+
+  if (smartMatch) {
+    return {
+      matchedProduct: smartMatch,
+      score: 92,
+      isMatch: true,
+      matchSource: "hardware-rule",
+      candidates
+    };
+  }
+
+  // Fallback fuzzy match ONLY for non-hardware/general items without numeric sizes
+  const hasDimDigits = /\d/.test(normRaw);
+  const cleanQuery = cleanRaw.replace(/[^\w\s\u0900-\u097F]/gi, " ").trim();
   let bestMatch = null;
   let highestScore = 0;
 
-  for (const prod of inventoryList) {
-    const prodName = prod.name || prod.productName || "";
-    const score = calculateSimilarity(cleanQuery, prodName);
-    if (score > highestScore) {
-      highestScore = score;
-      bestMatch = prod;
+  if (!hasDimDigits) {
+    for (const prod of inventoryList) {
+      const prodName = prod.name || prod.productName || "";
+      const score = calculateSimilarity(cleanQuery, prodName);
+      if (score > highestScore) {
+        highestScore = score;
+        bestMatch = prod;
+      }
     }
   }
 
-  // Threshold: at least 42% similarity to count as matched
-  const isMatch = highestScore >= 0.42;
+  const isMatch = !hasDimDigits && highestScore >= 0.48;
   return {
     matchedProduct: isMatch ? bestMatch : null,
-    score: Math.round(highestScore * 100),
-    isMatch
+    score: isMatch ? Math.round(highestScore * 100) : 0,
+    isMatch,
+    matchSource: isMatch ? "fuzzy" : "none",
+    candidates
   };
 }
 
-// Parse single item text chunk into quantity, unit, name, price
-export function parseSingleItemText(textChunk, inventoryList = []) {
+/**
+ * Parse a single spoken/typed item chunk cleanly without mistaking leading pipe sizes
+ * like `4" tee`, `4 inch tee`, `110 mm tee`, `1/2" elbow` for Quantity!
+ */
+export function parseSingleItemText(textChunk, inventoryList = [], options = {}) {
   let text = String(textChunk || "").trim();
   if (!text) return null;
 
@@ -219,8 +270,8 @@ export function parseSingleItemText(textChunk, inventoryList = []) {
   let unit = "pcs";
   let rate = 0;
 
-  // 1. Extract Price if mentioned ("250 रुपये", "₹50", "@ 120", "का 40")
-  const priceRegex = /(?:₹|rs\.?|inr|rate|रुपये|रुपए|वाले|वाला|का|at|@)?\s*(\d+(?:\.\d+)?)\s*(?:₹|rs\.?|inr|रुपये|रुपए)?$/i;
+  // 1. Extract Price at end ("250 रुपये", "₹50", "@ 120", "120 का")
+  const priceRegex = /(?:₹|rs\.?|inr|rate|रुपये|रुपए|वाले|वाला|का|at|@)\s*(\d+(?:\.\d+)?)\s*(?:₹|rs\.?|inr|रुपये|रुपए)?$/i;
   const priceMatch = text.match(priceRegex);
   if (priceMatch && priceMatch[1]) {
     const possiblePrice = parseFloat(priceMatch[1]);
@@ -228,100 +279,113 @@ export function parseSingleItemText(textChunk, inventoryList = []) {
       rate = possiblePrice;
       text = text.substring(0, priceMatch.index).trim();
     }
+  } else {
+    const bareEndingCurrency = text.match(/\s+(\d+(?:\.\d+)?)\s*(?:₹|rs\.?|inr|रुपये|रुपए)$/i);
+    if (bareEndingCurrency && bareEndingCurrency[1]) {
+      rate = parseFloat(bareEndingCurrency[1]);
+      text = text.substring(0, bareEndingCurrency.index).trim();
+    }
   }
 
-  // Check Hindi compound prices at the end ("ढाई सौ", "दो सौ", "डेढ़ सौ")
-  const hindiPriceEnding = /(?:ढाई\s*सौ|दो\s*सौ|डेढ़\s*सौ|तीन\s*सौ|चार\s*सौ|पांच\s*सौ|सौ)$/i;
+  const hindiPriceEnding = /(?:ढाई\s*सौ|दो\s*सौ|डेढ़\s*सौ|तीन\s*सौ|चार\s*सौ|पांच\s*सौ|सौ)\s*(?:रुपये|रुपए)?$/i;
   const hpMatch = text.match(hindiPriceEnding);
   if (hpMatch) {
-    const val = HINDI_NUMBERS[hpMatch[0].trim()];
+    const cleanHp = hpMatch[0].replace(/\s*(?:रुपये|रुपए)$/i, "").trim();
+    const val = HINDI_NUMBERS[cleanHp];
     if (val) {
       rate = val;
       text = text.substring(0, hpMatch.index).trim();
     }
   }
 
-  // 2. Extract Quantity at start (numeric or Hindi word)
-  const numStartRegex = /^(\d+(?:\.\d+)?)\s*/;
-  const numStartMatch = text.match(numStartRegex);
-  if (numStartMatch) {
-    quantity = parseFloat(numStartMatch[1]);
-    text = text.substring(numStartMatch[0].length).trim();
+  // 2a. Explicit trailing quantity + unit ("4 inch tee 2 piece", "110mm tee 5 nag")
+  const trailingQtyRe = new RegExp(`\\s+(\\d+(?:\\.\\d+)?)\\s*(${QTY_UNIT_WORDS})$`, "i");
+  const trailingQtyMatch = text.match(trailingQtyRe);
+  if (trailingQtyMatch) {
+    quantity = parseFloat(trailingQtyMatch[1]) || 1;
+    unit = UNIT_MAP[trailingQtyMatch[2].toLowerCase()] || "pcs";
+    text = text.substring(0, trailingQtyMatch.index).trim();
   } else {
-    // Check Hindi number word at start
-    const firstTwoWords = text.split(/\s+/).slice(0, 2).join(" ");
-    const firstWord = text.split(/\s+/)[0];
+    // 2b. Leading quantity ONLY if NOT immediately followed by size spec (", ', inch, mm, cm, mtr, ft, /fraction)
+    const leadingSizeGuardRe = /^\d+(?:\.\d+)?\s*(?:["'″]|\/\d|inch|inches|inchi|इंच|इंची|mm|cm|mtr|meter|ft|फुट|mm\b)/i;
+    const isLeadingTokenASize = leadingSizeGuardRe.test(text);
 
-    if (HINDI_NUMBERS[firstTwoWords] !== undefined && HINDI_NUMBERS[firstTwoWords] !== null) {
-      quantity = HINDI_NUMBERS[firstTwoWords];
-      text = text.substring(firstTwoWords.length).trim();
-    } else if (HINDI_NUMBERS[firstWord] !== undefined && HINDI_NUMBERS[firstWord] !== null) {
-      quantity = HINDI_NUMBERS[firstWord];
-      text = text.substring(firstWord.length).trim();
+    if (!isLeadingTokenASize) {
+      const numStartMatch = text.match(/^(\d+(?:\.\d+)?)\s*(?:x\s+)?/i);
+      if (numStartMatch) {
+        quantity = parseFloat(numStartMatch[1]) || 1;
+        text = text.substring(numStartMatch[0].length).trim();
+      } else {
+        const wordsSplit = text.split(/\s+/);
+        const firstTwoWords = wordsSplit.slice(0, 2).join(" ");
+        const firstWord = wordsSplit[0];
+        if (HINDI_NUMBERS[firstTwoWords] !== undefined && !leadingSizeGuardRe.test(wordsSplit.slice(2).join(" "))) {
+          quantity = HINDI_NUMBERS[firstTwoWords];
+          text = text.substring(firstTwoWords.length).trim();
+        } else if (HINDI_NUMBERS[firstWord] !== undefined && !/^(?:inch|inchi|इंच|इंची|mm|फुट)/i.test(wordsSplit[1] || "")) {
+          quantity = HINDI_NUMBERS[firstWord];
+          text = text.substring(firstWord.length).trim();
+        }
+      }
+
+      // Extract Unit after quantity
+      const words = text.split(/\s+/);
+      if (words.length > 0 && UNIT_MAP[words[0].toLowerCase()]) {
+        unit = UNIT_MAP[words[0].toLowerCase()];
+        text = words.slice(1).join(" ").trim();
+      }
     }
   }
 
-  // 3. Extract Unit after quantity
-  const words = text.split(/\s+/);
-  if (words.length > 0) {
-    const candidateUnit = words[0].toLowerCase();
-    if (UNIT_MAP[candidateUnit]) {
-      unit = UNIT_MAP[candidateUnit];
-      text = words.slice(1).join(" ").trim();
-    }
-  }
-
-  // 4. Remaining text is Product Name
-  let rawName = text.replace(/^(के|का|की|और|को|में)\s+/i, "").trim();
-  rawName = rawName.replace(/\s+(के|का|की|और|को)$/i, "").trim();
+  let rawName = text.replace(/^(?:के|का|की|और|को|में)\s+/i, "").trim();
+  rawName = rawName.replace(/\s+(?:के|का|की|और|को)$/i, "").trim();
   if (!rawName) rawName = "आइटम";
 
-  // 5. Fuzzy Match against inventory
-  const { matchedProduct, score, isMatch } = findBestProductMatch(rawName, inventoryList);
+  const { matchedProduct, score, isMatch, matchSource, candidates } = findBestProductMatch(rawName, inventoryList, options);
 
   const finalName = matchedProduct ? matchedProduct.name : rawName;
   const finalUnit = matchedProduct?.unit ? matchedProduct.unit : unit;
-  const finalRate = rate > 0 ? rate : (matchedProduct?.sellingPrice || matchedProduct?.price || 0);
+  const finalRate = rate > 0 ? rate : Number(matchedProduct?.sellingPrice || matchedProduct?.price || 0);
 
   return {
     id: `voice_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
     rawSpokenText: textChunk,
     name: finalName,
     spokenName: rawName,
+    brand: matchedProduct ? getProductBrand(matchedProduct) : "",
+    sku: matchedProduct?.sku || "",
     quantity: quantity || 1,
     unit: finalUnit,
     rate: finalRate,
-    costPrice: matchedProduct?.costPrice || Math.round(finalRate * 0.75),
+    costPrice: Number(matchedProduct?.costPrice || matchedProduct?.purchasePrice || Math.round(finalRate * 0.75)),
     total: Math.round((quantity || 1) * finalRate),
     category: matchedProduct?.category || "General",
     productId: matchedProduct?._id || matchedProduct?.id || null,
     isMatched: isMatch,
     matchScore: score,
+    matchSource,
     matchedInventoryItem: matchedProduct,
+    candidates: candidates || [],
     isNewItem: !isMatch,
     autoCreateInInventory: !isMatch
   };
 }
 
-// Parse entire spoken sentence into multiple items
-export function parseSpeechToItems(transcript, inventoryList = []) {
+export function parseSpeechToItems(transcript, inventoryList = [], options = {}) {
   if (!transcript || !transcript.trim()) return [];
 
   const raw = transcript.trim();
-
-  // Split into chunks by separators: "और", "तथा", "comma", "and", "plus", "फिर", "\n", ";"
   const chunks = raw
     .split(/(?:\s+(?:और|तथा|and|plus|फिर|\+|next|dusra|दूसरा)\s+|[,;\n]+)/i)
-    .map(c => c.trim())
-    .filter(c => c.length > 0);
+    .map((c) => c.trim())
+    .filter((c) => c.length > 0);
 
   const items = [];
   for (const chunk of chunks) {
-    const parsed = parseSingleItemText(chunk, inventoryList);
+    const parsed = parseSingleItemText(chunk, inventoryList, options);
     if (parsed && parsed.name) {
       items.push(parsed);
     }
   }
-
   return items;
 }

@@ -114,7 +114,13 @@ export function normalizeHardwareName(input = "") {
     .replace(/केप|कैप|एंड\s*कैप/g, " end cap ")
     .replace(/एमटीए|m\.?t\.?a\.?/g, " mta ")
     .replace(/एफटीए|f\.?t\.?a\.?/g, " fta ")
-    .replace(/(?:^|\s)टी(?=\s|$|\d|x|")/g, " tee ");
+    .replace(/(?:^|\s)टी(?=\s|$|\d|x|")/g, " tee ")
+    .replace(/\b(?:singale|singal|singel|सिंगल)\b/gi, " single ")
+    .replace(/\b(?:dabble|dabal|doubel|डबल)\b/gi, " double ")
+    .replace(/\b(?:dore|doar|डोर)\b/gi, " door ")
+    .replace(/\b(?:elbo|एल्बो)\b/gi, " elbow ")
+    .replace(/\b(?:saket|soket|साकेट)\b/gi, " socket ")
+    .replace(/\b(?:reducor|ridusar|रिड्यूसर)\b/gi, " reducer ");
 
   // Fractional Hindi & written fractions -> canonical decimal numbers
   s = s
@@ -133,7 +139,7 @@ export function normalizeHardwareName(input = "") {
   // Convert plumbing inch notation cleanly while separating reducers like `1 x 0.5`
   s = s
     .replace(/["'″]/g, " ")
-    .replace(/\b(?:inch(?:es)?|इंच)\b/gi, " ")
+    .replace(/\b(?:inch(?:es)?|inchi|इंच|इंची)\b/gi, " ")
     .replace(/(\d+(?:\.\d+)?)\s*x\s+(?=[a-z])/gi, "$1 ")
     .replace(/(\d+(?:\.\d+)?)\s*[x*×]\s*(\d+(?:\.\d+)?)/gi, "$1 x $2");
 
@@ -291,11 +297,27 @@ export function findSmartHardwareMatch(rawItemName, catalog = [], options = {}) 
   const cleanRaw = String(rawItemName).toLowerCase().trim();
   if (!cleanRaw) return null;
 
-  // 1. Exact matches (still honor preferredBrand if multiple exact names exist across brands)
+  // 1. Exact or normalized matches (still honor preferredBrand & saved Aliases!)
+  const normInputClean = normalizeHardwareName(rawItemName);
+  const aliasExactList = catalog.filter((p) => {
+    if (!Array.isArray(p.aliases) || p.aliases.length === 0) return false;
+    return p.aliases.some((a) => {
+      const al = String(a || "").toLowerCase().trim();
+      return al === cleanRaw || (normInputClean && normalizeHardwareName(al) === normInputClean);
+    });
+  });
+  if (aliasExactList.length > 0) {
+    if (preferredBrand) {
+      const brandAlias = aliasExactList.find((p) => getBrandScoreBonus(p, preferredBrand) > 0);
+      if (brandAlias) return brandAlias;
+    }
+    return aliasExactList[0];
+  }
+
   const exactList = catalog.filter((p) => {
     const pName = (p.name || "").toLowerCase().trim();
     if (pName === cleanRaw) return true;
-    if (Array.isArray(p.aliases) && p.aliases.some((a) => String(a).toLowerCase().trim() === cleanRaw)) return true;
+    if (normInputClean && normalizeHardwareName(pName) === normInputClean) return true;
     return false;
   });
   if (exactList.length > 0) {
