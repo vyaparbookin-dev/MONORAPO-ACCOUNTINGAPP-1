@@ -57,6 +57,50 @@ export const generateA4QuotationHtml = (quotation = {}, company = {}) => {
     })
     .join("");
 
+  const comparisonHtml = (Array.isArray(quotation.comparisonOptions) ? quotation.comparisonOptions : [])
+    .filter((blk) => blk && Array.isArray(blk.items) && blk.items.length > 0)
+    .map((blk) => {
+      const cmpRows = blk.items
+        .map(
+          (row, rIdx) => `
+          <tr>
+            <td style="text-align:center;">${rIdx + 1}</td>
+            <td>${escapeHtml(row.sourceName || "")} → <strong>${escapeHtml(row.altName || "")}</strong></td>
+            <td style="text-align:right;">${Number(row.quantity || 1)} ${escapeHtml(row.unit || "Pcs")}</td>
+            <td style="text-align:right;color:#64748b;">₹${Number(row.sourceRate || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td>
+            <td style="text-align:right;font-weight:800;color:#1e3a8a;">₹${Number(row.altRate || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td>
+            <td style="text-align:right;font-weight:800;">₹${Number(row.altTotal || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td>
+          </tr>`
+        )
+        .join("");
+      const diff = Number(blk.difference || 0);
+      return `
+        <div style="margin:12px 16px 4px;border:1.5px dashed #4f46e5;border-radius:6px;overflow:hidden;background:#f8fafc;">
+          <div style="background:#eef2ff;padding:7px 10px;border-bottom:1px solid #c7d2fe;font-size:12px;font-weight:900;color:#1e3a8a;display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px;">
+            <span>📊 ${escapeHtml(blk.title || "वैकल्पिक तुलना (Optional Comparison)")}</span>
+            <span style="font-size:10px;color:#475569;font-weight:700;">*मुख्य कोटेशन टोटल में शामिल नहीं</span>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th style="background:#312e81;width:30px;text-align:center;">#</th>
+                <th style="background:#312e81;">तुलनात्मक आइटम (Main → Alternate)</th>
+                <th style="background:#312e81;text-align:right;width:62px;">मात्रा</th>
+                <th style="background:#312e81;text-align:right;width:78px;">मूल दर</th>
+                <th style="background:#312e81;text-align:right;width:82px;">वैकल्पिक दर</th>
+                <th style="background:#312e81;text-align:right;width:88px;">वैकल्पिक कुल</th>
+              </tr>
+            </thead>
+            <tbody>${cmpRows}</tbody>
+          </table>
+          <div style="padding:8px 10px;font-size:11px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;background:#eef2ff;border-top:1px solid #c7d2fe;">
+            <span>अन्य कॉमन सामान: <strong>₹${Number(blk.commonItemsTotal || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</strong> + विकल्प: <strong>₹${Number(blk.altSelectedTotal || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</strong></span>
+            <span style="font-size:12px;font-weight:900;color:#1e3a8a;">पूर्ण वैकल्पिक पैकेज अनुमान: ₹${Number(blk.combinedPackageTotal || 0).toLocaleString("en-IN", { minimumFractionDigits: 2 })} (${diff >= 0 ? `+₹${diff.toLocaleString("en-IN")}` : `-₹${Math.abs(diff).toLocaleString("en-IN")}`})</span>
+          </div>
+        </div>`;
+    })
+    .join("");
+
   return `<!DOCTYPE html>
 <html lang="hi">
 <head>
@@ -160,6 +204,8 @@ export const generateA4QuotationHtml = (quotation = {}, company = {}) => {
         <div class="tot-line grand"><span>कुल राशि:</span><span>₹${totalAmount.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</span></div>
       </div>
     </div>
+
+    ${comparisonHtml}
 
     <div class="sign-row">
       <div>यह केवल कोटेशन/अनुमान है, पक्का टैक्स बिल नहीं।</div>

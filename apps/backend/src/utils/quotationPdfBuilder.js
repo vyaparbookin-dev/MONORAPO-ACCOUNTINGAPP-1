@@ -227,8 +227,51 @@ export async function buildQuotationPdfBuffer({ quotation = {}, company = {} }) 
         });
       }
 
+      // Optional Post-Total Comparisons (e.g. 40 Sch vs 80 Sch, excluded from main Grand Total)
+      const cmpBlocks = (Array.isArray(quotation.comparisonOptions) ? quotation.comparisonOptions : []).filter(
+        (b) => b && Array.isArray(b.items) && b.items.length > 0
+      );
+      let nextY = y + 78;
+      for (const blk of cmpBlocks) {
+        if (nextY > doc.page.height - 135) {
+          doc.addPage();
+          nextY = 40;
+        }
+        doc.rect(left, nextY, contentWidth, 20).fillAndStroke("#eef2ff", "#6366f1");
+        doc.fillColor("#1e3a8a").font("Helvetica-Bold").fontSize(8.5).text(
+          `OPTIONAL COMPARISON (Not in Grand Total): ${toPdfSafeText(blk.title || blk.specKeyword || "Alternate Spec")}`,
+          left + 8,
+          nextY + 6,
+          { width: contentWidth - 16 }
+        );
+        nextY += 20;
+        for (const r of blk.items) {
+          if (nextY > doc.page.height - 95) {
+            doc.addPage();
+            nextY = 40;
+          }
+          doc.rect(left, nextY, contentWidth, 18).stroke("#cbd5e1");
+          const cText = `${toPdfSafeText(r.sourceName || "")} -> ${toPdfSafeText(r.altName || "")}`.slice(0, 56);
+          doc.fillColor("#0f172a").font("Helvetica").fontSize(8)
+            .text(cText, left + 8, nextY + 5, { width: 280 })
+            .text(`${Number(r.quantity || 1)} ${toPdfSafeText(r.unit || "Pcs")}`, left + 292, nextY + 5, { width: 55, align: "right" })
+            .text(`Alt: ${Number(r.altRate || 0).toFixed(2)}`, left + 355, nextY + 5, { width: 70, align: "right" })
+            .text(Number(r.altTotal || 0).toFixed(2), left + 432, nextY + 5, { width: 82, align: "right" });
+          nextY += 18;
+        }
+        doc.rect(left, nextY, contentWidth, 20).fillAndStroke("#f8fafc", "#94a3b8");
+        const diffNum = Number(blk.difference || 0);
+        doc.fillColor("#1e3a8a").font("Helvetica-Bold").fontSize(8.5).text(
+          `Common: ${formatInr(blk.commonItemsTotal || 0)} + Alt: ${formatInr(blk.altSelectedTotal || 0)} = Complete Package Estimate: ${formatInr(blk.combinedPackageTotal || 0)} (${diffNum >= 0 ? "+" : ""}${diffNum.toFixed(2)})`,
+          left + 8,
+          nextY + 6,
+          { width: contentWidth - 16 }
+        );
+        nextY += 28;
+      }
+
       // Bottom Authorized Signatory
-      const sigY = Math.max(y + 82, doc.page.height - 85);
+      const sigY = Math.max(nextY + 12, doc.page.height - 85);
       doc.fillColor("#64748b").font("Helvetica").fontSize(8)
         .text("This is a Quotation / Estimate & not a Tax Invoice.", left, sigY + 12);
       doc.fillColor("#0f172a").font("Helvetica-Bold").fontSize(9)

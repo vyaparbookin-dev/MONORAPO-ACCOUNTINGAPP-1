@@ -3,6 +3,8 @@
  * Used across Web, Desktop & Mobile PWA Billing & Quotation pickers.
  */
 
+import { findSmartHardwareMatch } from './hardwareProductMatcher';
+
 const normStr = (val) => {
   if (!val) return '';
   if (typeof val === 'object') return String(val.name || val.label || '').trim();
@@ -12,6 +14,85 @@ const normStr = (val) => {
 export const getProductCategory = (p) => normStr(p?.category);
 export const getProductGroup = (p) => normStr(p?.subCategory || p?.sub_category || p?.group || p?.itemGroup);
 export const getProductBrand = (p) => normStr(p?.brand || p?.brandName || p?.manufacturer || p?.company);
+
+const matchesFacet = (actualRaw, selectedRaw, treatGeneralAsEmpty = false) => {
+  const sel = normStr(selectedRaw).toLowerCase();
+  if (!sel || sel === 'all') return true;
+  const act = normStr(actualRaw).toLowerCase();
+  if (sel === '__empty__') return !act || (treatGeneralAsEmpty && act === 'general');
+  return act === sel;
+};
+
+const addCountBucket = (map, rawLabel) => {
+  const clean = normStr(rawLabel);
+  if (!clean) return;
+  const key = clean.toLowerCase();
+  const prev = map.get(key);
+  if (prev) prev.count += 1;
+  else map.set(key, { name: clean, count: 1 });
+};
+
+const sortBuckets = (map) =>
+  Array.from(map.values()).sort((a, b) => (b.count - a.count) || a.name.localeCompare(b.name));
+
+/**
+ * Compute bidirectionally scoped Category, Group (Sub-Category) & Brand options WITH exact live item counts.
+ * Choosing a Brand immediately scopes Categories & Groups to that Brand; choosing a Category scopes Groups & Brands.
+ */
+export const extractScopedFilterCounts = (
+  products = [],
+  { selectedCategory = '', selectedGroup = '', selectedBrand = '' } = {}
+) => {
+  const catMap = new Map();
+  const grpMap = new Map();
+  const brMap = new Map();
+  let emptyCategoryCount = 0;
+  let emptyGroupCount = 0;
+  let emptyBrandCount = 0;
+  let totalForCategories = 0;
+  let totalForGroups = 0;
+  let totalForBrands = 0;
+
+  (products || []).forEach((p) => {
+    const cat = getProductCategory(p);
+    const grp = getProductGroup(p);
+    const br = getProductBrand(p);
+
+    const okCat = matchesFacet(cat, selectedCategory, false);
+    const okGrp = matchesFacet(grp, selectedGroup, false);
+    const okBr = matchesFacet(br, selectedBrand, true);
+
+    if (okGrp && okBr) {
+      totalForCategories += 1;
+      if (cat) addCountBucket(catMap, cat);
+      else emptyCategoryCount += 1;
+    }
+
+    if (okCat && okBr) {
+      totalForGroups += 1;
+      if (grp) addCountBucket(grpMap, grp);
+      else emptyGroupCount += 1;
+    }
+
+    if (okCat && okGrp) {
+      totalForBrands += 1;
+      if (br && br.toLowerCase() !== 'general') addCountBucket(brMap, br);
+      else emptyBrandCount += 1;
+    }
+  });
+
+  return {
+    categories: sortBuckets(catMap),
+    groups: sortBuckets(grpMap),
+    brands: sortBuckets(brMap),
+    emptyCategoryCount,
+    emptyGroupCount,
+    emptyBrandCount,
+    totalForCategories,
+    totalForGroups,
+    totalForBrands
+  };
+};
 
 const dedupSorted = (values) => {
   const map = new Map();
@@ -29,11 +110,11 @@ export const extractCategoryOptions = (products = [], extraCategories = [], sele
   const brLower = normStr(selectedBrand).toLowerCase();
   const list = [];
   (products || []).forEach((p) => {
-    if (grpLower && grpLower !== 'all' && getProductGroup(p).toLowerCase() !== grpLower) return;
-    if (brLower && brLower !== 'all' && getProductBrand(p).toLowerCase() !== brLower) return;
+    if (!matchesFacet(getProductGroup(p), selectedGroup, false)) return;
+    if (!matchesFacet(getProductBrand(p), selectedBrand, true)) return;
     list.push(getProductCategory(p));
   });
-  if (!grpLower && !brLower && Array.isArray(extraCategories)) {
+  if ((!grpLower || grpLower === 'all') && (!brLower || brLower === 'all') && Array.isArray(extraCategories)) {
     list.push(...extraCategories);
   }
   return dedupSorted(list);
@@ -44,11 +125,11 @@ export const extractGroupOptions = (products = [], selectedCategory = '', extraG
   const brLower = normStr(selectedBrand).toLowerCase();
   const list = [];
   (products || []).forEach((p) => {
-    if (catLower && catLower !== 'all' && getProductCategory(p).toLowerCase() !== catLower) return;
-    if (brLower && brLower !== 'all' && getProductBrand(p).toLowerCase() !== brLower) return;
+    if (!matchesFacet(getProductCategory(p), selectedCategory, false)) return;
+    if (!matchesFacet(getProductBrand(p), selectedBrand, true)) return;
     list.push(getProductGroup(p));
   });
-  if (!catLower && !brLower && Array.isArray(extraGroups)) {
+  if ((!catLower || catLower === 'all') && (!brLower || brLower === 'all') && Array.isArray(extraGroups)) {
     list.push(...extraGroups);
   }
   return dedupSorted(list);
@@ -59,11 +140,12 @@ export const extractBrandOptions = (products = [], selectedCategory = '', select
   const grpLower = normStr(selectedGroup).toLowerCase();
   const list = [];
   (products || []).forEach((p) => {
-    if (catLower && catLower !== 'all' && getProductCategory(p).toLowerCase() !== catLower) return;
-    if (grpLower && grpLower !== 'all' && getProductGroup(p).toLowerCase() !== grpLower) return;
-    list.push(getProductBrand(p));
+    if (!matchesFacet(getProductCategory(p), selectedCategory, false)) return;
+    if (!matchesFacet(getProductGroup(p), selectedGroup, false)) return;
+    const br = getProductBrand(p);
+    if (br && br.toLowerCase() !== 'general') list.push(br);
   });
-  if (!catLower && !grpLower && Array.isArray(extraBrands)) {
+  if ((!catLower || catLower === 'all') && (!grpLower || grpLower === 'all') && Array.isArray(extraBrands)) {
     list.push(...extraBrands);
   }
   return dedupSorted(list);
@@ -399,4 +481,66 @@ export const getSearchHighlightParts = (text, query = '') => {
     parts.push({ text: source.slice(lastIndex), match: false });
   }
   return parts.length > 0 ? parts : [{ text: source, match: false }];
+};
+
+/**
+ * Strip brand tokens and optionally swap spec keywords (e.g. '40 sch' -> '80 sch')
+ * to match the equivalent item in another brand or pipe schedule cleanly.
+ */
+export const findBrandOrSpecSubstitute = (item = {}, products = [], options = {}) => {
+  const { targetBrand = '', fromSpec = '', toSpec = '', preferredBrand = '' } = options;
+  const srcName = normStr(item?.rawName || item?.name);
+  if (!srcName || !Array.isArray(products) || products.length === 0) return null;
+
+  let query = srcName;
+  const srcBrand = getProductBrand(item);
+  if (srcBrand && targetBrand && srcBrand.toLowerCase() !== targetBrand.toLowerCase()) {
+    query = query.replace(new RegExp(`\\b${escapeRegex(srcBrand)}\\b`, 'gi'), ' ').trim();
+  }
+
+  let pool = products;
+  if (targetBrand) {
+    const tb = targetBrand.toLowerCase().trim();
+    pool = products.filter((p) => {
+      const pb = getProductBrand(p).toLowerCase();
+      const pn = normStr(p?.name).toLowerCase();
+      return pb === tb || pb.includes(tb) || tb.includes(pb) || pn.includes(tb);
+    });
+    if (pool.length === 0) return null;
+  }
+
+  if (toSpec) {
+    const cleanTo = normStr(toSpec);
+    const cleanFrom = normStr(fromSpec);
+    let swapped = query;
+    if (cleanFrom && new RegExp(escapeRegex(cleanFrom), 'i').test(swapped)) {
+      swapped = swapped.replace(new RegExp(escapeRegex(cleanFrom), 'gi'), ` ${cleanTo} `);
+    } else if (/sch\s*[-.]?\s*40|40\s*sch/i.test(swapped) && /80/i.test(cleanTo)) {
+      swapped = swapped.replace(/(?:sch\s*[-.]?\s*40|40\s*sch)/gi, ' 80 sch ');
+    } else if (/sch\s*[-.]?\s*80|80\s*sch/i.test(swapped) && /40/i.test(cleanTo)) {
+      swapped = swapped.replace(/(?:sch\s*[-.]?\s*80|80\s*sch)/gi, ' 40 sch ');
+    } else {
+      swapped = `${swapped} ${cleanTo}`.trim();
+    }
+
+    const toTokens = cleanTo.toLowerCase().split(/\s+/).filter(Boolean);
+    const specPool = pool.filter((p) => {
+      const hay = `${normStr(p?.name)} ${normStr(p?.subCategory)} ${normStr(p?.sku)}`.toLowerCase();
+      return toTokens.every((tk) => hay.includes(tk));
+    });
+
+    if (specPool.length > 0) {
+      const hit = findSmartHardwareMatch(swapped.replace(/\s+/g, ' ').trim(), specPool, {
+        preferredBrand: targetBrand || preferredBrand || srcBrand
+      });
+      if (hit) return hit;
+    }
+    return findSmartHardwareMatch(swapped.replace(/\s+/g, ' ').trim(), pool, {
+      preferredBrand: targetBrand || preferredBrand || srcBrand
+    });
+  }
+
+  return findSmartHardwareMatch(query.replace(/\s+/g, ' ').trim() || srcName, pool, {
+    preferredBrand: targetBrand || preferredBrand
+  });
 };

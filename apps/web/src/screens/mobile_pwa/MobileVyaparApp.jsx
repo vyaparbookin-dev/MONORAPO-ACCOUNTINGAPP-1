@@ -1699,37 +1699,64 @@ function MobileVyaparAppContent() {
     }
   };
 
+  const openWhatsAppUrl = (url = "") => {
+    try {
+      const safeUrl = String(url || "").trim();
+      if (!safeUrl) return;
+      const textMatch = safeUrl.match(/[?&]text=([^&]+)/);
+      const phoneMatch = safeUrl.match(/(?:wa\.me\/|phone=)(\d+)/);
+      const decodedText = textMatch ? decodeURIComponent(textMatch[1]) : "";
+      const rawPhone = phoneMatch ? phoneMatch[1] : "";
+      if (decodedText) {
+        openWhatsAppShareModal({
+          title: "📲 WhatsApp शेयर",
+          recipientName: "पार्टी / ग्रुप लिस्ट",
+          phone: rawPhone,
+          partyId: null,
+          messageText: decodedText
+        });
+        return;
+      }
+      const opened = window.open(safeUrl, "_blank");
+      if (!opened) window.location.href = safeUrl;
+    } catch (err) {
+      console.warn("openWhatsAppUrl error:", err);
+    }
+  };
+
   const handleOpenMobileWhatsApp = (targetApp = 'personal') => {
     const phoneToSend = (waInputPhone || waShareConfig.phone || "").trim();
-    const text = encodeURIComponent(waShareConfig.messageText);
+    const text = encodeURIComponent(waShareConfig.messageText || "");
+    const ua = typeof navigator !== 'undefined' ? (navigator.userAgent || '') : '';
+    const isAndroid = /android/i.test(ua);
+
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard && waShareConfig.messageText) {
+        navigator.clipboard.writeText(waShareConfig.messageText).catch(() => {});
+      }
+    } catch (e) {}
 
     if (phoneToSend.length >= 10 && waSavePhoneToParty && waShareConfig.partyId) {
       savePhoneToPartyDb(waShareConfig.partyId, phoneToSend);
     }
 
-    const cleanPhone = phoneToSend && phoneToSend.length >= 10 ? `91${phoneToSend.slice(-10)}` : '';
+    const digitsOnly = phoneToSend.replace(/[^0-9]/g, '');
+    const cleanPhone = digitsOnly.length >= 10 ? `91${digitsOnly.slice(-10)}` : '';
+    const universalUrl = cleanPhone
+      ? `https://api.whatsapp.com/send?phone=${cleanPhone}&text=${text}`
+      : `https://api.whatsapp.com/send?text=${text}`;
 
-    if (targetApp === 'personal') {
-      // 🟢 Explicitly target regular Personal WhatsApp (com.whatsapp)
-      if (cleanPhone) {
-        window.location.href = `whatsapp://send?phone=${cleanPhone}&text=${text}`;
-      } else {
-        window.location.href = `whatsapp://send?text=${text}`;
-      }
-    } else if (targetApp === 'business') {
-      // 🏢 Explicitly target WhatsApp Business (com.whatsapp.w4b)
-      if (cleanPhone) {
-        window.location.href = `intent://send?phone=${cleanPhone}&text=${text}#Intent;package=com.whatsapp.w4b;scheme=whatsapp;end;`;
-      } else {
-        window.location.href = `intent://send?text=${text}#Intent;package=com.whatsapp.w4b;scheme=whatsapp;end;`;
-      }
+    if (targetApp === 'personal' && isAndroid) {
+      window.location.href = cleanPhone
+        ? `whatsapp://send?phone=${cleanPhone}&text=${text}`
+        : `whatsapp://send?text=${text}`;
+    } else if (targetApp === 'business' && isAndroid) {
+      window.location.href = cleanPhone
+        ? `intent://send?phone=${cleanPhone}&text=${text}#Intent;package=com.whatsapp.w4b;scheme=whatsapp;end;`
+        : `intent://send?text=${text}#Intent;package=com.whatsapp.w4b;scheme=whatsapp;end;`;
     } else {
-      // 🌐 Default Universal Web Handler
-      if (cleanPhone) {
-        window.open(`https://api.whatsapp.com/send?phone=${cleanPhone}&text=${text}`, "_blank");
-      } else {
-        window.open(`https://api.whatsapp.com/send?text=${text}`, "_blank");
-      }
+      const opened = window.open(universalUrl, "_blank");
+      if (!opened) window.location.href = universalUrl;
     }
     setShowWaShareModal(false);
   };
@@ -7717,18 +7744,23 @@ function MobileVyaparAppContent() {
 
     let stData = null;
     try {
-      const res = await api.get(`/api/parties/public/${pId}/statement`);
+      const res = await api.get(`/api/parties/public/${pId}/statement`, { timeout: 2500 });
       if (res?.data?.success) stData = res.data;
     } catch (e) {
       try {
-        const res = await api.get(`/api/party/${pId}/statement`);
+        const res = await api.get(`/api/party/${pId}/statement`, { timeout: 2500 });
         if (res?.data) stData = res.data;
       } catch (e2) {}
     }
 
+    const isSelectedPartyMatch =
+      selectedPartyDetail &&
+      (String(selectedPartyDetail._id || '') === pId || String(selectedPartyDetail.id || '') === pId);
     const rawTxs = (stData?.transactions && stData.transactions.length > 0)
       ? stData.transactions
-      : (selectedPartyDetail?._id === pId ? (statementRows || []) : []) || (allPartyTransactions || []).filter(t => t.partyId === pId);
+      : (isSelectedPartyMatch && Array.isArray(partyTransactions) && partyTransactions.length > 0)
+        ? partyTransactions
+        : (allPartyTransactions || []).filter(t => String(t.partyId?._id || t.partyId || '') === pId);
 
     const shopName = stData?.company?.name || companyDisplayName || "VyaparBook";
     const shopPhone = stData?.company?.whatsappBusinessNumber || stData?.company?.phone || selectedCompany?.phone || "";
@@ -16616,7 +16648,7 @@ function MobileVyaparAppContent() {
 
       {/* 📲 9.1.7 SMART MOBILE WHATSAPP SHARE SHEET (Direct WhatsApp App / Background Engine / Contact Chooser) */}
       {showWaShareModal && (
-        <div className="fixed inset-0 z-[105] bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in">
+        <div className="fixed inset-0 z-[115] bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in">
           <div className="bg-white rounded-t-3xl sm:rounded-3xl max-w-md w-full p-5 space-y-4 shadow-2xl max-h-[90vh] overflow-y-auto">
             {/* Header */}
             <div className="flex justify-between items-center border-b border-slate-100 pb-3">

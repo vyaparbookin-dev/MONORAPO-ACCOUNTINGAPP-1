@@ -3,12 +3,12 @@ import { useNavigate, useParams, useLocation, Link } from 'react-router-dom';
 import {
   findSmartHardwareMatch,
   findHardwareCandidates,
-  extractCategoryOptions,
-  extractGroupOptions,
-  extractBrandOptions,
+  extractScopedFilterCounts,
+  findBrandOrSpecSubstitute,
   filterCatalogProducts,
   getSearchHighlightParts,
   getProductFamilyGroupLabel,
+  getProductCategory,
   getProductGroup,
   getProductBrand,
 } from '@repo/shared';
@@ -85,6 +85,14 @@ export default function CreateQuotationPage() {
 
   // Active Rate Tier: 'A' (Retail), 'B' (Wholesale), 'C' (Special/Dealer)
   const [activeRateTier, setActiveRateTier] = useState('A');
+
+  // Wholesale / B2B Cost+Margin or MRP-Less% Mode (Cost stays 100% private & NEVER exported to PDF/WhatsApp)
+  const [wholesaleB2bMode, setWholesaleB2bMode] = useState(false);
+  const [wholesaleBasis, setWholesaleBasis] = useState('cost_plus'); // 'cost_plus' | 'mrp_less'
+  const [globalWholesalePct, setGlobalWholesalePct] = useState('');
+  const [quoteBrandTarget, setQuoteBrandTarget] = useState('');
+  const [comparisonOptions, setComparisonOptions] = useState([]);
+  const [comparisonSpecQuery, setComparisonSpecQuery] = useState('80 Sch');
 
   // Product Filter State
   const [selectedCategory, setSelectedCategory] = useState('');
@@ -245,17 +253,8 @@ export default function CreateQuotationPage() {
           storageManager.saveParties(coId, loadedParties);
         }
         if (Array.isArray(loadedProducts) && loadedProducts.length > 0) {
-          if (loadedProducts.length >= bestProducts.length) {
-            setProducts(loadedProducts);
-            storageManager.saveProducts(coId, loadedProducts);
-          } else {
-            // Merge any items present in server response into bestProducts without losing items
-            const seenIds = new Set(bestProducts.map((p) => String(p._id || p.id || p.name || '').toLowerCase()));
-            const extra = loadedProducts.filter((p) => !seenIds.has(String(p._id || p.id || p.name || '').toLowerCase()));
-            const merged = [...bestProducts, ...extra];
-            setProducts(merged);
-            storageManager.saveProducts(coId, merged);
-          }
+          setProducts(loadedProducts);
+          storageManager.saveProducts(coId, loadedProducts);
         }
 
         setMasterCategories(extractMasterNames(catRes?.data || catRes, 'categories'));
@@ -286,17 +285,20 @@ export default function CreateQuotationPage() {
             setActiveRateTier(q.rateTier || 'A');
             setQuotationStatus(q.status || 'pending');
 
-            // Format items with rate tiers
             const enrichedItems = (q.items || []).map((it, idx) => {
-              const matchedProd = loadedProducts.find(p => String(p._id) === String(it.productId));
+              const matchedProd = loadedProducts.find(p => String(p._id || p.id) === String(it.productId));
               const rA = Number(it.rateA || matchedProd?.sellingPrice || it.rate || 0);
               const rB = Number(it.rateB || matchedProd?.wholesalePrice || Math.round(rA * 0.95));
               const rC = Number(it.rateC || matchedProd?.dealerPrice || matchedProd?.p3Rate || Math.round(rA * 0.90));
+              const mrpVal = Number(it.mrp ?? matchedProd?.mrp ?? matchedProd?.sellingPrice ?? rA ?? 0);
+              const costVal = Number(it.costPrice ?? it.purchasePrice ?? matchedProd?.costPrice ?? matchedProd?.purchasePrice ?? 0);
               return {
                 id: it._id || `item_${Date.now()}_${idx}`,
                 productId: it.productId || null,
+                sku: it.sku || matchedProd?.sku || '',
                 name: it.name || it.itemName || '',
                 category: it.category || matchedProd?.category || '',
+                subCategory: it.subCategory || getProductGroup(matchedProd) || '',
                 brand: it.brand || matchedProd?.brand || '',
                 quantity: Number(it.quantity || 1),
                 unit: it.unit || matchedProd?.unit || 'Pcs',
@@ -304,12 +306,18 @@ export default function CreateQuotationPage() {
                 rateA: rA,
                 rateB: rB,
                 rateC: rC,
+                mrp: mrpVal,
+                costPrice: costVal,
+                b2bPercent: it.b2bPercent ?? '',
                 rate: Number(it.rate || rA),
                 taxRate: Number(it.taxRate || matchedProd?.gstRate || 0),
                 total: Number(it.total || (it.quantity * it.rate)),
                 isUnknown: Boolean(it.isUnknown)
               };
             });
+            if (Array.isArray(q.comparisonOptions) && q.comparisonOptions.length > 0) {
+              setComparisonOptions(q.comparisonOptions);
+            }
 
             setFormData({
               partyId: q.partyId?._id || q.partyId || '',
@@ -339,19 +347,65 @@ export default function CreateQuotationPage() {
     fetchData();
   }, [id]);
 
-  // Dynamic Categories, Groups (sub-categories), and Brands from live products + masters
-  const categoriesList = useMemo(
-    () => extractCategoryOptions(products, masterCategories, selectedGroup, selectedBrand),
-    [products, masterCategories, selectedGroup, selectedBrand]
+  // Bidirectional Dynamic Categories, Groups & Brands WITH live item counts
+  const scopedFacets = useMemo(
+    () => extractScopedFilterCounts(products, { selectedCategory, selectedGroup, selectedBrand }),
+    [products, selectedCategory, selectedGroup, selectedBrand]
   );
-  const groupsList = useMemo(
-    () => extractGroupOptions(products, selectedCategory, masterSubCategories, selectedBrand),
-    [products, selectedCategory, masterSubCategories, selectedBrand]
+  const categoriesList = useMemo(() => scopedFacets.categories.map((c) => c.name), [scopedFacets]);
+  const groupsList = useMemo(() => scopedFacets.groups.map((g) => g.name), [scopedFacets]);
+  const brandsList = useMemo(() => scopedFacets.brands.map((b) => b.name), [scopedFacets]);
+  const allCatalogBrands = useMemo(
+    () => extractScopedFilterCounts(products).brands.map((b) => b.name),
+    [products]
   );
-  const brandsList = useMemo(
-    () => extractBrandOptions(products, selectedCategory, selectedGroup, masterBrands),
-    [products, selectedCategory, selectedGroup, masterBrands]
-  );
+
+  // Smart Category select: preserves current Brand if valid in new category, otherwise auto-selects if Category has 1 unique Brand!
+  const handleSelectCatalogCategory = (cat) => {
+    setSelectedCategory(cat);
+    setSelectedGroup('');
+    if (!cat) {
+      return;
+    }
+    const nextScoped = extractScopedFilterCounts(products, {
+      selectedCategory: cat,
+      selectedGroup: '',
+      selectedBrand: '',
+    });
+    if (selectedBrand) {
+      const existsInCat =
+        selectedBrand === '__EMPTY__'
+          ? nextScoped.emptyBrandCount > 0
+          : nextScoped.brands.some((b) => b.name.toLowerCase() === selectedBrand.toLowerCase());
+      if (existsInCat) return;
+    }
+    if (nextScoped.brands.length === 1 && nextScoped.emptyBrandCount === 0) {
+      setSelectedBrand(nextScoped.brands[0].name);
+    } else {
+      setSelectedBrand('');
+    }
+  };
+
+  // Smart Brand select: keeps Category if Brand exists there, else shows all Categories belonging strictly to this Brand
+  const handleSelectCatalogBrand = (br) => {
+    setSelectedBrand(br);
+    if (!br) return;
+    if (selectedCategory) {
+      const catCheck = extractScopedFilterCounts(products, {
+        selectedCategory: '',
+        selectedGroup: '',
+        selectedBrand: br,
+      });
+      const ok =
+        selectedCategory === '__EMPTY__'
+          ? catCheck.emptyCategoryCount > 0
+          : catCheck.categories.some((c) => c.name.toLowerCase() === selectedCategory.toLowerCase());
+      if (!ok) {
+        setSelectedCategory('');
+        setSelectedGroup('');
+      }
+    }
+  };
 
   // Filtered products list for product selector (Category -> Group -> Brand -> Smart Search + SKU)
   const allMatchingProducts = useMemo(
@@ -383,9 +437,12 @@ export default function CreateQuotationPage() {
     );
   };
 
+  const hasActiveCatalogFilter = Boolean(
+    selectedCategory || selectedGroup || selectedBrand || productSearchTerm.trim() || skuSearchTerm.trim()
+  );
   const filteredProducts = useMemo(
-    () => (showAllCatalog || Boolean(productSearchTerm.trim() || skuSearchTerm.trim()) ? allMatchingProducts : allMatchingProducts.slice(0, 500)),
-    [allMatchingProducts, showAllCatalog, productSearchTerm, skuSearchTerm]
+    () => (showAllCatalog || hasActiveCatalogFilter ? allMatchingProducts : allMatchingProducts.slice(0, 500)),
+    [allMatchingProducts, showAllCatalog, hasActiveCatalogFilter]
   );
 
   // Auto-save work-in-progress quotation draft (items, ticked catalog items & customer) for seamless resume
@@ -427,6 +484,7 @@ export default function CreateQuotationPage() {
 
   useEffect(() => {
     const prefill = location.state?.prefillProducts;
+    const prefillClone = location.state?.prefillQuotationClone;
     if (!id && Array.isArray(prefill) && prefill.length > 0) {
       const mapped = prefill.map((p) => buildQuotationItemFromProduct(p, 1));
       setFormData((prev) => {
@@ -452,6 +510,19 @@ export default function CreateQuotationPage() {
         };
       });
       navigate(location.pathname, { replace: true, state: {} });
+    } else if (!id && prefillClone) {
+      setFormData({
+        ...createEmptyFormData(),
+        ...prefillClone,
+        quotationNumber: '',
+      });
+      if (prefillClone.rateTier) setActiveRateTier(prefillClone.rateTier);
+      if (Array.isArray(prefillClone.comparisonOptions)) setComparisonOptions(prefillClone.comparisonOptions);
+      if (prefillClone.clonedBanner) {
+        setOcrStatus(prefillClone.clonedBanner);
+        setTimeout(() => setOcrStatus(''), 5000);
+      }
+      navigate(location.pathname, { replace: true, state: {} });
     }
   }, [location.state, id]);
 
@@ -459,6 +530,8 @@ export default function CreateQuotationPage() {
     const rateA = Number(product.sellingPrice || product.salePrice || 0);
     const rateB = Number(product.wholesalePrice || Math.round(rateA * 0.95));
     const rateC = Number(product.dealerPrice || product.p3Rate || Math.round(rateA * 0.90));
+    const mrpVal = Number(product.mrp || product.sellingPrice || product.salePrice || rateA || 0);
+    const costVal = Number(product.costPrice || product.purchasePrice || 0);
     let initialRate = rateA;
     if (activeRateTier === 'B') initialRate = rateB;
     if (activeRateTier === 'C') initialRate = rateC;
@@ -469,6 +542,7 @@ export default function CreateQuotationPage() {
     return {
       id: `item_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       productId: product._id || product.id,
+      sku: product.sku || '',
       name: product.name,
       category: product.category || '',
       subCategory: getProductGroup(product) || '',
@@ -479,6 +553,9 @@ export default function CreateQuotationPage() {
       rateA,
       rateB,
       rateC,
+      mrp: mrpVal,
+      costPrice: costVal,
+      b2bPercent: '',
       rate: initialRate,
       taxRate,
       total,
@@ -619,62 +696,310 @@ export default function CreateQuotationPage() {
     });
   };
 
-  // Switch Brand globally & auto-update rates of matching quotation rows for that Brand
-  const handleGlobalBrandSwitch = (newBrand) => {
-    setSelectedBrand(newBrand);
-    if (!newBrand) return;
+  // Compute customer rate from Cost + % Markup or MRP - % Less (Cost stays strictly internal!)
+  const calcWholesaleRateFromPct = (item, pctRaw, basis = wholesaleBasis) => {
+    if (pctRaw === '' || pctRaw === null || pctRaw === undefined) return Number(item.rate || 0);
+    const pct = Number(pctRaw);
+    if (!Number.isFinite(pct)) return Number(item.rate || 0);
+    if (basis === 'mrp_less') {
+      const baseMrp = Number(item.mrp || item.rateA || item.rate || 0);
+      return +Math.max(0, baseMrp * (1 - pct / 100)).toFixed(2);
+    }
+    const baseCost = Number(item.costPrice || 0);
+    return +Math.max(0, baseCost * (1 + pct / 100)).toFixed(2);
+  };
+
+  const handleApplyGlobalWholesalePct = (pctInput = globalWholesalePct, basisOverride = wholesaleBasis) => {
+    if (pctInput === '' || !Number.isFinite(Number(pctInput))) return;
     setFormData(prev => {
-      if (!prev.items || prev.items.length === 0) return prev;
-      let switchedCount = 0;
       const updatedItems = prev.items.map(it => {
-        const searchQ = (it.rawName || it.name || '').trim();
-        if (!searchQ) return it;
-        const brandMatch = findSmartHardwareMatch(searchQ, products, { preferredBrand: newBrand });
-        if (!brandMatch) return it;
-
-        // Only replace if this match actually belongs to the chosen brand (brand field or name)
-        const bLower = newBrand.toLowerCase();
-        const isRequestedBrand =
-          String(brandMatch.brand || '').toLowerCase() === bLower ||
-          String(brandMatch.name || '').toLowerCase().includes(bLower);
-        if (!isRequestedBrand) return it;
-
-        switchedCount++;
-        const rateA = Number(brandMatch.sellingPrice || brandMatch.salePrice || 0);
-        const rateB = Number(brandMatch.wholesalePrice || Math.round(rateA * 0.95));
-        const rateC = Number(brandMatch.dealerPrice || brandMatch.p3Rate || Math.round(rateA * 0.90));
-        const rate = activeRateTier === 'B' ? rateB : activeRateTier === 'C' ? rateC : rateA;
+        const newRate = calcWholesaleRateFromPct(it, pctInput, basisOverride);
         const qty = Number(it.quantity || 1);
-        const taxRate = Number(brandMatch.gstRate || 0);
-        const sub = qty * rate;
-        const total = +(sub + (sub * taxRate) / 100).toFixed(2);
-        const candidates = findHardwareCandidates(searchQ, products, { preferredBrand: newBrand, limit: 8 });
-
+        const tax = Number(it.taxRate || 0);
+        const sub = qty * newRate;
         return {
           ...it,
-          productId: brandMatch._id || brandMatch.id,
-          name: brandMatch.name,
-          category: brandMatch.category || it.category || '',
-          brand: brandMatch.brand || newBrand,
-          unit: brandMatch.unit || it.unit || 'Pcs',
-          rateTier: activeRateTier,
-          rateA,
-          rateB,
-          rateC,
-          rate,
-          taxRate,
-          total,
-          candidates,
-          isUnknown: false
+          b2bPercent: pctInput,
+          rateTier: 'custom',
+          rate: newRate,
+          total: +(sub + (sub * tax) / 100).toFixed(2)
         };
       });
-      if (switchedCount > 0) {
-        setOcrStatus(`🏷️ ${newBrand} ब्रांड के ${switchedCount} आइटम्स के रेट अपडेट हो गए!`);
-        setTimeout(() => setOcrStatus(''), 3500);
-      }
       return { ...prev, items: updatedItems };
     });
   };
+
+  // Switch Brand globally OR clone full quotation cleanly into target brand (Name, SKU, Cost, MRP & Live Rates update)
+  const applyBrandToQuotationItems = (itemsList, newBrand) => {
+    let switchedCount = 0;
+    let unmatchedCount = 0;
+    const mapped = (itemsList || []).map(it => {
+      const searchQ = (it.rawName || it.name || '').trim();
+      if (!searchQ) return it;
+      const brandMatch = findBrandOrSpecSubstitute(it, products, { targetBrand: newBrand });
+      if (!brandMatch) {
+        unmatchedCount++;
+        return { ...it, brandSwitchMissed: newBrand };
+      }
+
+      switchedCount++;
+      const rateA = Number(brandMatch.sellingPrice || brandMatch.salePrice || 0);
+      const rateB = Number(brandMatch.wholesalePrice || Math.round(rateA * 0.95));
+      const rateC = Number(brandMatch.dealerPrice || brandMatch.p3Rate || Math.round(rateA * 0.90));
+      const mrpVal = Number(brandMatch.mrp || brandMatch.sellingPrice || rateA || 0);
+      const costVal = Number(brandMatch.costPrice || brandMatch.purchasePrice || 0);
+      let rate = activeRateTier === 'B' ? rateB : activeRateTier === 'C' ? rateC : rateA;
+      if (wholesaleB2bMode && it.b2bPercent !== '' && it.b2bPercent !== undefined) {
+        rate = calcWholesaleRateFromPct({ ...it, mrp: mrpVal, costPrice: costVal, rateA }, it.b2bPercent, wholesaleBasis);
+      }
+      const qty = Number(it.quantity || 1);
+      const taxRate = Number(brandMatch.gstRate || 0);
+      const sub = qty * rate;
+      const total = +(sub + (sub * taxRate) / 100).toFixed(2);
+      const candidates = findHardwareCandidates(searchQ, products, { preferredBrand: newBrand, limit: 8 });
+
+      return {
+        ...it,
+        productId: brandMatch._id || brandMatch.id,
+        sku: brandMatch.sku || '',
+        name: brandMatch.name,
+        category: brandMatch.category || it.category || '',
+        subCategory: getProductGroup(brandMatch) || it.subCategory || '',
+        brand: getProductBrand(brandMatch) || newBrand,
+        unit: brandMatch.unit || it.unit || 'Pcs',
+        rateTier: (wholesaleB2bMode && it.b2bPercent !== '' && it.b2bPercent !== undefined) ? 'custom' : activeRateTier,
+        rateA,
+        rateB,
+        rateC,
+        mrp: mrpVal,
+        costPrice: costVal,
+        rate,
+        taxRate,
+        total,
+        candidates,
+        isUnknown: false,
+        brandSwitchMissed: ''
+      };
+    });
+    return { mapped, switchedCount, unmatchedCount };
+  };
+
+  const handleGlobalBrandSwitch = (newBrand, { cloneAsNew = false } = {}) => {
+    setQuoteBrandTarget(newBrand);
+    if (!newBrand) return;
+    if (!formData.items || formData.items.length === 0) return;
+
+    const { mapped, switchedCount, unmatchedCount } = applyBrandToQuotationItems(formData.items, newBrand);
+    if (cloneAsNew) {
+      const totals = mapped.reduce(
+        (acc, it) => {
+          const sub = Number(it.quantity || 0) * Number(it.rate || 0);
+          const tax = (sub * Number(it.taxRate || 0)) / 100;
+          return { subTotal: acc.subTotal + sub, totalTax: acc.totalTax + tax, totalAmount: acc.totalAmount + sub + tax };
+        },
+        { subTotal: 0, totalTax: 0, totalAmount: 0 }
+      );
+      const cloneBanner = `📑 ${newBrand} ब्रांड की नई कॉपी तैयार: ${switchedCount}/${mapped.length} आइटम्स (नाम, SKU व लाइव रेट अपडेटेड${unmatchedCount > 0 ? `, ${unmatchedCount} आइटम जांचें` : ''})!`;
+      if (id) {
+        navigate('/quotations/create', {
+          state: {
+            prefillQuotationClone: {
+              ...formData,
+              quotationNumber: '',
+              rateTier: activeRateTier,
+              items: mapped,
+              subTotal: +totals.subTotal.toFixed(2),
+              totalTax: +totals.totalTax.toFixed(2),
+              totalAmount: +totals.totalAmount.toFixed(2),
+              comparisonOptions: [],
+              clonedBanner: cloneBanner,
+            }
+          }
+        });
+      } else {
+        setFormData(prev => ({ ...prev, quotationNumber: '', items: mapped }));
+        setOcrStatus(cloneBanner);
+        setTimeout(() => setOcrStatus(''), 5000);
+      }
+      return;
+    }
+
+    setFormData(prev => ({ ...prev, items: mapped }));
+    setOcrStatus(`🔄 ${newBrand} ब्रांड: ${switchedCount} आइटम्स (नाम, SKU व लाइव रेट अपडेट हुए${unmatchedCount > 0 ? `, ${unmatchedCount} मैच नहीं मिले` : ''})`);
+    setTimeout(() => setOcrStatus(''), 4500);
+  };
+
+  // Post-Total Comparison Add-On (e.g. Main Quotation 40 Sch -> Compare 80 Sch Package Total)
+  const recomputeComparisonTotals = (block, mainItems = formData.items) => {
+    const mainTotal = (mainItems || []).reduce((s, it) => s + Number(it.total || 0), 0);
+    const tickedIds = new Set((block.items || []).map(x => String(x.sourceItemId || '')));
+    const baseSelectedTotal = (mainItems || [])
+      .filter(it => tickedIds.has(String(it.id || it.productId || '')))
+      .reduce((s, it) => s + Number(it.total || 0), 0);
+    const commonItemsTotal = Math.max(0, +(mainTotal - baseSelectedTotal).toFixed(2));
+    const altSelectedTotal = +(block.items || []).reduce((s, x) => s + Number(x.altTotal || 0), 0).toFixed(2);
+    const combinedPackageTotal = +(commonItemsTotal + altSelectedTotal).toFixed(2);
+    const difference = +(combinedPackageTotal - mainTotal).toFixed(2);
+    return {
+      ...block,
+      commonItemsTotal,
+      baseSelectedTotal: +baseSelectedTotal.toFixed(2),
+      altSelectedTotal,
+      combinedPackageTotal,
+      difference
+    };
+  };
+
+  const handleCreateComparisonBlock = (pipesOnly = true) => {
+    if (!formData.items || formData.items.length === 0) {
+      alert('तुलना जोड़ने के लिए पहले ऊपर कोटेशन में कुछ सामान जोड़ें।');
+      return;
+    }
+    const spec = (comparisonSpecQuery || '80 Sch').trim();
+    const chosen = formData.items.filter((it) => {
+      if (!pipesOnly) return true;
+      const hay = `${it.name || ''} ${it.category || ''} ${it.subCategory || ''}`.toLowerCase();
+      return /pipe|पाइप|sch|40|80|sdr/.test(hay);
+    });
+    const seedList = chosen.length > 0 ? chosen : formData.items;
+    const altItems = seedList.map((it) => {
+      const match = findBrandOrSpecSubstitute(it, products, { toSpec: spec });
+      const rA = match ? Number(match.sellingPrice || match.salePrice || 0) : Number(it.rate || 0);
+      const rB = match ? Number(match.wholesalePrice || Math.round(rA * 0.95)) : Number(it.rate || 0);
+      const rC = match ? Number(match.dealerPrice || match.p3Rate || Math.round(rA * 0.90)) : Number(it.rate || 0);
+      const mrpVal = match ? Number(match.mrp || match.sellingPrice || rA || 0) : Number(it.mrp || it.rate || 0);
+      const costVal = match ? Number(match.costPrice || match.purchasePrice || 0) : Number(it.costPrice || 0);
+      let altRate = match ? (activeRateTier === 'B' ? rB : activeRateTier === 'C' ? rC : rA) : Number(it.rate || 0);
+      if (match && wholesaleB2bMode && it.b2bPercent !== '' && it.b2bPercent !== undefined) {
+        altRate = calcWholesaleRateFromPct({ ...it, mrp: mrpVal, costPrice: costVal, rateA: rA }, it.b2bPercent, wholesaleBasis);
+      }
+      const qty = Number(it.quantity || 1);
+      const taxRate = match ? Number(match.gstRate ?? it.taxRate ?? 0) : Number(it.taxRate || 0);
+      const sub = qty * altRate;
+      const altTotal = +(sub + (sub * taxRate) / 100).toFixed(2);
+      return {
+        sourceItemId: String(it.id || it.productId || ''),
+        sourceName: it.name,
+        sourceRate: Number(it.rate || 0),
+        sourceTotal: Number(it.total || 0),
+        altProductId: match ? (match._id || match.id) : null,
+        altSku: match?.sku || '',
+        altName: match ? match.name : `${it.name} (${spec})`,
+        altBrand: match ? (getProductBrand(match) || it.brand || '') : (it.brand || ''),
+        quantity: qty,
+        unit: it.unit || 'Pcs',
+        taxRate,
+        altRate,
+        altTotal,
+        matched: Boolean(match)
+      };
+    });
+    const newBlock = recomputeComparisonTotals({
+      id: `cmp_${Date.now()}`,
+      title: `विकल्प तुलना: ${spec} के साथ पूरा अनुमान`,
+      specKeyword: spec,
+      items: altItems
+    });
+    setComparisonOptions(prev => [...prev, newBlock]);
+  };
+
+  const handleToggleMainItemInComparison = (blockId, mainItem) => {
+    const srcId = String(mainItem.id || mainItem.productId || '');
+    setComparisonOptions(prev => prev.map(blk => {
+      if (blk.id !== blockId) return blk;
+      const exists = blk.items.some(x => String(x.sourceItemId) === srcId);
+      let nextItems;
+      if (exists) {
+        nextItems = blk.items.filter(x => String(x.sourceItemId) !== srcId);
+      } else {
+        const spec = blk.specKeyword || '80 Sch';
+        const match = findBrandOrSpecSubstitute(mainItem, products, { toSpec: spec });
+        const rA = match ? Number(match.sellingPrice || match.salePrice || 0) : Number(mainItem.rate || 0);
+        const rB = match ? Number(match.wholesalePrice || Math.round(rA * 0.95)) : Number(mainItem.rate || 0);
+        const rC = match ? Number(match.dealerPrice || match.p3Rate || Math.round(rA * 0.90)) : Number(mainItem.rate || 0);
+        const altRate = match ? (activeRateTier === 'B' ? rB : activeRateTier === 'C' ? rC : rA) : Number(mainItem.rate || 0);
+        const qty = Number(mainItem.quantity || 1);
+        const taxRate = match ? Number(match.gstRate ?? mainItem.taxRate ?? 0) : Number(mainItem.taxRate || 0);
+        const sub = qty * altRate;
+        nextItems = [...blk.items, {
+          sourceItemId: srcId,
+          sourceName: mainItem.name,
+          sourceRate: Number(mainItem.rate || 0),
+          sourceTotal: Number(mainItem.total || 0),
+          altProductId: match ? (match._id || match.id) : null,
+          altSku: match?.sku || '',
+          altName: match ? match.name : `${mainItem.name} (${spec})`,
+          altBrand: match ? (getProductBrand(match) || mainItem.brand || '') : (mainItem.brand || ''),
+          quantity: qty,
+          unit: mainItem.unit || 'Pcs',
+          taxRate,
+          altRate,
+          altTotal: +(sub + (sub * taxRate) / 100).toFixed(2),
+          matched: Boolean(match)
+        }];
+      }
+      return recomputeComparisonTotals({ ...blk, items: nextItems });
+    }));
+  };
+
+  const handleAutoMatchComparisonBlock = (blockId, specVal) => {
+    setComparisonOptions(prev => prev.map(blk => {
+      if (blk.id !== blockId) return blk;
+      const spec = (specVal ?? blk.specKeyword ?? '80 Sch').trim();
+      const nextItems = blk.items.map(row => {
+        const srcItem = formData.items.find(m => String(m.id || m.productId || '') === String(row.sourceItemId)) || { name: row.sourceName, brand: row.altBrand };
+        const match = findBrandOrSpecSubstitute(srcItem, products, { toSpec: spec });
+        if (!match) return row;
+        const rA = Number(match.sellingPrice || match.salePrice || 0);
+        const rB = Number(match.wholesalePrice || Math.round(rA * 0.95));
+        const rC = Number(match.dealerPrice || match.p3Rate || Math.round(rA * 0.90));
+        const altRate = activeRateTier === 'B' ? rB : activeRateTier === 'C' ? rC : rA;
+        const qty = Number(row.quantity || 1);
+        const taxRate = Number(match.gstRate ?? row.taxRate ?? 0);
+        const sub = qty * altRate;
+        return {
+          ...row,
+          altProductId: match._id || match.id,
+          altSku: match.sku || '',
+          altName: match.name,
+          altBrand: getProductBrand(match) || row.altBrand || '',
+          taxRate,
+          altRate,
+          altTotal: +(sub + (sub * taxRate) / 100).toFixed(2),
+          matched: true
+        };
+      });
+      return recomputeComparisonTotals({ ...blk, specKeyword: spec, title: `विकल्प तुलना: ${spec} के साथ पूरा अनुमान`, items: nextItems });
+    }));
+  };
+
+  const handleUpdateComparisonRow = (blockId, sourceItemId, patch) => {
+    setComparisonOptions(prev => prev.map(blk => {
+      if (blk.id !== blockId) return blk;
+      const nextItems = blk.items.map(row => {
+        if (String(row.sourceItemId) !== String(sourceItemId)) return row;
+        const merged = { ...row, ...patch };
+        const qty = Number(merged.quantity || 1);
+        const rate = Number(merged.altRate || 0);
+        const tax = Number(merged.taxRate || 0);
+        const sub = qty * rate;
+        merged.altTotal = +(sub + (sub * tax) / 100).toFixed(2);
+        return merged;
+      });
+      return recomputeComparisonTotals({ ...blk, items: nextItems });
+    }));
+  };
+
+  // Build customer-safe quotation object (Cost/Purchase Price is NEVER leaked into PDF or WhatsApp!)
+  const buildPublicQuotationPayload = () => ({
+    ...formData,
+    customerName: formData.customerName.trim() || 'अनाम / नकद ग्राहक',
+    rateTier: activeRateTier,
+    items: (formData.items || []).map(({ costPrice, purchasePrice, ...rest }) => rest),
+    comparisonOptions: (comparisonOptions || [])
+      .filter(b => Array.isArray(b.items) && b.items.length > 0)
+      .map(b => recomputeComparisonTotals(b, formData.items)),
+  });
 
   // Assign a selected inventory product to a specific quotation row (fixes name + fills Rate A/B/C + GST)
   const handleAssignProductToRow = (index, prod) => {
@@ -694,14 +1019,18 @@ export default function CreateQuotationPage() {
       updated[index] = {
         ...existing,
         productId: prod._id || prod.id,
+        sku: prod.sku || '',
         name: prod.name,
         category: prod.category || '',
+        subCategory: getProductGroup(prod) || '',
         brand: prod.brand || '',
         unit: prod.unit || existing.unit || 'Pcs',
         rateTier: activeRateTier,
         rateA,
         rateB,
         rateC,
+        mrp: Number(prod.mrp || prod.sellingPrice || rateA || 0),
+        costPrice: Number(prod.costPrice || prod.purchasePrice || 0),
         rate: newRate,
         taxRate,
         total: +(sub + (sub * taxRate) / 100).toFixed(2),
@@ -730,6 +1059,7 @@ export default function CreateQuotationPage() {
     const newItem = {
       id: `item_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       productId: product._id || product.id,
+      sku: product.sku || '',
       name: product.name,
       category: product.category || '',
       subCategory: getProductGroup(product) || '',
@@ -740,6 +1070,9 @@ export default function CreateQuotationPage() {
       rateA,
       rateB,
       rateC,
+      mrp: Number(product.mrp || product.sellingPrice || rateA || 0),
+      costPrice: Number(product.costPrice || product.purchasePrice || 0),
+      b2bPercent: '',
       rate: initialRate,
       taxRate,
       total,
@@ -759,6 +1092,7 @@ export default function CreateQuotationPage() {
     const newItem = {
       id: `item_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       productId: null,
+      sku: '',
       name: productSearchTerm.trim() || 'नया सामान',
       category: selectedCategory || '',
       brand: selectedBrand || '',
@@ -768,6 +1102,9 @@ export default function CreateQuotationPage() {
       rateA: 0,
       rateB: 0,
       rateC: 0,
+      mrp: 0,
+      costPrice: 0,
+      b2bPercent: '',
       rate: 0,
       taxRate: 0,
       total: 0,
@@ -793,6 +1130,19 @@ export default function CreateQuotationPage() {
         if (value === 'A') item.rate = item.rateA || item.rate;
         else if (value === 'B') item.rate = item.rateB || Math.round((item.rateA || item.rate) * 0.95);
         else if (value === 'C') item.rate = item.rateC || Math.round((item.rateA || item.rate) * 0.90);
+      } else if (field === 'b2bPercent') {
+        item.b2bPercent = value;
+        if (value !== '' && Number.isFinite(Number(value))) {
+          item.rate = calcWholesaleRateFromPct(item, value, wholesaleBasis);
+          item.rateTier = 'custom';
+          item.isUnknown = false;
+        }
+      } else if (field === 'costPrice' || field === 'mrp') {
+        item[field] = value;
+        if (wholesaleB2bMode && item.b2bPercent !== '' && item.b2bPercent !== undefined) {
+          item.rate = calcWholesaleRateFromPct(item, item.b2bPercent, wholesaleBasis);
+          item.rateTier = 'custom';
+        }
       } else {
         item[field] = value;
         if (field === 'rate') {
@@ -1049,13 +1399,18 @@ export default function CreateQuotationPage() {
         customerName: resolvedCustomerName,
         partyId: finalPartyId || undefined,
         rateTier: activeRateTier,
+        comparisonOptions: (comparisonOptions || [])
+          .filter(b => Array.isArray(b.items) && b.items.length > 0)
+          .map(b => recomputeComparisonTotals(b, formData.items)),
         items: formData.items.map(it => ({
           productId: it.productId || undefined,
+          sku: it.sku || '',
           name: it.name,
           category: it.category,
           brand: it.brand,
           quantity: Number(it.quantity || 1),
           unit: it.unit || 'Pcs',
+          mrp: Number(it.mrp || 0),
           rate: Number(it.rate || 0),
           rateTier: it.rateTier || activeRateTier,
           rateA: Number(it.rateA || 0),
@@ -1248,10 +1603,8 @@ export default function CreateQuotationPage() {
     setWhatsappFallbackNotice('');
     try {
       const quotationPayload = {
-        ...formData,
+        ...buildPublicQuotationPayload(),
         _id: id || undefined,
-        customerName: formData.customerName.trim() || 'अनाम / नकद ग्राहक',
-        rateTier: activeRateTier
       };
 
       const res = whatsappAttachPdf
@@ -1371,7 +1724,7 @@ export default function CreateQuotationPage() {
           )}
           <button
             type="button"
-            onClick={() => openKagajQuotationPrint({ ...formData, rateTier: activeRateTier }, currentCompany)}
+            onClick={() => openKagajQuotationPrint(buildPublicQuotationPayload(), currentCompany)}
             className="flex items-center gap-1.5 px-3 py-2 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-xs font-bold shadow-sm transition active:scale-95 cursor-pointer"
             title="कागज़ स्टाइल बिल जैसा प्रिंट देखें"
           >
@@ -1379,7 +1732,7 @@ export default function CreateQuotationPage() {
           </button>
           <button
             type="button"
-            onClick={() => downloadKagajQuotationPdf(api, { ...formData, rateTier: activeRateTier }, currentCompany)}
+            onClick={() => downloadKagajQuotationPdf(api, buildPublicQuotationPayload(), currentCompany)}
             className="flex items-center gap-1.5 px-3 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-xl text-xs font-bold shadow-sm transition active:scale-95 cursor-pointer"
             title="PDF डाउनलोड करें"
           >
@@ -1471,29 +1824,31 @@ export default function CreateQuotationPage() {
             <span className="font-bold text-purple-100">📂 श्रेणी:</span>
             <select
               value={selectedCategory}
-              onChange={(e) => {
-                setSelectedCategory(e.target.value);
-                setSelectedGroup('');
-                setSelectedBrand('');
-              }}
+              onChange={(e) => handleSelectCatalogCategory(e.target.value)}
               className="px-2.5 py-1.5 rounded-xl bg-white text-slate-900 font-extrabold text-xs outline-none cursor-pointer shadow-xs"
             >
-              <option value="">-- सभी श्रेणियां ({categoriesList.length}) --</option>
-              {categoriesList.map(cat => (
-                <option key={cat} value={cat}>{cat}</option>
+              <option value="">-- सभी श्रेणियां ({scopedFacets.totalForCategories}) --</option>
+              {scopedFacets.categories.map(c => (
+                <option key={c.name} value={c.name}>{c.name} ({c.count})</option>
               ))}
+              {scopedFacets.emptyCategoryCount > 0 && (
+                <option value="__EMPTY__">बिना Category ({scopedFacets.emptyCategoryCount})</option>
+              )}
             </select>
 
             <span className="font-bold text-purple-100">🏷️ ब्रांड:</span>
             <select
               value={selectedBrand}
-              onChange={(e) => handleGlobalBrandSwitch(e.target.value)}
+              onChange={(e) => handleSelectCatalogBrand(e.target.value)}
               className="px-2.5 py-1.5 rounded-xl bg-white text-slate-900 font-extrabold text-xs outline-none cursor-pointer shadow-xs"
             >
-              <option value="">-- सभी ब्रांड्स ({brandsList.length}) --</option>
-              {brandsList.map(b => (
-                <option key={b} value={b}>{b}</option>
+              <option value="">-- सभी ब्रांड्स ({scopedFacets.totalForBrands}) --</option>
+              {scopedFacets.brands.map(b => (
+                <option key={b.name} value={b.name}>{b.name} ({b.count})</option>
               ))}
+              {scopedFacets.emptyBrandCount > 0 && (
+                <option value="__EMPTY__">बिना Brand ({scopedFacets.emptyBrandCount})</option>
+              )}
             </select>
           </div>
 
@@ -1783,8 +2138,78 @@ export default function CreateQuotationPage() {
               <span>🌟 रेट C (स्पेशल/डीलर)</span>
               {activeRateTier === 'C' && <Check size={14} />}
             </button>
+            <button
+              type="button"
+              onClick={() => setWholesaleB2bMode(prev => !prev)}
+              className={`px-3 py-1.5 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-1.5 border ${
+                wholesaleB2bMode
+                  ? 'bg-indigo-700 text-white border-indigo-700 shadow-xs'
+                  : 'bg-indigo-50 text-indigo-900 border-indigo-200 hover:bg-indigo-100'
+              }`}
+              title="MRP व हमारा Cost (गोपनीय) देखकर सिर्फ % डालकर B2B होलसेल रेट बनाएं — Cost कभी PDF में नहीं जाएगा"
+            >
+              <span>🏭 B2B होलसेल (Cost + %)</span>
+              {wholesaleB2bMode && <Check size={14} />}
+            </button>
           </div>
         </div>
+
+        {/* 🏭 Wholesale B2B Quick Margin / MRP-Less Bar */}
+        {wholesaleB2bMode && (
+          <div className="pt-2.5 border-t border-amber-200/80 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-black text-indigo-950 bg-indigo-100 px-2.5 py-1 rounded-lg border border-indigo-200">
+                🔒 हमारा कॉस्ट केवल आपके लिए (PDF/WhatsApp में नहीं जाएगा)
+              </span>
+              <div className="inline-flex bg-white p-0.5 rounded-xl border border-indigo-200">
+                <button
+                  type="button"
+                  onClick={() => setWholesaleBasis('cost_plus')}
+                  className={`px-2.5 py-1 rounded-lg font-extrabold cursor-pointer ${
+                    wholesaleBasis === 'cost_plus' ? 'bg-indigo-600 text-white' : 'text-slate-600'
+                  }`}
+                >
+                  ➕ कॉस्ट + % मुनाफ़ा
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWholesaleBasis('mrp_less')}
+                  className={`px-2.5 py-1 rounded-lg font-extrabold cursor-pointer ${
+                    wholesaleBasis === 'mrp_less' ? 'bg-indigo-600 text-white' : 'text-slate-600'
+                  }`}
+                >
+                  ➖ MRP से % कम (Less %)
+                </button>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="font-bold text-slate-700">
+                {wholesaleBasis === 'mrp_less' ? 'MRP पर Less %:' : 'कॉस्ट पर + %:'}
+              </span>
+              <input
+                type="number"
+                step="any"
+                value={globalWholesalePct}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  setGlobalWholesalePct(val);
+                  if (val !== '' && formData.items.length > 0) {
+                    handleApplyGlobalWholesalePct(val, wholesaleBasis);
+                  }
+                }}
+                placeholder={wholesaleBasis === 'mrp_less' ? 'उदा. 35' : 'उदा. 8'}
+                className="w-20 px-2.5 py-1.5 border border-indigo-300 bg-white rounded-xl text-xs font-black text-center text-slate-900"
+              />
+              <button
+                type="button"
+                onClick={() => handleApplyGlobalWholesalePct(globalWholesalePct, wholesaleBasis)}
+                className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl font-black text-xs cursor-pointer shadow-xs"
+              >
+                सभी पर % लागू करें
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* 🔍 Category, Brand & Product Picker Section */}
@@ -1810,66 +2235,143 @@ export default function CreateQuotationPage() {
           </button>
         </div>
 
-        {/* Quick 1-Click Category Buttons (Click e.g. UPVC -> instant items + bulk tick!) */}
-        {categoriesList.length > 0 && (
+        {/* Quick 1-Click Category Buttons WITH exact item counts */}
+        {(scopedFacets.categories.length > 0 || scopedFacets.emptyCategoryCount > 0) && (
           <div className="space-y-1.5">
             <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
-              ⚡ त्वरित श्रेणी बटन (1-क्लिक में खोलें व टिक करके जोड़ें):
+              ⚡ 1. त्वरित श्रेणी बटन {selectedBrand ? `(${selectedBrand} ब्रांड की श्रेणियां)` : ''} — ({scopedFacets.categories.length}):
             </span>
             <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
               <button
                 type="button"
-                onClick={() => { setSelectedCategory(''); setSelectedGroup(''); setSelectedBrand(''); }}
-                className={`px-3 py-1 rounded-xl text-xs font-bold whitespace-nowrap transition cursor-pointer ${
+                onClick={() => { setSelectedCategory(''); setSelectedGroup(''); }}
+                className={`px-3 py-1 rounded-xl text-xs font-bold whitespace-nowrap transition cursor-pointer flex items-center gap-1 ${
                   !selectedCategory ? 'bg-indigo-600 text-white shadow-xs' : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                 }`}
               >
-                सभी श्रेणियां ({products.length})
+                <span>{selectedBrand ? `${selectedBrand} के सभी` : 'सभी श्रेणियां'}</span>
+                <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${!selectedCategory ? 'bg-indigo-800 text-white' : 'bg-slate-200 text-slate-700'}`}>
+                  {scopedFacets.totalForCategories}
+                </span>
               </button>
-              {categoriesList.map((cat) => (
+              {scopedFacets.categories.map((cat) => (
                 <button
-                  key={cat}
+                  key={cat.name}
                   type="button"
-                  onClick={() => { setSelectedCategory(cat); setSelectedGroup(''); setSelectedBrand(''); }}
-                  className={`px-3 py-1 rounded-xl text-xs font-bold whitespace-nowrap transition cursor-pointer ${
-                    selectedCategory === cat ? 'bg-indigo-600 text-white shadow-xs' : 'bg-slate-100 text-slate-700 hover:bg-indigo-50 hover:text-indigo-700'
+                  onClick={() => handleSelectCatalogCategory(cat.name)}
+                  className={`px-3 py-1 rounded-xl text-xs font-bold whitespace-nowrap transition cursor-pointer flex items-center gap-1 ${
+                    selectedCategory === cat.name ? 'bg-indigo-600 text-white shadow-xs' : 'bg-slate-100 text-slate-700 hover:bg-indigo-50 hover:text-indigo-700'
                   }`}
                 >
-                  {cat}
+                  <span>📁 {cat.name}</span>
+                  <span className={`px-1.5 py-0.2 rounded-full text-[10px] ${selectedCategory === cat.name ? 'bg-indigo-800 text-white' : 'bg-slate-200 text-slate-700'}`}>
+                    {cat.count}
+                  </span>
                 </button>
               ))}
+              {scopedFacets.emptyCategoryCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handleSelectCatalogCategory('__EMPTY__')}
+                  className={`px-3 py-1 rounded-xl text-xs font-bold whitespace-nowrap transition cursor-pointer ${
+                    selectedCategory === '__EMPTY__' ? 'bg-amber-600 text-white' : 'bg-amber-50 text-amber-800 border border-amber-200'
+                  }`}
+                >
+                  ⚠️ बिना Category ({scopedFacets.emptyCategoryCount})
+                </button>
+              )}
             </div>
           </div>
         )}
 
-        {/* Quick 1-Click Brand Buttons */}
-        {brandsList.length > 0 && (
+        {/* Quick 2. Group / Sub-Category Buttons WITH counts */}
+        {(scopedFacets.groups.length > 0 || scopedFacets.emptyGroupCount > 0) && (
           <div className="space-y-1">
-            <span className="text-[11px] font-bold text-amber-700 uppercase tracking-wider block">
-              🏷️ त्वरित ब्रांड बटन ({brandsList.length}):
+            <span className="text-[11px] font-bold text-indigo-700 uppercase tracking-wider block">
+              📂 2. त्वरित ग्रुप / सब-कैटेगरी ({scopedFacets.groups.length}):
             </span>
             <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
               <button
                 type="button"
-                onClick={() => setSelectedBrand('')}
+                onClick={() => setSelectedGroup('')}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap transition cursor-pointer ${
+                  !selectedGroup ? 'bg-indigo-600 text-white shadow-xs' : 'bg-indigo-50 text-indigo-800 hover:bg-indigo-100'
+                }`}
+              >
+                सभी ग्रुप ({scopedFacets.totalForGroups})
+              </button>
+              {scopedFacets.groups.map((g) => (
+                <button
+                  key={g.name}
+                  type="button"
+                  onClick={() => setSelectedGroup(g.name)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap transition cursor-pointer flex items-center gap-1 border ${
+                    selectedGroup === g.name ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs' : 'bg-indigo-50/70 text-indigo-900 border-indigo-200 hover:bg-indigo-100'
+                  }`}
+                >
+                  <span>{g.name}</span>
+                  <span className={`px-1.5 rounded-full text-[10px] ${selectedGroup === g.name ? 'bg-indigo-800 text-white' : 'bg-indigo-200/80 text-indigo-950'}`}>
+                    {g.count}
+                  </span>
+                </button>
+              ))}
+              {scopedFacets.emptyGroupCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedGroup('__EMPTY__')}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap transition cursor-pointer ${
+                    selectedGroup === '__EMPTY__' ? 'bg-amber-600 text-white' : 'bg-amber-50 text-amber-800 border border-amber-200'
+                  }`}
+                >
+                  ⚠️ बिना Group ({scopedFacets.emptyGroupCount})
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Quick 3. Brand Buttons WITH exact item counts */}
+        {(scopedFacets.brands.length > 0 || scopedFacets.emptyBrandCount > 0) && (
+          <div className="space-y-1">
+            <span className="text-[11px] font-bold text-amber-700 uppercase tracking-wider block">
+              🏷️ 3. त्वरित ब्रांड बटन {selectedCategory ? `(${selectedCategory} में उपलब्ध)` : ''} ({scopedFacets.brands.length}):
+            </span>
+            <div className="flex gap-1.5 overflow-x-auto pb-1 scrollbar-none">
+              <button
+                type="button"
+                onClick={() => handleSelectCatalogBrand('')}
                 className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap transition cursor-pointer ${
                   !selectedBrand ? 'bg-amber-600 text-white shadow-xs' : 'bg-amber-50 text-amber-900 hover:bg-amber-100'
                 }`}
               >
-                सभी ब्रांड्स
+                सभी ब्रांड्स ({scopedFacets.totalForBrands})
               </button>
-              {brandsList.map((b) => (
+              {scopedFacets.brands.map((b) => (
                 <button
-                  key={b}
+                  key={b.name}
                   type="button"
-                  onClick={() => handleGlobalBrandSwitch(b)}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap transition cursor-pointer border ${
-                    selectedBrand === b ? 'bg-amber-600 text-white border-amber-600 shadow-xs' : 'bg-amber-50/70 text-amber-900 border-amber-200/70 hover:bg-amber-100'
+                  onClick={() => handleSelectCatalogBrand(b.name)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap transition cursor-pointer border flex items-center gap-1 ${
+                    selectedBrand === b.name ? 'bg-amber-600 text-white border-amber-600 shadow-xs' : 'bg-amber-50/70 text-amber-900 border-amber-200/70 hover:bg-amber-100'
                   }`}
                 >
-                  {b}
+                  <span>🏷️ {b.name}</span>
+                  <span className={`px-1.5 rounded-full text-[10px] ${selectedBrand === b.name ? 'bg-amber-800 text-white' : 'bg-amber-200/80 text-amber-950'}`}>
+                    {b.count}
+                  </span>
                 </button>
               ))}
+              {scopedFacets.emptyBrandCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => handleSelectCatalogBrand('__EMPTY__')}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold whitespace-nowrap transition cursor-pointer ${
+                    selectedBrand === '__EMPTY__' ? 'bg-rose-600 text-white' : 'bg-rose-50 text-rose-800 border border-rose-200'
+                  }`}
+                >
+                  ⚠️ बिना Brand ({scopedFacets.emptyBrandCount})
+                </button>
+              )}
             </div>
           </div>
         )}
@@ -1884,17 +2386,16 @@ export default function CreateQuotationPage() {
             </label>
             <select
               value={selectedCategory}
-              onChange={(e) => {
-                setSelectedCategory(e.target.value);
-                setSelectedGroup('');
-                setSelectedBrand('');
-              }}
+              onChange={(e) => handleSelectCatalogCategory(e.target.value)}
               className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-bold focus:ring-2 focus:ring-indigo-500 outline-none bg-slate-50/50 text-slate-800"
             >
-              <option value="">-- सभी श्रेणियां ({categoriesList.length}) --</option>
-              {categoriesList.map(cat => (
-                <option key={cat} value={cat}>{cat}</option>
+              <option value="">-- सभी श्रेणियां ({scopedFacets.totalForCategories}) --</option>
+              {scopedFacets.categories.map(cat => (
+                <option key={cat.name} value={cat.name}>{cat.name} ({cat.count})</option>
               ))}
+              {scopedFacets.emptyCategoryCount > 0 && (
+                <option value="__EMPTY__">बिना Category ({scopedFacets.emptyCategoryCount})</option>
+              )}
             </select>
           </div>
 
@@ -1906,16 +2407,16 @@ export default function CreateQuotationPage() {
             </label>
             <select
               value={selectedGroup}
-              onChange={(e) => {
-                setSelectedGroup(e.target.value);
-                setSelectedBrand('');
-              }}
+              onChange={(e) => setSelectedGroup(e.target.value)}
               className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-bold focus:ring-2 focus:ring-indigo-500 outline-none bg-slate-50/50 text-slate-800"
             >
-              <option value="">-- सभी ग्रुप ({groupsList.length}) --</option>
-              {groupsList.map(grp => (
-                <option key={grp} value={grp}>{grp}</option>
+              <option value="">-- सभी ग्रुप ({scopedFacets.totalForGroups}) --</option>
+              {scopedFacets.groups.map(grp => (
+                <option key={grp.name} value={grp.name}>{grp.name} ({grp.count})</option>
               ))}
+              {scopedFacets.emptyGroupCount > 0 && (
+                <option value="__EMPTY__">बिना Group ({scopedFacets.emptyGroupCount})</option>
+              )}
             </select>
           </div>
 
@@ -1927,13 +2428,16 @@ export default function CreateQuotationPage() {
             </label>
             <select
               value={selectedBrand}
-              onChange={(e) => handleGlobalBrandSwitch(e.target.value)}
+              onChange={(e) => handleSelectCatalogBrand(e.target.value)}
               className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-bold focus:ring-2 focus:ring-indigo-500 outline-none bg-slate-50/50 text-slate-800"
             >
-              <option value="">-- सभी ब्रांड्स ({brandsList.length}) --</option>
-              {brandsList.map(b => (
-                <option key={b} value={b}>{b}</option>
+              <option value="">-- सभी ब्रांड्स ({scopedFacets.totalForBrands}) --</option>
+              {scopedFacets.brands.map(b => (
+                <option key={b.name} value={b.name}>{b.name} ({b.count})</option>
               ))}
+              {scopedFacets.emptyBrandCount > 0 && (
+                <option value="__EMPTY__">बिना Brand ({scopedFacets.emptyBrandCount})</option>
+              )}
             </select>
           </div>
 
@@ -2302,6 +2806,39 @@ export default function CreateQuotationPage() {
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            {formData.items.length > 0 && allCatalogBrands.length > 0 && (
+              <div className="flex items-center gap-1.5 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-xl">
+                <span className="text-[11px] font-black text-amber-900">🔄 ब्रांड बदलें / कॉपी:</span>
+                <select
+                  value={quoteBrandTarget}
+                  onChange={(e) => setQuoteBrandTarget(e.target.value)}
+                  className="px-2 py-1 rounded-lg border border-amber-300 bg-white text-[11px] font-bold text-slate-900"
+                >
+                  <option value="">-- ब्रांड चुनें --</option>
+                  {allCatalogBrands.map(br => (
+                    <option key={br} value={br}>{br}</option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={!quoteBrandTarget}
+                  onClick={() => handleGlobalBrandSwitch(quoteBrandTarget, { cloneAsNew: false })}
+                  className="px-2 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-40 text-white text-[11px] font-black cursor-pointer"
+                  title="मौजूदा कोटेशन के सामान, SKU व रेट चुने गए ब्रांड में बदलें"
+                >
+                  ⚡ रेट/SKU बदलें
+                </button>
+                <button
+                  type="button"
+                  disabled={!quoteBrandTarget}
+                  onClick={() => handleGlobalBrandSwitch(quoteBrandTarget, { cloneAsNew: true })}
+                  className="px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white text-[11px] font-black cursor-pointer"
+                  title="पुराना कोटेशन सुरक्षित रखते हुए नए ब्रांड की अलग कॉपी बनाएं"
+                >
+                  📑 नई कॉपी बनाएं
+                </button>
+              </div>
+            )}
             {formData.items.length > 0 && (
               <button
                 type="button"
@@ -2343,7 +2880,14 @@ export default function CreateQuotationPage() {
                   <th className="p-3">सामान का नाम (Item Description)</th>
                   <th className="p-3 w-28 text-center">मात्रा (Qty)</th>
                   <th className="p-3 w-24 text-center">इकाई (Unit)</th>
-                  <th className="p-3 w-36 text-center">रेट (Rate ₹)</th>
+                  {wholesaleB2bMode && (
+                    <>
+                      <th className="p-3 w-24 text-center bg-indigo-50 text-indigo-900">MRP (₹)</th>
+                      <th className="p-3 w-28 text-center bg-amber-50 text-amber-900" title="केवल आपके देखने हेतु — PDF में नहीं जाएगा">हमारा कॉस्ट 🔒</th>
+                      <th className="p-3 w-24 text-center bg-indigo-50 text-indigo-900">{wholesaleBasis === 'mrp_less' ? 'Less %' : '+ % जोड़ें'}</th>
+                    </>
+                  )}
+                  <th className="p-3 w-36 text-center">{wholesaleB2bMode ? 'पार्टी रेट (₹)' : 'रेट (Rate ₹)'}</th>
                   <th className="p-3 w-24 text-center">टैक्स (GST %)</th>
                   <th className="p-3 w-32 text-right">कुल राशि (₹)</th>
                   <th className="p-3 w-12 text-center">हटाएं</th>
@@ -2388,8 +2932,12 @@ export default function CreateQuotationPage() {
                             📝 पर्ची: {item.rawName}
                           </span>
                         )}
+                        {item.sku && <span className="font-mono bg-slate-100 text-slate-600 px-1.5 py-0.2 rounded">SKU:{item.sku}</span>}
                         {item.category && <span className="bg-slate-100 text-slate-600 px-1.5 py-0.2 rounded">{item.category}</span>}
                         {item.brand && <span className="bg-slate-100 text-slate-600 px-1.5 py-0.2 rounded font-semibold">{item.brand}</span>}
+                        {item.brandSwitchMissed && (
+                          <span className="bg-rose-100 text-rose-700 px-1.5 py-0.2 rounded font-bold">⚠️ {item.brandSwitchMissed} मैच नहीं मिला</span>
+                        )}
                         {item.isUnknown && (
                           <span className="bg-amber-200 text-amber-900 px-1.5 py-0.2 rounded-full font-bold flex items-center gap-0.5">
                             <AlertCircle size={10} /> ⚠️ स्टॉक से चुनें या रेट भरें
@@ -2544,6 +3092,50 @@ export default function CreateQuotationPage() {
                       </select>
                     </td>
 
+                    {/* B2B Wholesale Cost (Private), MRP & % Markup/Less Columns */}
+                    {wholesaleB2bMode && (
+                      <>
+                        <td className="p-2 text-center bg-indigo-50/40">
+                          <input
+                            type="number"
+                            min="0"
+                            step="any"
+                            value={item.mrp ?? 0}
+                            onChange={(e) => handleUpdateItemField(index, 'mrp', e.target.value)}
+                            className="w-20 px-1.5 py-1 border border-indigo-200 rounded-lg text-xs font-bold text-right bg-white text-slate-800"
+                            title="MRP (₹)"
+                          />
+                        </td>
+                        <td className="p-2 text-center bg-amber-50/50">
+                          <input
+                            type="number"
+                            min="0"
+                            step="any"
+                            value={item.costPrice ?? 0}
+                            onChange={(e) => handleUpdateItemField(index, 'costPrice', e.target.value)}
+                            className="w-22 px-1.5 py-1 border border-amber-300 rounded-lg text-xs font-black text-right bg-white text-amber-950"
+                            title="हमारा खरीद/कॉस्ट रेट — PDF/WhatsApp में नहीं जाएगा"
+                          />
+                          {Number(item.costPrice || 0) > 0 && (
+                            <span className={`block text-[9px] font-black mt-0.5 ${Number(item.rate || 0) >= Number(item.costPrice || 0) ? 'text-emerald-700' : 'text-rose-600'}`}>
+                              लाभ: ₹{(Number(item.rate || 0) - Number(item.costPrice || 0)).toFixed(1)}
+                            </span>
+                          )}
+                        </td>
+                        <td className="p-2 text-center bg-indigo-50/40">
+                          <input
+                            type="number"
+                            step="any"
+                            value={item.b2bPercent ?? ''}
+                            onChange={(e) => handleUpdateItemField(index, 'b2bPercent', e.target.value)}
+                            placeholder={wholesaleBasis === 'mrp_less' ? '-35%' : '+8%'}
+                            className="w-18 px-1.5 py-1 border border-indigo-300 rounded-lg text-xs font-black text-center bg-white text-indigo-950"
+                            title={wholesaleBasis === 'mrp_less' ? 'MRP से Less %' : 'Cost पर +% मुनाफ़ा'}
+                          />
+                        </td>
+                      </>
+                    )}
+
                     {/* Rate & Tier */}
                     <td className="p-3 text-center">
                       <div className="space-y-1">
@@ -2664,6 +3256,170 @@ export default function CreateQuotationPage() {
             </div>
           </div>
         </div>
+
+        {/* 📊 Post-Total Comparison Add-On (e.g. Main Quotation 40 Sch -> Compare 80 Sch Package Total after Grand Total) */}
+        {formData.items.length > 0 && (
+          <div className="pt-4 border-t border-slate-200 space-y-3">
+            <div className="bg-gradient-to-r from-indigo-50 via-slate-50 to-purple-50 p-4 rounded-2xl border border-indigo-200 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs sm:text-sm font-black text-indigo-950">
+                    📊 तुलनात्मक विकल्प (Post-Total Option Comparison — जैसे 40 Sch बनाम 80 Sch)
+                  </h4>
+                  <p className="text-[11px] text-slate-600">
+                    मुख्य कोटेशन टोटल (₹{Number(formData.totalAmount || 0).toLocaleString('en-IN')}) में बदलाव किए बिना, टोटल के बाद 80 Sch या अन्य विकल्प के पूरे पैकेज का रेट तुलना में दिखाएं।
+                  </p>
+                </div>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <input
+                    type="text"
+                    value={comparisonSpecQuery}
+                    onChange={(e) => setComparisonSpecQuery(e.target.value)}
+                    placeholder="उदा. 80 Sch या Florex"
+                    className="w-32 px-2.5 py-1.5 bg-white border border-indigo-300 rounded-xl text-xs font-bold text-slate-900"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleCreateComparisonBlock(true)}
+                    className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-black cursor-pointer shadow-xs"
+                  >
+                    + पाइप तुलना जोड़ें ({comparisonSpecQuery || '80 Sch'})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleCreateComparisonBlock(false)}
+                    className="px-2.5 py-1.5 bg-white border border-indigo-300 text-indigo-800 hover:bg-indigo-100 rounded-xl text-xs font-bold cursor-pointer"
+                  >
+                    + सभी सामान से चुनें
+                  </button>
+                </div>
+              </div>
+
+              {comparisonOptions.map((blk, bIdx) => {
+                const liveBlk = recomputeComparisonTotals(blk, formData.items);
+                const tickedSet = new Set((blk.items || []).map(x => String(x.sourceItemId)));
+                return (
+                  <div key={blk.id} className="bg-white rounded-2xl border border-indigo-200 p-3.5 space-y-3 shadow-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">
+                      <input
+                        type="text"
+                        value={blk.title}
+                        onChange={(e) => setComparisonOptions(prev => prev.map(b => b.id === blk.id ? { ...b, title: e.target.value } : b))}
+                        className="flex-1 min-w-[220px] px-2.5 py-1 border border-slate-300 rounded-lg text-xs font-black text-slate-900"
+                      />
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={blk.specKeyword || ''}
+                          onChange={(e) => setComparisonOptions(prev => prev.map(b => b.id === blk.id ? { ...b, specKeyword: e.target.value } : b))}
+                          placeholder="80 Sch / Florex..."
+                          className="w-28 px-2 py-1 border border-indigo-200 rounded-lg text-xs font-bold text-slate-800"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleAutoMatchComparisonBlock(blk.id, blk.specKeyword)}
+                          className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[11px] font-black cursor-pointer"
+                        >
+                          🔍 ऑटो-मैच रेट लाएं
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setComparisonOptions(prev => prev.filter((_, idx2) => idx2 !== bIdx))}
+                          className="px-2 py-1 bg-rose-50 text-rose-700 border border-rose-200 rounded-lg text-[11px] font-bold cursor-pointer"
+                        >
+                          हटाएं
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Tick which main quotation items are swapped in this comparison */}
+                    <div>
+                      <span className="text-[10px] font-bold text-slate-500 block mb-1">
+                        तुलना के लिए आइटम टिक करें (बाकी अनटिक सामान जैसे फिटिंग/सॉल्वेंट दोनों में कॉमन जुड़े रहेंगे):
+                      </span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {formData.items.map((mIt) => {
+                          const mId = String(mIt.id || mIt.productId || '');
+                          const isT = tickedSet.has(mId);
+                          return (
+                            <button
+                              key={mId}
+                              type="button"
+                              onClick={() => handleToggleMainItemInComparison(blk.id, mIt)}
+                              className={`px-2 py-1 rounded-lg text-[11px] font-bold border cursor-pointer transition ${
+                                isT ? 'bg-indigo-600 text-white border-indigo-600' : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-indigo-50'
+                              }`}
+                            >
+                              {isT ? '☑ ' : '☐ '}{mIt.name} (₹{mIt.rate})
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {liveBlk.items.length > 0 && (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse text-xs">
+                          <thead>
+                            <tr className="bg-slate-100 text-[10px] font-extrabold text-slate-600">
+                              <th className="p-2">मूल सामान (Main)</th>
+                              <th className="p-2 text-right">मात्रा</th>
+                              <th className="p-2 text-right">मूल कुल</th>
+                              <th className="p-2">वैकल्पिक नाम (Alternate Spec / Brand)</th>
+                              <th className="p-2 text-right">वैकल्पिक दर (₹)</th>
+                              <th className="p-2 text-right">वैकल्पिक कुल</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-100">
+                            {liveBlk.items.map((cRow) => (
+                              <tr key={cRow.sourceItemId}>
+                                <td className="p-2 font-semibold text-slate-700">{cRow.sourceName}</td>
+                                <td className="p-2 text-right font-bold">{cRow.quantity} {cRow.unit}</td>
+                                <td className="p-2 text-right text-slate-600">₹{Number(cRow.sourceTotal || 0).toLocaleString('en-IN')}</td>
+                                <td className="p-2">
+                                  <input
+                                    type="text"
+                                    value={cRow.altName}
+                                    onChange={(e) => handleUpdateComparisonRow(blk.id, cRow.sourceItemId, { altName: e.target.value })}
+                                    className="w-full px-2 py-1 border border-slate-200 rounded-lg text-xs font-bold text-slate-900"
+                                  />
+                                </td>
+                                <td className="p-2 text-right">
+                                  <input
+                                    type="number"
+                                    min="0"
+                                    step="any"
+                                    value={cRow.altRate}
+                                    onChange={(e) => handleUpdateComparisonRow(blk.id, cRow.sourceItemId, { altRate: e.target.value })}
+                                    className="w-24 px-2 py-1 border border-indigo-300 rounded-lg text-xs font-black text-right text-indigo-950"
+                                  />
+                                </td>
+                                <td className="p-2 text-right font-black text-indigo-700">₹{Number(cRow.altTotal || 0).toLocaleString('en-IN')}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+
+                    <div className="bg-indigo-50/80 border border-indigo-200 rounded-xl p-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="space-x-3 text-slate-700">
+                        <span>कॉमन बाकी सामान: <b>₹{liveBlk.commonItemsTotal.toLocaleString('en-IN')}</b></span>
+                        <span>+ वैकल्पिक विकल्प: <b>₹{liveBlk.altSelectedTotal.toLocaleString('en-IN')}</b></span>
+                      </div>
+                      <div className="font-black text-indigo-900">
+                        पूरे पैकेज का वैकल्पिक कुल: ₹{liveBlk.combinedPackageTotal.toLocaleString('en-IN')}
+                        <span className={`ml-2 text-[11px] ${liveBlk.difference >= 0 ? 'text-rose-700' : 'text-emerald-700'}`}>
+                          ({liveBlk.difference >= 0 ? `+₹${liveBlk.difference.toLocaleString('en-IN')}` : `-₹${Math.abs(liveBlk.difference).toLocaleString('en-IN')}`})
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Bottom Save & Actions Footer */}
@@ -2791,7 +3547,7 @@ export default function CreateQuotationPage() {
                 <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
-                    onClick={() => downloadKagajQuotationPdf(api, { ...formData, rateTier: activeRateTier }, currentCompany)}
+                    onClick={() => downloadKagajQuotationPdf(api, buildPublicQuotationPayload(), currentCompany)}
                     className="px-3 py-1.5 bg-purple-600 text-white rounded-lg font-bold text-[11px] cursor-pointer"
                   >
                     ⬇️ PDF डाउनलोड करें

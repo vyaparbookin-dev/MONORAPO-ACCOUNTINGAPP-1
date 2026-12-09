@@ -34,9 +34,8 @@ import {
   findSmartHardwareMatch,
   findHardwareCandidates,
   getCompanyBrandInfo,
-  extractCategoryOptions,
-  extractGroupOptions,
-  extractBrandOptions,
+  extractScopedFilterCounts,
+  findBrandOrSpecSubstitute,
   filterCatalogProducts,
   getSearchHighlightParts,
   getProductGroup,
@@ -74,6 +73,10 @@ export default function MobileQuotationModal({
 
   // Rate Tier State: 'A' (Retail), 'B' (Wholesale), 'C' (Special/Dealer)
   const [activeRateTier, setActiveRateTier] = useState("A");
+  const [wholesaleB2bMode, setWholesaleB2bMode] = useState(false);
+  const [wholesaleBasis, setWholesaleBasis] = useState("cost_plus");
+  const [globalWholesalePct, setGlobalWholesalePct] = useState("");
+  const [quoteBrandTarget, setQuoteBrandTarget] = useState("");
 
   // Category, Group & Brand Filter State for adding products
   const [selectedCategory, setSelectedCategory] = useState("");
@@ -156,13 +159,8 @@ export default function MobileQuotationModal({
     ]).then(([invRes, catRes, subCatRes, brandRes]) => {
       const list = invRes?.inventory || invRes?.products || invRes?.data?.products || invRes?.items || (Array.isArray(invRes?.data) ? invRes.data : (Array.isArray(invRes) ? invRes : []));
       if (Array.isArray(list) && list.length > 0) {
-        if (list.length >= cachedInv.length) {
-          setLiveProducts(list);
-        } else {
-          const seen = new Set(cachedInv.map((p) => String(p._id || p.id || p.name || "").toLowerCase()));
-          const extra = list.filter((p) => !seen.has(String(p._id || p.id || p.name || "").toLowerCase()));
-          setLiveProducts([...cachedInv, ...extra]);
-        }
+        setLiveProducts(list);
+        storageManager.saveProducts(coId, list);
       }
       setMasterCategories(extractMasterNames(catRes?.data || catRes, "categories"));
       setMasterSubCategories(extractMasterNames(subCatRes?.data || subCatRes, "subCategories"));
@@ -175,19 +173,61 @@ export default function MobileQuotationModal({
     [liveProducts, inventoryItems]
   );
 
-  // Extract dynamic bidirectional categories, groups (sub-categories), and brands
-  const categoriesList = useMemo(
-    () => extractCategoryOptions(catalogProducts, masterCategories, selectedGroup, selectedBrand),
-    [catalogProducts, masterCategories, selectedGroup, selectedBrand]
+  // Bidirectional Categories, Groups & Brands WITH live item counts
+  const scopedFacets = useMemo(
+    () => extractScopedFilterCounts(catalogProducts, { selectedCategory, selectedGroup, selectedBrand }),
+    [catalogProducts, selectedCategory, selectedGroup, selectedBrand]
   );
-  const groupsList = useMemo(
-    () => extractGroupOptions(catalogProducts, selectedCategory, masterSubCategories, selectedBrand),
-    [catalogProducts, selectedCategory, masterSubCategories, selectedBrand]
+  const categoriesList = useMemo(() => scopedFacets.categories.map((c) => c.name), [scopedFacets]);
+  const groupsList = useMemo(() => scopedFacets.groups.map((g) => g.name), [scopedFacets]);
+  const brandsList = useMemo(() => scopedFacets.brands.map((b) => b.name), [scopedFacets]);
+  const allCatalogBrands = useMemo(
+    () => extractScopedFilterCounts(catalogProducts).brands.map((b) => b.name),
+    [catalogProducts]
   );
-  const brandsList = useMemo(
-    () => extractBrandOptions(catalogProducts, selectedCategory, selectedGroup, masterBrands),
-    [catalogProducts, selectedCategory, selectedGroup, masterBrands]
-  );
+
+  const handleSelectMobileCategory = (cat) => {
+    setSelectedCategory(cat);
+    setSelectedGroup("");
+    if (!cat) return;
+    const nextScoped = extractScopedFilterCounts(catalogProducts, {
+      selectedCategory: cat,
+      selectedGroup: "",
+      selectedBrand: "",
+    });
+    if (selectedBrand) {
+      const ok =
+        selectedBrand === "__EMPTY__"
+          ? nextScoped.emptyBrandCount > 0
+          : nextScoped.brands.some((b) => b.name.toLowerCase() === selectedBrand.toLowerCase());
+      if (ok) return;
+    }
+    if (nextScoped.brands.length === 1 && nextScoped.emptyBrandCount === 0) {
+      setSelectedBrand(nextScoped.brands[0].name);
+    } else {
+      setSelectedBrand("");
+    }
+  };
+
+  const handleSelectMobileBrand = (br) => {
+    setSelectedBrand(br);
+    if (!br) return;
+    if (selectedCategory) {
+      const catCheck = extractScopedFilterCounts(catalogProducts, {
+        selectedCategory: "",
+        selectedGroup: "",
+        selectedBrand: br,
+      });
+      const ok =
+        selectedCategory === "__EMPTY__"
+          ? catCheck.emptyCategoryCount > 0
+          : catCheck.categories.some((c) => c.name.toLowerCase() === selectedCategory.toLowerCase());
+      if (!ok) {
+        setSelectedCategory("");
+        setSelectedGroup("");
+      }
+    }
+  };
 
   // Filtered Products for Mobile Quick-Add (Category -> Group -> Brand -> Smart Search + SKU)
   const allMatchingProducts = useMemo(
@@ -203,9 +243,12 @@ export default function MobileQuotationModal({
     [catalogProducts, selectedCategory, selectedGroup, selectedBrand, itemSearchTerm, skuSearchTerm]
   );
 
+  const hasActiveMobileFilter = Boolean(
+    selectedCategory || selectedGroup || selectedBrand || itemSearchTerm.trim() || skuSearchTerm.trim()
+  );
   const filteredProducts = useMemo(
-    () => (showAllCatalog || Boolean(itemSearchTerm.trim() || skuSearchTerm.trim()) ? allMatchingProducts : allMatchingProducts.slice(0, 250)),
-    [allMatchingProducts, showAllCatalog, itemSearchTerm, skuSearchTerm]
+    () => (showAllCatalog || hasActiveMobileFilter ? allMatchingProducts : allMatchingProducts.slice(0, 250)),
+    [allMatchingProducts, showAllCatalog, hasActiveMobileFilter]
   );
 
   const toggleCatalogTick = (p) => {
@@ -237,6 +280,7 @@ export default function MobileQuotationModal({
       newItems.push({
         id: `item_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
         productId: pid,
+        sku: p.sku || "",
         name: p.name,
         category: p.category || "",
         brand: getProductBrand(p) || "",
@@ -246,6 +290,9 @@ export default function MobileQuotationModal({
         rateA,
         rateB,
         rateC,
+        mrp: Number(p.mrp || p.sellingPrice || rateA || 0),
+        costPrice: Number(p.costPrice || p.purchasePrice || 0),
+        b2bPercent: "",
         rate,
         taxRate,
         total: +(sub + (sub * taxRate) / 100).toFixed(2),
@@ -490,51 +537,92 @@ export default function MobileQuotationModal({
     );
   };
 
-  // Switch Brand globally & auto-update rates of matching rows for that Brand
-  const handleGlobalBrandSwitch = (newBrand) => {
-    setSelectedBrand(newBrand);
-    if (!newBrand) return;
+  const calcMobileWholesaleRate = (it, pctRaw, basis = wholesaleBasis) => {
+    if (pctRaw === "" || pctRaw === null || pctRaw === undefined) return Number(it.rate || 0);
+    const pct = Number(pctRaw);
+    if (!Number.isFinite(pct)) return Number(it.rate || 0);
+    if (basis === "mrp_less") {
+      const baseMrp = Number(it.mrp || it.rateA || it.rate || 0);
+      return +Math.max(0, baseMrp * (1 - pct / 100)).toFixed(2);
+    }
+    const baseCost = Number(it.costPrice || 0);
+    return +Math.max(0, baseCost * (1 + pct / 100)).toFixed(2);
+  };
+
+  const handleApplyGlobalMobilePct = (pctInput = globalWholesalePct, basisOverride = wholesaleBasis) => {
+    if (pctInput === "" || !Number.isFinite(Number(pctInput))) return;
     setItems((prev) =>
       prev.map((it) => {
-        const searchQ = (it.rawName || it.name || "").trim();
-        if (!searchQ) return it;
-        const brandMatch = findSmartHardwareMatch(searchQ, inventoryItems || [], { preferredBrand: newBrand });
-        if (!brandMatch) return it;
-
-        const bLower = newBrand.toLowerCase();
-        const isRequestedBrand =
-          String(brandMatch.brand || "").toLowerCase() === bLower ||
-          String(brandMatch.name || "").toLowerCase().includes(bLower);
-        if (!isRequestedBrand) return it;
-
-        const rateA = Number(brandMatch.sellingPrice || brandMatch.salePrice || 0);
-        const rateB = Number(brandMatch.wholesalePrice || Math.round(rateA * 0.95));
-        const rateC = Number(brandMatch.dealerPrice || brandMatch.p3Rate || Math.round(rateA * 0.90));
-        const rate = activeRateTier === "B" ? rateB : activeRateTier === "C" ? rateC : rateA;
+        const newRate = calcMobileWholesaleRate(it, pctInput, basisOverride);
         const qty = Number(it.quantity || 1);
-        const taxRate = Number(brandMatch.gstRate || 0);
-        const sub = qty * rate;
-        const candidates = findHardwareCandidates(searchQ, inventoryItems || [], { preferredBrand: newBrand, limit: 8 });
-
+        const tax = Number(it.taxRate || 0);
+        const sub = qty * newRate;
         return {
           ...it,
-          productId: brandMatch._id || brandMatch.id,
-          name: brandMatch.name,
-          category: brandMatch.category || it.category || "",
-          brand: brandMatch.brand || newBrand,
-          unit: brandMatch.unit || it.unit || "Pcs",
-          rateTier: activeRateTier,
-          rateA,
-          rateB,
-          rateC,
-          rate,
-          taxRate,
-          total: +(sub + (sub * taxRate) / 100).toFixed(2),
-          candidates,
-          isUnknown: false
+          b2bPercent: pctInput,
+          rateTier: "custom",
+          rate: newRate,
+          total: +(sub + (sub * tax) / 100).toFixed(2),
         };
       })
     );
+  };
+
+  // Switch Brand globally OR clone as new quotation draft (Name, SKU, Cost, MRP & Live Rates update)
+  const handleGlobalBrandSwitch = (newBrand, { cloneAsNew = false } = {}) => {
+    setQuoteBrandTarget(newBrand);
+    if (!newBrand) return;
+    let switchedCount = 0;
+    const mapped = (items || []).map((it) => {
+      const searchQ = (it.rawName || it.name || "").trim();
+      if (!searchQ) return it;
+      const brandMatch = findBrandOrSpecSubstitute(it, catalogProducts, { targetBrand: newBrand });
+      if (!brandMatch) return it;
+
+      switchedCount++;
+      const rateA = Number(brandMatch.sellingPrice || brandMatch.salePrice || 0);
+      const rateB = Number(brandMatch.wholesalePrice || Math.round(rateA * 0.95));
+      const rateC = Number(brandMatch.dealerPrice || brandMatch.p3Rate || Math.round(rateA * 0.90));
+      const mrpVal = Number(brandMatch.mrp || brandMatch.sellingPrice || rateA || 0);
+      const costVal = Number(brandMatch.costPrice || brandMatch.purchasePrice || 0);
+      let rate = activeRateTier === "B" ? rateB : activeRateTier === "C" ? rateC : rateA;
+      if (wholesaleB2bMode && it.b2bPercent !== "" && it.b2bPercent !== undefined) {
+        rate = calcMobileWholesaleRate({ ...it, mrp: mrpVal, costPrice: costVal, rateA }, it.b2bPercent, wholesaleBasis);
+      }
+      const qty = Number(it.quantity || 1);
+      const taxRate = Number(brandMatch.gstRate || 0);
+      const sub = qty * rate;
+      const candidates = findHardwareCandidates(searchQ, catalogProducts, { preferredBrand: newBrand, limit: 8 });
+
+      return {
+        ...it,
+        productId: brandMatch._id || brandMatch.id,
+        sku: brandMatch.sku || "",
+        name: brandMatch.name,
+        category: brandMatch.category || it.category || "",
+        brand: getProductBrand(brandMatch) || newBrand,
+        unit: brandMatch.unit || it.unit || "Pcs",
+        rateTier: (wholesaleB2bMode && it.b2bPercent !== "" && it.b2bPercent !== undefined) ? "custom" : activeRateTier,
+        rateA,
+        rateB,
+        rateC,
+        mrp: mrpVal,
+        costPrice: costVal,
+        rate,
+        taxRate,
+        total: +(sub + (sub * taxRate) / 100).toFixed(2),
+        candidates,
+        isUnknown: false
+      };
+    });
+    if (cloneAsNew) {
+      setEditingQuotationId(null);
+    }
+    setItems(mapped);
+    if (switchedCount > 0) {
+      setOcrStatus(cloneAsNew ? `📑 ${newBrand} ब्रांड की नई कॉपी (${switchedCount} आइटम्स अपडेट)!` : `🔄 ${newBrand} ब्रांड के ${switchedCount} आइटम्स (SKU व लाइव रेट) अपडेट हुए!`);
+      setTimeout(() => setOcrStatus(""), 4000);
+    }
   };
 
   // Assign a chosen product from stock to a quotation card (fixes name + fills Rate A/B/C)
@@ -582,15 +670,19 @@ export default function MobileQuotationModal({
     const newItem = {
       id: `item_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       productId: product._id || product.id,
+      sku: product.sku || "",
       name: product.name,
       category: product.category || "",
-      brand: product.brand || "",
+      brand: getProductBrand(product) || "",
       quantity: 1,
       unit: product.unit || "Pcs",
       rateTier: activeRateTier,
       rateA,
       rateB,
       rateC,
+      mrp: Number(product.mrp || product.sellingPrice || rateA || 0),
+      costPrice: Number(product.costPrice || product.purchasePrice || 0),
+      b2bPercent: "",
       rate: initialRate,
       taxRate: Number(product.gstRate || 0),
       total: initialRate,
@@ -638,6 +730,19 @@ export default function MobileQuotationModal({
         if (value === "A") it.rate = it.rateA || it.rate;
         else if (value === "B") it.rate = it.rateB || Math.round((it.rateA || it.rate) * 0.95);
         else if (value === "C") it.rate = it.rateC || Math.round((it.rateA || it.rate) * 0.90);
+      } else if (field === "b2bPercent") {
+        it.b2bPercent = value;
+        if (value !== "" && Number.isFinite(Number(value))) {
+          it.rate = calcMobileWholesaleRate(it, value, wholesaleBasis);
+          it.rateTier = "custom";
+          it.isUnknown = false;
+        }
+      } else if (field === "costPrice" || field === "mrp") {
+        it[field] = value;
+        if (wholesaleB2bMode && it.b2bPercent !== "" && it.b2bPercent !== undefined) {
+          it.rate = calcMobileWholesaleRate(it, it.b2bPercent, wholesaleBasis);
+          it.rateTier = "custom";
+        }
       } else {
         it[field] = value;
         if (field === "rate") {
@@ -768,7 +873,7 @@ export default function MobileQuotationModal({
           }
         }
 
-        const localCands = findHardwareCandidates(searchName, inventoryItems || [], { preferredBrand: selectedBrand, limit: 8 });
+        const localCands = findHardwareCandidates(searchName, catalogProducts, { preferredBrand: selectedBrand, limit: 8 });
         const mergedCandidates = localCands.length > 0
           ? localCands
           : (Array.isArray(p.candidates) ? p.candidates : []);
@@ -865,11 +970,13 @@ export default function MobileQuotationModal({
         notes: notes.trim(),
         items: items.map((it) => ({
           productId: it.productId || undefined,
+          sku: it.sku || "",
           name: it.name,
           category: it.category || undefined,
           brand: it.brand || undefined,
           quantity: Number(it.quantity || 1),
           unit: it.unit || "Pcs",
+          mrp: Number(it.mrp || 0),
           rate: Number(it.rate || 0),
           rateTier: it.rateTier || activeRateTier,
           rateA: Number(it.rateA || 0),
@@ -886,7 +993,11 @@ export default function MobileQuotationModal({
       };
 
       let savedQuo = null;
-      if (editingQuotationId) {
+      const isLocalOfflineId = Boolean(
+        editingQuotationId &&
+        (String(editingQuotationId).startsWith("offline_quot_") || String(editingQuotationId).startsWith("quo_local_"))
+      );
+      if (editingQuotationId && !isLocalOfflineId) {
         const res = await api.put(`/api/quotations/${editingQuotationId}`, payload).catch(() => null);
         if (res?.data?.success) {
           savedQuo = res.data.data;
@@ -1043,7 +1154,10 @@ export default function MobileQuotationModal({
           toMobile: digits.slice(-10),
           channel: "billing",
           caption: msg,
-          quotation: quo,
+          quotation: {
+            ...quo,
+            items: (quo.items || []).map(({ costPrice, purchasePrice, ...rest }) => rest)
+          },
           company: currentCompany,
           recipientName: cName
         });
@@ -1477,6 +1591,62 @@ export default function MobileQuotationModal({
                     {activeRateTier === "C" && <Check size={12} />}
                   </button>
                 </div>
+
+                {/* B2B Cost+% Toggle & Global Apply */}
+                <div className="pt-2 border-t border-amber-200/70 space-y-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setWholesaleB2bMode((p) => !p)}
+                    className={`w-full py-1.5 px-2.5 rounded-xl text-[11px] font-black border flex items-center justify-center gap-1.5 ${
+                      wholesaleB2bMode ? "bg-indigo-700 text-white border-indigo-700" : "bg-indigo-50 text-indigo-900 border-indigo-200"
+                    }`}
+                  >
+                    <span>🏭 B2B होलसेल (MRP / कॉस्ट🔒 + % → पार्टी रेट)</span>
+                    {wholesaleB2bMode && <Check size={12} />}
+                  </button>
+                  {wholesaleB2bMode && (
+                    <div className="space-y-1.5 bg-white p-2 rounded-xl border border-indigo-200 text-[10px]">
+                      <div className="grid grid-cols-2 gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setWholesaleBasis("cost_plus")}
+                          className={`py-1 rounded-lg font-extrabold ${wholesaleBasis === "cost_plus" ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-600"}`}
+                        >
+                          ➕ कॉस्ट + % मुनाफ़ा
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setWholesaleBasis("mrp_less")}
+                          className={`py-1 rounded-lg font-extrabold ${wholesaleBasis === "mrp_less" ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-600"}`}
+                        >
+                          ➖ MRP से Less %
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          step="any"
+                          value={globalWholesalePct}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            setGlobalWholesalePct(v);
+                            if (v !== "" && items.length > 0) handleApplyGlobalMobilePct(v, wholesaleBasis);
+                          }}
+                          placeholder={wholesaleBasis === "mrp_less" ? "Less % (35)" : "+% (8)"}
+                          className="flex-1 px-2 py-1 border border-indigo-300 rounded-lg font-black text-center text-slate-900"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleApplyGlobalMobilePct(globalWholesalePct, wholesaleBasis)}
+                          className="px-2.5 py-1 bg-indigo-600 text-white font-black rounded-lg"
+                        >
+                          सभी पर लागू
+                        </button>
+                      </div>
+                      <div className="text-[9px] font-bold text-amber-800">🔒 कॉस्ट केवल आपके लिए — PDF/WhatsApp में नहीं जाएगा</div>
+                    </div>
+                  )}
+                </div>
               </div>
 
               {/* CUSTOMER SELECTION: EXISTING OR INLINE NEW */}
@@ -1585,22 +1755,18 @@ export default function MobileQuotationModal({
                   </button>
                 </div>
 
-                {/* Filter Dropdowns: Category -> Group -> Brand */}
+                {/* Filter Dropdowns: Category -> Group -> Brand WITH counts */}
                 <div className="grid grid-cols-3 gap-1.5">
                   <div>
                     <label className="text-[10px] font-bold text-slate-500 block mb-0.5">1. श्रेणी</label>
                     <select
                       value={selectedCategory}
-                      onChange={(e) => {
-                        setSelectedCategory(e.target.value);
-                        setSelectedGroup("");
-                        setSelectedBrand("");
-                      }}
+                      onChange={(e) => handleSelectMobileCategory(e.target.value)}
                       className="w-full p-1.5 bg-slate-50 border border-slate-200 rounded-xl text-[11px] font-bold outline-none text-slate-800"
                     >
-                      <option value="">सभी ({categoriesList.length})</option>
-                      {categoriesList.map((c) => (
-                        <option key={c} value={c}>{c}</option>
+                      <option value="">सभी ({scopedFacets.totalForCategories})</option>
+                      {scopedFacets.categories.map((c) => (
+                        <option key={c.name} value={c.name}>{c.name} ({c.count})</option>
                       ))}
                     </select>
                   </div>
@@ -1608,15 +1774,12 @@ export default function MobileQuotationModal({
                     <label className="text-[10px] font-bold text-slate-500 block mb-0.5">2. ग्रुप</label>
                     <select
                       value={selectedGroup}
-                      onChange={(e) => {
-                        setSelectedGroup(e.target.value);
-                        setSelectedBrand("");
-                      }}
+                      onChange={(e) => setSelectedGroup(e.target.value)}
                       className="w-full p-1.5 bg-slate-50 border border-slate-200 rounded-xl text-[11px] font-bold outline-none text-slate-800"
                     >
-                      <option value="">सभी ({groupsList.length})</option>
-                      {groupsList.map((g) => (
-                        <option key={g} value={g}>{g}</option>
+                      <option value="">सभी ({scopedFacets.totalForGroups})</option>
+                      {scopedFacets.groups.map((g) => (
+                        <option key={g.name} value={g.name}>{g.name} ({g.count})</option>
                       ))}
                     </select>
                   </div>
@@ -1624,35 +1787,60 @@ export default function MobileQuotationModal({
                     <label className="text-[10px] font-bold text-slate-500 block mb-0.5">3. ब्रांड</label>
                     <select
                       value={selectedBrand}
-                      onChange={(e) => handleGlobalBrandSwitch(e.target.value)}
+                      onChange={(e) => handleSelectMobileBrand(e.target.value)}
                       className="w-full p-1.5 bg-slate-50 border border-slate-200 rounded-xl text-[11px] font-bold outline-none text-slate-800"
                     >
-                      <option value="">सभी ({brandsList.length})</option>
-                      {brandsList.map((b) => (
-                        <option key={b} value={b}>{b}</option>
+                      <option value="">सभी ({scopedFacets.totalForBrands})</option>
+                      {scopedFacets.brands.map((b) => (
+                        <option key={b.name} value={b.name}>{b.name} ({b.count})</option>
                       ))}
                     </select>
                   </div>
                 </div>
 
-                {/* Quick 1-Click Category Buttons */}
-                {categoriesList.length > 0 && (
+                {/* Quick 1-Click Category Buttons WITH counts */}
+                {scopedFacets.categories.length > 0 && (
                   <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
                     <button
                       type="button"
-                      onClick={() => { setSelectedCategory(""); setSelectedGroup(""); setSelectedBrand(""); }}
+                      onClick={() => { setSelectedCategory(""); setSelectedGroup(""); }}
                       className={`px-2.5 py-1 rounded-lg text-[10px] font-bold whitespace-nowrap ${!selectedCategory ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-700"}`}
                     >
-                      सभी ({catalogProducts.length})
+                      सभी ({scopedFacets.totalForCategories})
                     </button>
-                    {categoriesList.map((c) => (
+                    {scopedFacets.categories.map((c) => (
                       <button
-                        key={c}
+                        key={c.name}
                         type="button"
-                        onClick={() => { setSelectedCategory(c); setSelectedGroup(""); setSelectedBrand(""); }}
-                        className={`px-2.5 py-1 rounded-lg text-[10px] font-bold whitespace-nowrap ${selectedCategory === c ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-700"}`}
+                        onClick={() => handleSelectMobileCategory(c.name)}
+                        className={`px-2.5 py-1 rounded-lg text-[10px] font-bold whitespace-nowrap ${selectedCategory === c.name ? "bg-indigo-600 text-white" : "bg-slate-100 text-slate-700"}`}
                       >
-                        {c}
+                        {c.name} ({c.count})
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {/* Quick 1-Click Brand Buttons WITH counts */}
+                {scopedFacets.brands.length > 0 && (
+                  <div className="flex gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+                    <button
+                      type="button"
+                      onClick={() => handleSelectMobileBrand("")}
+                      className={`px-2.5 py-1 rounded-lg text-[10px] font-bold whitespace-nowrap ${!selectedBrand ? "bg-amber-600 text-white" : "bg-amber-50 text-amber-900"}`}
+                    >
+                      सभी ब्रांड ({scopedFacets.totalForBrands})
+                    </button>
+                    {scopedFacets.brands.map((b) => (
+                      <button
+                        key={b.name}
+                        type="button"
+                        onClick={() => handleSelectMobileBrand(b.name)}
+                        className={`px-2.5 py-1 rounded-lg text-[10px] font-bold whitespace-nowrap border ${
+                          selectedBrand === b.name ? "bg-amber-600 text-white border-amber-600" : "bg-amber-50/70 text-amber-900 border-amber-200"
+                        }`}
+                      >
+                        🏷️ {b.name} ({b.count})
                       </button>
                     ))}
                   </div>
@@ -1828,6 +2016,37 @@ export default function MobileQuotationModal({
                       </button>
                     </div>
                   </div>
+                  {allCatalogBrands.length > 0 && (
+                    <div className="bg-amber-50 border border-amber-200 rounded-xl p-2 flex flex-wrap items-center gap-1.5 text-[10px]">
+                      <span className="font-black text-amber-900">🔄 ब्रांड बदलें / कॉपी:</span>
+                      <select
+                        value={quoteBrandTarget}
+                        onChange={(e) => setQuoteBrandTarget(e.target.value)}
+                        className="px-1.5 py-1 bg-white border border-amber-300 rounded-lg font-bold text-slate-900 flex-1 min-w-[100px]"
+                      >
+                        <option value="">-- ब्रांड चुनें --</option>
+                        {allCatalogBrands.map((br) => (
+                          <option key={br} value={br}>{br}</option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        disabled={!quoteBrandTarget}
+                        onClick={() => handleGlobalBrandSwitch(quoteBrandTarget, { cloneAsNew: false })}
+                        className="px-2 py-1 bg-amber-600 disabled:opacity-40 text-white rounded-lg font-black"
+                      >
+                        ⚡ बदलें
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!quoteBrandTarget}
+                        onClick={() => handleGlobalBrandSwitch(quoteBrandTarget, { cloneAsNew: true })}
+                        className="px-2 py-1 bg-indigo-600 disabled:opacity-40 text-white rounded-lg font-black"
+                      >
+                        📑 नई कॉपी
+                      </button>
+                    </div>
+                  )}
 
                   {items.map((it, idx) => (
                     <div
@@ -1876,7 +2095,7 @@ export default function MobileQuotationModal({
                           {(() => {
                             const rowCands = Array.isArray(it.candidates) && it.candidates.length > 0
                               ? it.candidates
-                              : findHardwareCandidates(it.rawName || it.name, inventoryItems || [], { preferredBrand: selectedBrand, limit: 5 });
+                              : findHardwareCandidates(it.rawName || it.name, catalogProducts, { preferredBrand: selectedBrand, limit: 5 });
                             if (!rowCands || rowCands.length === 0) return null;
                             return (
                               <div className="flex items-center gap-1 flex-wrap mt-1">
@@ -1909,12 +2128,12 @@ export default function MobileQuotationModal({
                           {/* Inline Searchable Inventory & Similar Product Picker */}
                           {activeRowPickerIdx === idx && (() => {
                             const qText = String(it.name || "").toLowerCase().trim();
-                            const baseCands = findHardwareCandidates(it.rawName || it.name, inventoryItems || [], {
+                            const baseCands = findHardwareCandidates(it.rawName || it.name, catalogProducts, {
                               preferredBrand: selectedBrand,
                               limit: 8
                             });
                             const typedMatches = qText
-                              ? (inventoryItems || []).filter((p) => {
+                              ? catalogProducts.filter((p) => {
                                   const nm = String(p.name || "").toLowerCase();
                                   const br = String(p.brand || "").toLowerCase();
                                   const words = qText.split(/\s+/).filter((w) => w.length >= 2);
@@ -2016,6 +2235,42 @@ export default function MobileQuotationModal({
                         </div>
                       </div>
 
+                      {wholesaleB2bMode && (
+                        <div className="grid grid-cols-3 gap-1.5 bg-indigo-50/70 p-2 rounded-xl border border-indigo-200 text-[10px]">
+                          <div>
+                            <label className="text-[9px] font-bold text-indigo-900 block">MRP ₹</label>
+                            <input
+                              type="number"
+                              step="any"
+                              value={it.mrp ?? 0}
+                              onChange={(e) => handleUpdateItemField(idx, "mrp", e.target.value)}
+                              className="w-full p-1 bg-white border border-indigo-200 rounded font-bold text-right"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[9px] font-bold text-amber-900 block">कॉस्ट 🔒</label>
+                            <input
+                              type="number"
+                              step="any"
+                              value={it.costPrice ?? 0}
+                              onChange={(e) => handleUpdateItemField(idx, "costPrice", e.target.value)}
+                              className="w-full p-1 bg-white border border-amber-300 rounded font-black text-right text-amber-950"
+                            />
+                          </div>
+                          <div>
+                            <label className="text-[9px] font-bold text-indigo-900 block">{wholesaleBasis === "mrp_less" ? "Less %" : "+ %"}</label>
+                            <input
+                              type="number"
+                              step="any"
+                              value={it.b2bPercent ?? ""}
+                              onChange={(e) => handleUpdateItemField(idx, "b2bPercent", e.target.value)}
+                              placeholder={wholesaleBasis === "mrp_less" ? "-35" : "+8"}
+                              className="w-full p-1 bg-white border border-indigo-300 rounded font-black text-center"
+                            />
+                          </div>
+                        </div>
+                      )}
+
                       {/* Per-item Rate Tier Toggle */}
                       <div className="flex items-center justify-between pt-1 border-t border-slate-100 text-[10px]">
                         <span className="text-slate-400 font-bold">रेट टियर:</span>
@@ -2072,7 +2327,18 @@ export default function MobileQuotationModal({
                   type="button"
                   onClick={() =>
                     openKagajQuotationPrint(
-                      { customerName, customerPhone, customerAddress, date: quotationDate, validUntil, rateTier: activeRateTier, notes, items, subTotal: formSubTotal, totalAmount: formTotalAmount },
+                      {
+                        customerName,
+                        customerPhone,
+                        customerAddress,
+                        date: quotationDate,
+                        validUntil,
+                        rateTier: activeRateTier,
+                        notes,
+                        items: items.map(({ costPrice, purchasePrice, ...rest }) => rest),
+                        subTotal: formSubTotal,
+                        totalAmount: formTotalAmount
+                      },
                       currentCompany
                     )
                   }

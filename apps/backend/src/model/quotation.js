@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 
 const itemSchema = new mongoose.Schema({
   productId: { type: String, required: false },
+  sku: { type: String, default: '' },
   name: { type: String, required: true },
   category: { type: String, default: '' },
   brand: { type: String, default: '' },
@@ -62,6 +63,7 @@ const quotationSchema = new mongoose.Schema({
   subTotal: { type: Number, default: 0 },
   totalTax: { type: Number, default: 0 },
   totalAmount: { type: Number, required: true },
+  comparisonOptions: { type: Array, default: [] },
   notes: { type: String, default: '' },
   status: {
     type: String,
