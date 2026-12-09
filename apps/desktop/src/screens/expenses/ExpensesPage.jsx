@@ -3,7 +3,7 @@ import { Plus, Search, Download, Edit, Trash2, DollarSign, Calendar, Tag, PieCha
 import api from "../../services/api";
 import { storageManager } from "../../services/storageManager";
 import { deduplicateExpenses } from "../../utils/deduplicateExpenses";
-import { isPersonalGharKharchExpense, toExpenseLocalDateKey } from "@repo/shared";
+import { isPersonalGharKharchExpense, toExpenseLocalDateKey, syncQueue } from "@repo/shared";
 import WealthTrackerExportModal from "../../components/wealth_tracker/WealthTrackerExportModal";
 
 export const isFamilyGharKharch = isPersonalGharKharchExpense;
@@ -13,11 +13,8 @@ const toLocalDateStr = (val = new Date()) => toExpenseLocalDateKey(val);
 const ExpensesPage = () => {
   const [expenses, setExpenses] = useState(() => {
     try {
-      const stored = localStorage.getItem("vb_local_expenses");
-      if (stored) {
-        const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed) && parsed.length > 0) return deduplicateExpenses(parsed);
-      }
+      const coId = localStorage.getItem("companyId") || localStorage.getItem("selectedCompany") || "default";
+      return storageManager.getExpenses(coId);
     } catch (e) {}
     return [];
   });
@@ -122,43 +119,19 @@ const ExpensesPage = () => {
     }
 
     try {
-      let localList = cachedList;
-      if (localList.length === 0) {
-        try {
-          const stored = localStorage.getItem("vb_local_expenses");
-          if (stored) localList = JSON.parse(stored);
-        } catch (e) {}
+      let serverList = [];
+      let isLiveServer = false;
+      if (typeof navigator === "undefined" || navigator.onLine !== false) {
+        const response = await api.get("/api/expenses?limit=1000").catch(() => null);
+        const extracted = response?.recentExpenses || response?.expenses || response?.data?.recentExpenses || response?.data?.expenses || (Array.isArray(response?.data) ? response.data : (Array.isArray(response) ? response : null));
+        isLiveServer = Boolean(response && !response._isOfflineCached && Array.isArray(extracted));
+        if (isLiveServer) {
+          serverList = extracted;
+        }
       }
 
-      const response = await api.get("/api/expenses?limit=1000").catch(() => null);
-      const serverList = response?.recentExpenses || response?.expenses || response?.data?.recentExpenses || response?.data?.expenses || (Array.isArray(response?.data) ? response.data : (Array.isArray(response) ? response : null));
-      const isLiveServer = Boolean(response && !response._isOfflineCached && Array.isArray(serverList));
-      const baseList = isLiveServer
-        ? serverList
-        : (Array.isArray(serverList) && serverList.length > 0 ? serverList : localList);
-
-      // Only preserve offline/unsynced temporary items from local storage that aren't on server yet
-      const unsyncedLocal = (Array.isArray(localList) ? localList : []).filter(item => {
-        const idStr = String(item._id || item.id || "");
-        if (!idStr.startsWith("exp_") && !idStr.startsWith("temp_") && !item.isOfflineCreated) return false;
-        const iTitle = String(item.title || "").trim().toLowerCase();
-        const iAmt = Number(item.amount || 0);
-        const iDate = toLocalDateStr(item.date || item.createdAt);
-        const isSynced = (baseList || []).some(s => {
-          if ((s._id || s.id) === (item._id || item.id)) return true;
-          const sTitle = String(s.title || "").trim().toLowerCase();
-          const sAmt = Number(s.amount || 0);
-          const sDate = toLocalDateStr(s.date || s.createdAt);
-          return sTitle === iTitle && Math.abs(sAmt - iAmt) < 0.01 && (!iDate || !sDate || sDate === iDate);
-        });
-        return !isSynced;
-      });
-
-      const combined = deduplicateExpenses([...(Array.isArray(baseList) ? baseList : []), ...unsyncedLocal]);
+      const combined = storageManager.mergeExpenses(coId, serverList, [], { isLiveServer });
       setExpenses(combined);
-      if (isLiveServer || unsyncedLocal.length > 0) {
-        storageManager.saveExpenses(coId, combined);
-      }
     } catch (err) {
       console.error("Failed to fetch expenses:", err);
     } finally {
@@ -260,60 +233,99 @@ const ExpensesPage = () => {
       };
 
       if (editingId) {
+        const coId = localStorage.getItem("companyId") || "default";
         const updatedExpenseObj = {
           _id: editingId,
           id: editingId,
           ...payload
         };
 
-        // 1. Optimistically update local state immediately
-        setExpenses(prev => (Array.isArray(prev) ? prev : []).map(exp => ((exp._id || exp.id) === editingId ? { ...exp, ...updatedExpenseObj } : exp)));
+        // 1. Optimistically persist via storageManager (IDB + scoped LS)
+        const nextList = storageManager.addOrUpdateLocalExpense(coId, updatedExpenseObj, editingId);
+        setExpenses(nextList);
 
-        // 2. Persist in localStorage and storageManager
-        try {
-          const stored = localStorage.getItem("vb_local_expenses");
-          if (stored) {
-            const list = JSON.parse(stored);
-            const updated = list.map(item => ((item._id || item.id) === editingId ? { ...item, ...updatedExpenseObj } : item));
-            const clean = deduplicateExpenses(updated);
-            localStorage.setItem("vb_local_expenses", JSON.stringify(clean));
+        // 2. Send update to backend (or queue if offline)
+        const isOfflineEdit = String(editingId).startsWith("exp_") || String(editingId).startsWith("temp_");
+        let savedExp = null;
+        if (!isOfflineEdit && (typeof navigator === "undefined" || navigator.onLine !== false)) {
+          try {
+            const putRes = await api.put(`/api/expenses/${editingId}`, payload).catch(() => api.put(`/api/expense/${editingId}`, payload));
+            savedExp = putRes?.expense || putRes?.data?.expense;
+          } catch (putErr) {
+            await syncQueue.enqueue({
+              entity: "expense",
+              entityId: editingId,
+              method: "PUT",
+              url: `/api/expenses/${editingId}`,
+              data: payload,
+              forceQueue: true
+            });
           }
-          const coId = localStorage.getItem("companyId") || "default";
-          const currentCoExpenses = storageManager.getExpenses(coId) || [];
-          const updatedCoExp = currentCoExpenses.map(item => ((item._id || item.id) === editingId ? { ...item, ...updatedExpenseObj } : item));
-          storageManager.saveExpenses(coId, updatedCoExp);
-        } catch (e) {}
-
-        // 3. Send update to backend
-        const putRes = await api.put(`/api/expenses/${editingId}`, payload).catch(() => api.put(`/api/expense/${editingId}`, payload));
-        const savedExp = putRes?.expense || putRes?.data?.expense;
-        if (savedExp) {
-          setExpenses(prev => (Array.isArray(prev) ? prev : []).map(exp => ((exp._id || exp.id) === editingId ? { ...exp, ...savedExp } : exp)));
+        } else {
+          await syncQueue.enqueue({
+            entity: "expense",
+            entityId: editingId,
+            method: isOfflineEdit ? "POST" : "PUT",
+            url: isOfflineEdit ? "/api/expenses" : `/api/expenses/${editingId}`,
+            data: payload,
+            forceQueue: true
+          });
+        }
+        if (savedExp && !storageManager._isExpenseDeleted({ _id: editingId, id: editingId })) {
+          const syncedList = storageManager.addOrUpdateLocalExpense(coId, { ...savedExp, isOfflineCreated: false, synced: true }, editingId);
+          setExpenses(syncedList);
         }
         alert("✅ खर्च सफलतापूर्वक अपडेट हो गया!");
       } else {
         const coId = localStorage.getItem("companyId") || "default";
-        let newExp = null;
-        try {
-          const createRes = await api.post("/api/expenses", payload);
-          newExp = createRes?.expense || createRes?.data?.expense;
-        } catch (postErr) {
-          console.warn("Backend expense save failed, saving offline:", postErr.message);
-          newExp = {
-            _id: "exp_" + Date.now(),
-            id: "exp_" + Date.now(),
-            ...payload,
-            isOfflineCreated: true,
-            synced: false,
-            createdAt: new Date().toISOString()
-          };
+        const tempId = `exp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const localExp = {
+          _id: tempId,
+          id: tempId,
+          offlineLocalId: tempId,
+          ...payload,
+          isOfflineCreated: true,
+          synced: false,
+          createdAt: new Date().toISOString()
+        };
+
+        // Optimistically persist immediately
+        const cleanImmediate = storageManager.addOrUpdateLocalExpense(coId, localExp, tempId);
+        setExpenses(cleanImmediate);
+
+        let serverExp = null;
+        let queuedOffline = typeof navigator !== "undefined" && navigator.onLine === false;
+        if (!queuedOffline) {
+          try {
+            const createRes = await api.post("/api/expenses", payload);
+            serverExp = createRes?.expense || createRes?.data?.expense;
+          } catch (postErr) {
+            queuedOffline = true;
+            console.warn("Backend expense save failed, queuing offline:", postErr.message);
+          }
         }
 
-        if (newExp && (newExp._id || newExp.id)) {
-          const currentList = storageManager.getExpenses(coId) || [];
-          const clean = deduplicateExpenses([newExp, ...currentList]);
-          storageManager.saveExpenses(coId, clean);
-          setExpenses(clean);
+        if (serverExp && (serverExp._id || serverExp.id)) {
+          if (!storageManager._isExpenseDeleted({ _id: tempId, id: tempId, offlineLocalId: tempId })) {
+            const syncedList = storageManager.addOrUpdateLocalExpense(
+              coId,
+              { ...serverExp, offlineLocalId: tempId, isOfflineCreated: false, synced: true },
+              tempId
+            );
+            setExpenses(syncedList);
+          }
+        } else if (queuedOffline) {
+          await syncQueue.enqueue({
+            type: "CREATE_EXPENSE",
+            entity: "expense",
+            entityId: tempId,
+            localId: tempId,
+            method: "POST",
+            url: "/api/expenses",
+            payload,
+            data: payload,
+            forceQueue: true
+          });
         }
 
         if (payload.expenseType === 'drawings') {
@@ -336,42 +348,39 @@ const ExpensesPage = () => {
     if (!id) return;
     if (window.confirm("⚠️ क्या आप इस खर्च को हटाना चाहते हैं?")) {
       try {
-        const targetItem = (Array.isArray(expenses) ? expenses : []).find(k => (k._id || k.id) === id || k.id === id || k._id === id);
-        const targetTitle = targetItem ? String(targetItem.title || "").trim().toLowerCase() : "";
-        const targetAmt = targetItem ? Number(targetItem.amount || 0).toFixed(2) : "";
+        const coId = localStorage.getItem("companyId") || "default";
+        const targetItem = (Array.isArray(expenses) ? expenses : []).find(
+          k => (k._id || k.id) === id || k.id === id || k._id === id || k.offlineLocalId === id
+        );
+        const { remaining, cancelledQueuedCreate } = storageManager.deleteExpense(coId, id, targetItem);
+        setExpenses(remaining);
 
-        try {
-          const stored = localStorage.getItem("vb_local_expenses");
-          if (stored) {
-            const list = JSON.parse(stored);
-            const updated = list.filter(k => {
-              const matchId = (k._id || k.id) === id || k.id === id || k._id === id;
-              if (matchId) return false;
-              if (targetItem && (String(k._id || "").startsWith("exp_") || String(k.id || "").startsWith("exp_"))) {
-                const kTitle = String(k.title || "").trim().toLowerCase();
-                const kAmt = Number(k.amount || 0).toFixed(2);
-                if (kTitle === targetTitle && kAmt === targetAmt) return false;
+        const serverDeleteId = (targetItem && (targetItem._id || targetItem.id)) ? (targetItem._id || targetItem.id) : id;
+        const isLocalOnlyId = String(serverDeleteId || "").startsWith("exp_") || String(serverDeleteId || "").startsWith("temp_");
+        if (!cancelledQueuedCreate && !isLocalOnlyId) {
+          const isOffline = typeof navigator !== "undefined" && navigator.onLine === false;
+          let needQueueDelete = isOffline;
+          if (!isOffline) {
+            try {
+              await api.delete(`/api/expenses/${serverDeleteId}`).catch(() => api.delete(`/api/expense/${serverDeleteId}`));
+            } catch (delErr) {
+              const st = Number(delErr?.status || delErr?.response?.status || 0);
+              if (!st || st >= 500 || delErr?.isNetworkFailure || delErr?.isOfflineError) {
+                needQueueDelete = true;
               }
-              return true;
+            }
+          }
+          if (needQueueDelete) {
+            await syncQueue.enqueue({
+              type: "DELETE_EXPENSE",
+              entity: "expense",
+              entityId: serverDeleteId,
+              method: "DELETE",
+              url: `/api/expenses/${serverDeleteId}`,
+              forceQueue: true
             });
-            const cleanList = deduplicateExpenses(updated);
-            localStorage.setItem("vb_local_expenses", JSON.stringify(cleanList));
-            const coId = localStorage.getItem("companyId") || "default";
-            storageManager.saveExpenses(coId, cleanList);
           }
-        } catch (e) {}
-
-        setExpenses(prev => deduplicateExpenses(prev.filter(k => {
-          const matchId = (k._id || k.id) === id || k.id === id || k._id === id;
-          if (matchId) return false;
-          if (targetItem && (String(k._id || "").startsWith("exp_") || String(k.id || "").startsWith("exp_"))) {
-            const kTitle = String(k.title || "").trim().toLowerCase();
-            const kAmt = Number(k.amount || 0).toFixed(2);
-            if (kTitle === targetTitle && kAmt === targetAmt) return false;
-          }
-          return true;
-        })));
-        await api.delete(`/api/expenses/${id}`).catch(() => api.delete(`/api/expense/${id}`)).catch(err => console.warn("Backend delete err:", err));
+        }
         fetchExpenses();
       } catch (err) {
         console.error("Error deleting expense:", err);
@@ -387,22 +396,40 @@ const ExpensesPage = () => {
     if (!window.confirm(confirmMsg)) return;
 
     try {
+      const coId = localStorage.getItem("companyId") || "default";
       const expId = exp._id || exp.id;
       const payload = {
         ...exp,
         expenseType: newType,
         familyMember: newType === 'operating' ? '' : (exp.familyMember || 'Self')
       };
-      await api.put(`/api/expenses/${expId}`, payload).catch(() => {
-        return api.put(`/api/expense/${expId}`, payload).catch(() => null);
-      });
+      const nextList = storageManager.addOrUpdateLocalExpense(coId, payload, expId);
+      setExpenses(nextList);
 
-      // Update state & local storage
-      const updated = expenses.map(x => ((x._id || x.id) === expId ? { ...x, ...payload } : x));
-      setExpenses(updated);
-      try {
-        localStorage.setItem("vb_local_expenses", JSON.stringify(updated));
-      } catch (e) {}
+      const isOfflineExp = String(expId).startsWith("exp_") || String(expId).startsWith("temp_");
+      if (!isOfflineExp && (typeof navigator === "undefined" || navigator.onLine !== false)) {
+        try {
+          await api.put(`/api/expenses/${expId}`, payload).catch(() => api.put(`/api/expense/${expId}`, payload));
+        } catch (err) {
+          await syncQueue.enqueue({
+            entity: "expense",
+            entityId: expId,
+            method: "PUT",
+            url: `/api/expenses/${expId}`,
+            data: payload,
+            forceQueue: true
+          });
+        }
+      } else {
+        await syncQueue.enqueue({
+          entity: "expense",
+          entityId: expId,
+          method: isOfflineExp ? "POST" : "PUT",
+          url: isOfflineExp ? "/api/expenses" : `/api/expenses/${expId}`,
+          data: payload,
+          forceQueue: true
+        });
+      }
       alert(`सफलतापूर्वक ${newTypeName} में बदल दिया गया! ✅`);
     } catch (err) {
       alert("खर्च बदलने में त्रुटि: " + err.message);

@@ -20,8 +20,10 @@ import {
   Sparkles
 } from "lucide-react";
 import api from "../../services/api";
+import { storageManager } from "../../services/storageManager";
 import { useCompany } from "../../contexts/CompanyContext";
 import { deduplicateExpenses } from "../../utils/deduplicateExpenses";
+import { syncQueue } from "@repo/shared";
 import WealthTrackerExportModal from "../wealth_tracker/WealthTrackerExportModal";
 
 const DEFAULT_MEMBERS = [
@@ -187,39 +189,23 @@ export default function MobileFamilyExpenseModal({ isOpen, onClose, onOpenSaving
   const fetchExpenses = async () => {
     setLoading(true);
     try {
+      const coId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "default").trim();
       let serverExp = [];
-      try {
-        const res = await api.get("/api/expenses?limit=1000");
-        serverExp = res?.data?.expenses || res?.expenses || res?.data || [];
-      } catch (err) {
-        console.warn("Server expense load failed, fallback to local");
+      let isLiveServer = false;
+      if (typeof navigator === "undefined" || navigator.onLine !== false) {
+        try {
+          const res = await api.get("/api/expenses?limit=1000");
+          const rawList = res?.data?.expenses || res?.expenses || res?.data || [];
+          if (Array.isArray(rawList) && !res?._isOfflineCached) {
+            serverExp = rawList;
+            isLiveServer = true;
+          }
+        } catch (err) {
+          console.warn("Server expense load failed, fallback to local");
+        }
       }
 
-      let localExp = [];
-      try {
-        if (typeof localStorage !== "undefined") {
-          const stored = localStorage.getItem("vb_local_expenses") || localStorage.getItem("expenses");
-          if (stored) localExp = JSON.parse(stored) || [];
-        }
-      } catch (e) {}
-
-      const validServerExp = Array.isArray(serverExp) ? serverExp : [];
-      const unsyncedLocal = (Array.isArray(localExp) ? localExp : []).filter(item => {
-        const idStr = String(item._id || item.id || "");
-        if (!idStr.startsWith("exp_") && !idStr.startsWith("temp_")) return false;
-        const isSynced = validServerExp.some(s => {
-          if ((s._id || s.id) === (item._id || item.id)) return true;
-          const sTitle = String(s.title || "").trim().toLowerCase();
-          const sAmt = Number(s.amount || 0);
-          return sTitle === String(item.title || "").trim().toLowerCase() && Math.abs(sAmt - Number(item.amount || 0)) < 0.01;
-        });
-        return !isSynced;
-      });
-
-      const allMerged = deduplicateExpenses([
-        ...validServerExp,
-        ...unsyncedLocal
-      ]);
+      const allMerged = storageManager.mergeExpenses(coId, serverExp, [], { isLiveServer });
 
       const familyList = allMerged
         .filter(isFamilyExpense)
@@ -244,13 +230,16 @@ export default function MobileFamilyExpenseModal({ isOpen, onClose, onOpenSaving
       return;
     }
 
+    const coId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "default").trim();
     const memberToSave = formData.familyMember === "अन्य (Other)" && formData.customMember.trim()
       ? formData.customMember.trim()
       : formData.familyMember;
 
+    const tempId = `exp_fam_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const newExp = {
-      id: "exp_fam_" + Date.now(),
-      _id: "exp_fam_" + Date.now(),
+      id: tempId,
+      _id: tempId,
+      offlineLocalId: tempId,
       title: `${memberToSave} - ${formData.category.split(" ")[0]}`,
       description: formData.description || `${memberToSave} के लिए पारिवारिक खर्च`,
       amount: Number(formData.amount),
@@ -258,28 +247,54 @@ export default function MobileFamilyExpenseModal({ isOpen, onClose, onOpenSaving
       category: formData.category,
       familyMember: memberToSave,
       paymentMode: formData.paymentMode,
+      paymentMethod: formData.paymentMode,
       date: formData.date || new Date().toISOString().split("T")[0],
+      isOfflineCreated: true,
+      synced: false,
       createdAt: new Date().toISOString()
     };
 
     setSaving(true);
     try {
-      // 1. Try server POST
-      try {
-        await api.post("/api/expense", newExp);
-      } catch (err) {
-        console.warn("Server POST offline, saving locally:", err);
+      // 1. Save immediately in unified storageManager (IDB + scoped LS)
+      storageManager.addOrUpdateLocalExpense(coId, newExp, tempId);
+
+      // 2. Try server POST or enqueue for background sync when offline
+      let serverSaved = null;
+      let offlineQueued = typeof navigator !== "undefined" && navigator.onLine === false;
+      if (!offlineQueued) {
+        try {
+          const postRes = await api.post("/api/expenses", newExp);
+          serverSaved = postRes?.expense || postRes?.data?.expense;
+        } catch (err) {
+          offlineQueued = true;
+          console.warn("Server POST offline, queuing locally:", err);
+        }
       }
 
-      // 2. Save locally in localStorage
-      let localList = [];
-      try {
-        const stored = localStorage.getItem("vb_local_expenses") || localStorage.getItem("expenses");
-        if (stored) localList = JSON.parse(stored) || [];
-      } catch (err) {}
+      if (serverSaved && (serverSaved._id || serverSaved.id) && !storageManager._isExpenseDeleted({ _id: tempId, id: tempId, offlineLocalId: tempId })) {
+        storageManager.addOrUpdateLocalExpense(
+          coId,
+          { ...serverSaved, offlineLocalId: tempId, isOfflineCreated: false, synced: true },
+          tempId
+        );
+      } else if (offlineQueued) {
+        await syncQueue.enqueue({
+          type: "CREATE_EXPENSE",
+          entity: "expense",
+          entityId: tempId,
+          localId: tempId,
+          method: "POST",
+          url: "/api/expenses",
+          payload: newExp,
+          data: newExp,
+          forceQueue: true
+        });
+      }
 
-      localList.unshift(newExp);
-      localStorage.setItem("vb_local_expenses", JSON.stringify(localList));
+      try {
+        window.dispatchEvent(new CustomEvent("vb-expense-updated", { detail: serverSaved || newExp }));
+      } catch (evErr) {}
 
       setIsAddOpen(false);
       setFormData({
@@ -299,16 +314,50 @@ export default function MobileFamilyExpenseModal({ isOpen, onClose, onOpenSaving
     }
   };
 
-  const handleDeleteExpense = (id) => {
+  const handleDeleteExpense = async (id) => {
+    if (!id) return;
     if (!confirm("क्या आप इस फैमिली खर्च को हटाना चाहते हैं?")) return;
     try {
-      api.delete(`/api/expenses/${id}`).catch(() => api.delete(`/api/expense/${id}`)).catch(() => {});
-      let localList = [];
-      const stored = localStorage.getItem("vb_local_expenses") || localStorage.getItem("expenses");
-      if (stored) localList = JSON.parse(stored) || [];
-      const filtered = localList.filter((x) => (x.id || x._id) !== id);
-      localStorage.setItem("vb_local_expenses", JSON.stringify(filtered));
-      setExpenses((prev) => prev.filter((x) => (x.id || x._id) !== id));
+      const coId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "default").trim();
+      const targetItem = (Array.isArray(expenses) ? expenses : []).find(
+        x => (x._id || x.id) === id || x.id === id || x._id === id || x.offlineLocalId === id
+      );
+      const { cancelledQueuedCreate } = storageManager.deleteExpense(coId, id, targetItem);
+      setExpenses((prev) => prev.filter((x) => {
+        const xId = x._id || x.id;
+        return xId !== id && x.offlineLocalId !== id;
+      }));
+
+      try {
+        window.dispatchEvent(new CustomEvent("vb-expense-updated", { detail: { deletedId: id } }));
+      } catch (evErr) {}
+
+      const serverDeleteId = (targetItem && (targetItem._id || targetItem.id)) ? (targetItem._id || targetItem.id) : id;
+      const isLocalOnlyId = String(serverDeleteId || "").startsWith("exp_") || String(serverDeleteId || "").startsWith("temp_");
+      if (!cancelledQueuedCreate && !isLocalOnlyId) {
+        const isOffline = typeof navigator !== "undefined" && navigator.onLine === false;
+        let needQueueDelete = isOffline;
+        if (!isOffline) {
+          try {
+            await api.delete(`/api/expenses/${serverDeleteId}`).catch(() => api.delete(`/api/expense/${serverDeleteId}`));
+          } catch (delErr) {
+            const st = Number(delErr?.status || delErr?.response?.status || 0);
+            if (!st || st >= 500 || delErr?.isNetworkFailure || delErr?.isOfflineError) {
+              needQueueDelete = true;
+            }
+          }
+        }
+        if (needQueueDelete) {
+          await syncQueue.enqueue({
+            type: "DELETE_EXPENSE",
+            entity: "expense",
+            entityId: serverDeleteId,
+            method: "DELETE",
+            url: `/api/expenses/${serverDeleteId}`,
+            forceQueue: true
+          });
+        }
+      }
     } catch (err) {
       console.error("Delete error:", err);
     }
@@ -321,7 +370,8 @@ export default function MobileFamilyExpenseModal({ isOpen, onClose, onOpenSaving
     if (!confirm(confirmMsg)) return;
 
     try {
-      // 1. Update on backend API
+      const coId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "default").trim();
+      // 1. Update local unified storage first
       const updatedPayload = {
         title: expense.title || "दुकान बिजली बिल",
         amount: Number(expense.amount),
@@ -332,24 +382,26 @@ export default function MobileFamilyExpenseModal({ isOpen, onClose, onOpenSaving
         date: expense.date || new Date()
       };
 
-      await api.put(`/api/expenses/${id}`, updatedPayload).catch(() => {
-        return api.put(`/api/expense/${id}`, updatedPayload).catch(() => null);
-      });
+      const nextList = storageManager.addOrUpdateLocalExpense(coId, { ...expense, ...updatedPayload }, id);
+      const updatedRec = nextList.find(it => (it._id || it.id) === id);
 
-      // 2. Update localStorage
-      let localList = [];
-      const stored = localStorage.getItem("vb_local_expenses") || localStorage.getItem("expenses");
-      if (stored) localList = JSON.parse(stored) || [];
-      const updatedList = localList.map(item => {
-        if ((item._id || item.id) === id) {
-          return {
-            ...item,
-            ...updatedPayload
-          };
-        }
-        return item;
-      });
-      localStorage.setItem("vb_local_expenses", JSON.stringify(updatedList));
+      // 2. Update on backend API (or queue if offline)
+      try {
+        await api.put(`/api/expenses/${id}`, updatedPayload).catch(() => api.put(`/api/expense/${id}`, updatedPayload));
+      } catch (err) {
+        await syncQueue.enqueue({
+          entity: "expense",
+          entityId: id,
+          method: "PUT",
+          url: `/api/expenses/${id}`,
+          data: updatedPayload,
+          forceQueue: true
+        });
+      }
+
+      try {
+        window.dispatchEvent(new CustomEvent("vb-expense-updated", { detail: updatedRec || { ...expense, ...updatedPayload } }));
+      } catch (evErr) {}
 
       // 3. Remove from active family expense list
       setExpenses((prev) => prev.filter((x) => (x.id || x._id) !== id));

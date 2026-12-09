@@ -100,7 +100,11 @@ export async function preloadAllCompanyData({ companyId, force = false } = {}) {
         }
         if (expRes.status === 'fulfilled' && !expRes.value?._isOfflineCached) {
           const list = extractArray(expRes.value, ['expenses', 'list', 'data']);
-          if (list.length > 0 && storageHooks.saveExpenses) storageHooks.saveExpenses(cid, list);
+          if (storageHooks.mergeExpenses) {
+            storageHooks.mergeExpenses(cid, list, [], { isLiveServer: true });
+          } else if (list.length > 0 && storageHooks.saveExpenses) {
+            storageHooks.saveExpenses(cid, list);
+          }
         }
         if (staffRes.status === 'fulfilled' && !staffRes.value?._isOfflineCached) {
           const list = extractArray(staffRes.value, ['staff', 'data']);

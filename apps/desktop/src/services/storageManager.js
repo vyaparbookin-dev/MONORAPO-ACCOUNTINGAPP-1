@@ -9,7 +9,7 @@
  */
 import { deduplicateBills } from "../utils/deduplicateBills";
 import { deduplicateExpenses } from "../utils/deduplicateExpenses";
-import { registerOfflineStorageManager } from "@repo/shared";
+import { registerOfflineStorageManager, readLocalJson, writeLocalJson } from "@repo/shared";
 
 export function normalizePartyKey(p) {
   if (!p) return "";
@@ -933,19 +933,70 @@ class StorageManager {
   }
 
   // ==========================================
-  // 3. EXPENSES REPOSITORY
+  // 3. EXPENSES REPOSITORY (Offline-First + Tombstones)
   // ==========================================
+
+  _getDeletedIdsSet() {
+    if (typeof localStorage === "undefined") return new Set();
+    try {
+      const arr = JSON.parse(localStorage.getItem("vb_deleted_entry_ids") || "[]");
+      if (Array.isArray(arr)) {
+        const generic = new Set(["pay", "rec", "pur", "pay-entry", "rec-entry", "opening", "bill", "null", "undefined", "undefined_undefined", "nan", "0", ""]);
+        return new Set(arr.map(x => String(x || "").trim().toLowerCase()).filter(s => s && !generic.has(s)));
+      }
+    } catch (e) {}
+    return new Set();
+  }
+
+  _markDeletedIds(ids = []) {
+    if (typeof localStorage === "undefined") return;
+    try {
+      const existing = JSON.parse(localStorage.getItem("vb_deleted_entry_ids") || "[]");
+      const base = Array.isArray(existing) ? existing : [];
+      const toAdd = (Array.isArray(ids) ? ids : [ids])
+        .map(x => String(x || "").trim())
+        .filter(Boolean);
+      if (toAdd.length === 0) return;
+      const merged = Array.from(new Set([...base, ...toAdd]));
+      const capped = merged.length > 800 ? merged.slice(merged.length - 800) : merged;
+      localStorage.setItem("vb_deleted_entry_ids", JSON.stringify(capped));
+    } catch (e) {}
+  }
+
+  _isExpenseDeleted(item, deletedSet = null) {
+    if (!item || typeof item !== "object") return true;
+    if (item.isDeleted === true) return true;
+    const ds = deletedSet || this._getDeletedIdsSet();
+    if (!ds || ds.size === 0) return false;
+    const candidates = [item._id, item.id, item.offlineLocalId];
+    for (const c of candidates) {
+      const s = String(c || "").trim().toLowerCase();
+      if (s && ds.has(s)) return true;
+    }
+    return false;
+  }
+
+  _filterNotDeletedExpenses(list = []) {
+    if (!Array.isArray(list)) return [];
+    const ds = this._getDeletedIdsSet();
+    return list.filter(item => !this._isExpenseDeleted(item, ds));
+  }
 
   normalizeExpense(e) {
     if (!e || typeof e !== "object") return null;
     const id = e._id || e.id || this.generateId("exp");
+    const idStr = String(id || "");
+    const looksTemp = idStr.startsWith("exp_") || idStr.startsWith("temp_") || idStr.startsWith("mock_");
+    const isOfflineCreated = e.isOfflineCreated !== undefined ? Boolean(e.isOfflineCreated) : looksTemp;
     return {
       _id: id,
       id,
+      offlineLocalId: e.offlineLocalId || (looksTemp ? idStr : ""),
       title: String(e.title || e.category || "विविध खर्च").trim(),
       amount: Number(e.amount || 0),
       category: e.category || "विविध खर्च",
       expenseType: e.expenseType || (e.familyMember ? "drawings" : "operating"),
+      transactionFlow: e.transactionFlow || "given",
       familyMember: e.familyMember || "",
       description: e.description || "",
       staffId: e.staffId || null,
@@ -957,7 +1008,12 @@ class StorageManager {
       forMonth: e.forMonth || "",
       date: e.date || new Date().toISOString(),
       notes: e.notes || "",
-      createdAt: e.createdAt || new Date().toISOString()
+      companyId: e.companyId || "",
+      isOfflineCreated,
+      synced: e.synced !== undefined ? Boolean(e.synced) : !isOfflineCreated,
+      isDeleted: Boolean(e.isDeleted),
+      createdAt: e.createdAt || new Date().toISOString(),
+      updatedAt: e.updatedAt || e.createdAt || new Date().toISOString()
     };
   }
 
@@ -965,38 +1021,196 @@ class StorageManager {
     this.runAutoMigration(companyId);
     if (typeof localStorage === "undefined") return [];
 
-    const key = this.getKey("expenses", companyId);
+    const cid = String(companyId || localStorage.getItem("companyId") || "default").trim();
+    const key = this.getKey("expenses", cid);
     const mem = this.memoryCache.get(key);
+    let primaryList = [];
+    let hasPrimary = false;
+
     try {
       const stored = localStorage.getItem(key);
-      if (stored) {
+      if (stored !== null && stored !== undefined) {
         const parsed = JSON.parse(stored);
         if (Array.isArray(parsed)) {
-          const list = parsed.map(e => this.normalizeExpense(e)).filter(Boolean);
-          this.memoryCache.set(key, { ts: Date.now(), data: list });
-          return list;
+          primaryList = parsed.map(e => this.normalizeExpense(e)).filter(Boolean);
+          hasPrimary = true;
         }
       }
     } catch (err) {}
-    if (mem && Array.isArray(mem.data) && (mem.fromIdb || mem.data.length > 0)) {
-      return mem.data;
+
+    if (!hasPrimary && mem && Array.isArray(mem.data) && (mem.fromIdb || mem.data.length > 0)) {
+      primaryList = mem.data.map(e => this.normalizeExpense(e)).filter(Boolean);
+      hasPrimary = true;
     }
-    return [];
+
+    // Sweep legacy/mobile local keys in case any recent offline entry was stored there
+    const legacyExtras = [];
+    const legacyKeys = [
+      cid && cid !== "default" ? `vb_local_expenses_${cid}` : null,
+      "vb_local_expenses",
+      "expenses",
+      "local_expenses"
+    ].filter(Boolean);
+    for (const lk of legacyKeys) {
+      try {
+        const raw = localStorage.getItem(lk);
+        if (!raw) continue;
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          parsed.forEach(item => {
+            const norm = this.normalizeExpense(item);
+            if (norm) legacyExtras.push(norm);
+          });
+        }
+      } catch (e) {}
+    }
+
+    const filtered = this._filterNotDeletedExpenses([...primaryList, ...legacyExtras]);
+    const deduped = deduplicateExpenses(filtered);
+    if (hasPrimary || deduped.length > 0) {
+      this.memoryCache.set(key, { ts: Date.now(), data: deduped });
+    }
+    return deduped;
   }
 
   saveExpenses(companyId, expensesList = []) {
     if (typeof localStorage === "undefined" || !Array.isArray(expensesList)) return [];
 
     const cid = String(companyId || localStorage.getItem("companyId") || "default").trim();
-    const deduped = deduplicateExpenses(expensesList.map(e => this.normalizeExpense(e)).filter(Boolean));
+    const clean = this._filterNotDeletedExpenses(
+      expensesList.map(e => this.normalizeExpense(e)).filter(Boolean)
+    );
+    const deduped = deduplicateExpenses(clean);
 
     const primaryKey = this.getKey("expenses", cid);
     const serialized = JSON.stringify(deduped);
     this.persistCacheSnapshot(primaryKey, deduped, serialized, [
       cid && cid !== "default" ? `vb_local_expenses_${cid}` : null,
-      "vb_local_expenses"
+      "vb_local_expenses",
+      "expenses",
+      "local_expenses",
+      "gharKharchList"
     ]);
     return deduped;
+  }
+
+  addOrUpdateLocalExpense(companyId, expenseRecord, replaceId = null) {
+    if (!expenseRecord || typeof expenseRecord !== "object") return this.getExpenses(companyId);
+    const normalized = this.normalizeExpense(expenseRecord);
+    if (!normalized || this._isExpenseDeleted(normalized)) {
+      return this.getExpenses(companyId);
+    }
+    const targetIds = new Set(
+      [replaceId, normalized._id, normalized.id, normalized.offlineLocalId]
+        .map(x => String(x || "").trim())
+        .filter(Boolean)
+    );
+    const current = this.getExpenses(companyId);
+    let replaced = false;
+    const next = current.map(item => {
+      const iid = String(item._id || item.id || "").trim();
+      const oid = String(item.offlineLocalId || "").trim();
+      if (targetIds.has(iid) || (oid && targetIds.has(oid))) {
+        replaced = true;
+        return this.normalizeExpense({ ...item, ...normalized });
+      }
+      return item;
+    });
+    if (!replaced) {
+      next.unshift(normalized);
+    }
+    return this.saveExpenses(companyId, next);
+  }
+
+  deleteExpense(companyId, expenseId, targetItem = null) {
+    const cid = String(companyId || (typeof localStorage !== "undefined" && localStorage.getItem("companyId")) || "default").trim();
+    const idsToDelete = new Set();
+    [expenseId, targetItem?._id, targetItem?.id, targetItem?.offlineLocalId]
+      .map(x => String(x || "").trim())
+      .filter(Boolean)
+      .forEach(s => idsToDelete.add(s));
+
+    if (idsToDelete.size === 0) {
+      return { remaining: this.getExpenses(cid), cancelledQueuedCreate: false };
+    }
+
+    // 1. Add permanent tombstone so background sync or stale cache can NEVER resurrect it
+    this._markDeletedIds(Array.from(idsToDelete));
+
+    // 2. Filter from unified storage + legacy keys
+    const current = this.getExpenses(cid);
+    const remainingList = current.filter(item => {
+      const candidates = [item?._id, item?.id, item?.offlineLocalId].map(x => String(x || "").trim()).filter(Boolean);
+      return !candidates.some(c => idsToDelete.has(c));
+    });
+    const savedRemaining = this.saveExpenses(cid, remainingList);
+
+    // 3. Purge any pending offline CREATE/PUT queue items across BOTH scoped & unscoped sync queues
+    let cancelledQueuedCreate = false;
+    if (typeof localStorage !== "undefined") {
+      try {
+        const lowerIds = new Set(Array.from(idsToDelete).map(s => s.toLowerCase()));
+        const q = readLocalJson(["sync_queue", "vb_offline_sync_queue"], []);
+        if (Array.isArray(q) && q.length > 0) {
+          const cleanedQ = q.filter(action => {
+            if (!action) return false;
+            const aid = String(action.entityId || action.localId || "").trim().toLowerCase();
+            const urlStr = String(action.url || "");
+            const matchesId = (aid && lowerIds.has(aid)) || Array.from(idsToDelete).some(id => urlStr.includes(id));
+            if (!matchesId) return true;
+            const method = String(action.method || (action.type === "CREATE_EXPENSE" ? "POST" : "")).toUpperCase();
+            if (method === "POST" || action.type === "CREATE_EXPENSE") {
+              cancelledQueuedCreate = true;
+            }
+            return false;
+          });
+          writeLocalJson(["sync_queue", "vb_offline_sync_queue"], cleanedQ);
+          if (typeof window !== "undefined") {
+            if (window.electron?.db?.saveSyncQueue) {
+              Promise.resolve(window.electron.db.saveSyncQueue(cleanedQ)).catch(() => {});
+            }
+            try {
+              window.dispatchEvent(new CustomEvent("vb-sync-queue-changed", { detail: { count: cleanedQ.length } }));
+            } catch (evErr) {}
+          }
+        }
+      } catch (qErr) {
+        console.warn("[StorageManager] Sync queue cleanup warning:", qErr);
+      }
+    }
+
+    return { remaining: savedRemaining, cancelledQueuedCreate };
+  }
+
+  mergeExpenses(companyId, serverExpenses = [], extraLocalList = [], options = {}) {
+    const cid = String(companyId || (typeof localStorage !== "undefined" && localStorage.getItem("companyId")) || "default").trim();
+    const isLiveServer = Boolean(options?.isLiveServer);
+    const localList = deduplicateExpenses(
+      this._filterNotDeletedExpenses([...(this.getExpenses(cid) || []), ...(Array.isArray(extraLocalList) ? extraLocalList : [])])
+    );
+
+    // When offline or reading from stale API cache, authoritative local state ALWAYS wins!
+    if (!isLiveServer) {
+      return this.saveExpenses(cid, localList);
+    }
+
+    const deletedSet = this._getDeletedIdsSet();
+    const normServer = (Array.isArray(serverExpenses) ? serverExpenses : [])
+      .map(e => this.normalizeExpense(e))
+      .filter(e => e && !this._isExpenseDeleted(e, deletedSet));
+
+    // Preserve only unsynced offline creations not yet reflected on live server and not deleted
+    const unsyncedLocal = localList.filter(item => {
+      if (!item || this._isExpenseDeleted(item, deletedSet)) return false;
+      const idStr = String(item._id || item.id || "");
+      const isOfflineItem = Boolean(item.isOfflineCreated || idStr.startsWith("exp_") || idStr.startsWith("temp_"));
+      if (!isOfflineItem) return false;
+      const onServer = normServer.some(s => (s._id || s.id) === idStr || (s.offlineLocalId && s.offlineLocalId === idStr));
+      return !onServer;
+    });
+
+    const combined = [...normServer, ...unsyncedLocal];
+    return this.saveExpenses(cid, combined);
   }
 
   // ==========================================

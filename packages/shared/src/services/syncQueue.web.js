@@ -54,36 +54,67 @@ const isOfflineOrNetworkError = (err) => {
   return msg.includes('network error') || msg.includes('failed to fetch') || msg.includes('timeout') || msg.includes('err_internet_disconnected');
 };
 
+const getDeletedEntryIdsSet = () => {
+  if (typeof localStorage === 'undefined') return new Set();
+  try {
+    const arr = JSON.parse(localStorage.getItem('vb_deleted_entry_ids') || '[]');
+    if (Array.isArray(arr)) {
+      return new Set(arr.map(x => String(x || '').trim().toLowerCase()).filter(Boolean));
+    }
+  } catch (e) {}
+  return new Set();
+};
+
+const itemMatchesEntityId = (item, targetId, entity) => {
+  if (!item || !targetId) return false;
+  const tgt = String(targetId).trim();
+  const itemEntity = String(item.entity || (item.type === 'CREATE_EXPENSE' ? 'expense' : '')).trim();
+  if (entity && itemEntity && itemEntity !== entity) return false;
+  return String(item.entityId || '') === tgt || String(item.localId || '') === tgt;
+};
+
 const pushToQueue = async (rawRequest) => {
   const request = {
     ...rawRequest,
     id: rawRequest.id || `sq_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
     queuedAt: rawRequest.queuedAt || new Date().toISOString()
   };
-  const queue = await getQueue();
+  let queue = await getQueue();
+
+  // Handle DELETE cancelling any pending offline POST/PUT/PATCH for the same record
+  if (request.method === 'DELETE' && request.entityId) {
+    let hadPendingCreate = false;
+    queue = queue.filter(item => {
+      if (!itemMatchesEntityId(item, request.entityId, request.entity)) return true;
+      const m = String(item.method || (String(item.type || '').startsWith('CREATE_') ? 'POST' : '')).toUpperCase();
+      if (m === 'POST') hadPendingCreate = true;
+      return false;
+    });
+    if (hadPendingCreate || isTempOfflineId(request.entityId)) {
+      await saveQueue(queue);
+      return { success: true, cancelledOfflineCreate: true, queued: false, queueLength: queue.length };
+    }
+  }
 
   // Only deduplicate when BOTH items carry an explicit non-empty entityId
   const existingIndex = (request.entityId && request.entity)
-    ? queue.findIndex(item =>
-        item &&
-        item.entityId &&
-        String(item.entityId) === String(request.entityId) &&
-        item.entity === request.entity
-      )
+    ? queue.findIndex(item => itemMatchesEntityId(item, request.entityId, request.entity))
     : -1;
 
   if (existingIndex > -1) {
     const existing = queue[existingIndex];
-    if (existing.method === 'POST' && request.method === 'DELETE') {
+    const existingMethod = String(existing.method || (String(existing.type || '').startsWith('CREATE_') ? 'POST' : '')).toUpperCase();
+    if (existingMethod === 'POST' && request.method === 'DELETE') {
       queue.splice(existingIndex, 1);
-    } else if (existing.method === 'POST' && (request.method === 'PUT' || request.method === 'PATCH')) {
+    } else if (existingMethod === 'POST' && (request.method === 'PUT' || request.method === 'PATCH')) {
       // Keep original POST create URL while merging latest edited fields
       queue[existingIndex] = {
         ...existing,
+        payload: { ...(existing.payload || {}), ...(request.data || request.payload || {}) },
         data: { ...(existing.data || {}), ...(request.data || {}) },
         queuedAt: request.queuedAt
       };
-    } else if (request.method === existing.method) {
+    } else if (request.method === existingMethod) {
       queue[existingIndex] = request;
     } else {
       queue.push(request);
@@ -169,6 +200,14 @@ const processQueue = async () => {
       continue;
     }
     try {
+      // Skip any queued create/update for an item that was deleted while offline
+      const reqMethod = String(request.method || (String(request.type || '').startsWith('CREATE_') ? 'POST' : '')).toUpperCase();
+      const reqTargetId = String(request.entityId || request.localId || '').trim().toLowerCase();
+      if (reqMethod !== 'DELETE' && reqTargetId && getDeletedEntryIdsSet().has(reqTargetId)) {
+        await saveQueue([...deferredCustomItems, ...queue]);
+        continue;
+      }
+
       // Avoid double-posting a payment/receipt if MobileVyaparApp already synced it via vb_local_party_txs
       if (request.entity === 'payment' && request.entityId && typeof localStorage !== 'undefined') {
         const localTxs = readLocalJson('vb_local_party_txs', []);
@@ -178,11 +217,16 @@ const processQueue = async () => {
         }
       }
 
-      const res = await api({ method: request.method || 'POST', url: request.url, data: request.data });
-      const createdEntity = res?.data?.party || res?.party || res?.data?.staff || res?.staff || res?.data?.transaction || res?.transaction || res?.data || res;
+      const res = await api({ method: request.method || 'POST', url: request.url, data: request.data || request.payload });
+      const createdEntity = res?.data?.party || res?.party || res?.data?.staff || res?.staff || res?.data?.expense || res?.expense || res?.data?.transaction || res?.transaction || res?.data || res;
       const serverId = createdEntity?._id || createdEntity?.id;
       if (request.entityId && isTempOfflineId(request.entityId) && serverId) {
         remapQueuedTempId(queue, request.entityId, serverId);
+        if ((request.entity === 'expense' || request.type === 'CREATE_EXPENSE' || String(request.url || '').includes('/expense')) && typeof window !== 'undefined') {
+          try {
+            window.dispatchEvent(new CustomEvent('vb-expense-synced', { detail: { localId: request.entityId, serverExpense: createdEntity } }));
+          } catch (e) {}
+        }
         // Mirror tempId -> serverId & synced flag into vb_local_party_txs to keep mobile ledger & sync idempotent
         if (typeof localStorage !== 'undefined') {
           try {

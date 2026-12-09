@@ -184,14 +184,29 @@ const getGuestMockData = (url, method = 'GET') => {
     };
   });
 
-  // Real Local Expenses from localStorage
+  // Real Local Expenses from localStorage (respecting vb_v2 primary store and deleted tombstones)
   let localExpenses = [];
   try {
     if (typeof localStorage !== 'undefined') {
-      const companyKey = localStorage.getItem('companyId') || localStorage.getItem('selectedCompany');
+      const companyKey = getCurrentCompanyId();
+      const v2Key = `vb_v2_${companyKey || '6a8314470d93e58ad0920950'}_expenses`;
       const scopedKey = companyKey ? `vb_local_expenses_${companyKey}` : 'vb_local_expenses';
-      const storedExp = localStorage.getItem(scopedKey) || localStorage.getItem('vb_local_expenses') || localStorage.getItem('expenses');
+      const storedExp = localStorage.getItem(v2Key) || localStorage.getItem(scopedKey) || localStorage.getItem('vb_local_expenses') || localStorage.getItem('expenses');
       if (storedExp) localExpenses = JSON.parse(storedExp) || [];
+      let deletedSet = new Set();
+      try {
+        const delArr = JSON.parse(localStorage.getItem('vb_deleted_entry_ids') || '[]');
+        if (Array.isArray(delArr)) deletedSet = new Set(delArr.map(x => String(x || '').trim().toLowerCase()).filter(Boolean));
+      } catch (de) {}
+      if (Array.isArray(localExpenses) && deletedSet.size > 0) {
+        localExpenses = localExpenses.filter(e => {
+          if (!e || e.isDeleted) return false;
+          const id1 = String(e._id || '').trim().toLowerCase();
+          const id2 = String(e.id || '').trim().toLowerCase();
+          const id3 = String(e.offlineLocalId || '').trim().toLowerCase();
+          return !(id1 && deletedSet.has(id1)) && !(id2 && deletedSet.has(id2)) && !(id3 && deletedSet.has(id3));
+        });
+      }
     }
   } catch (e) {}
   const fullExpenses = Array.isArray(localExpenses) ? localExpenses : [];
