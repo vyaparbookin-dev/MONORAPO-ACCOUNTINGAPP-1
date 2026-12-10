@@ -7,6 +7,7 @@ import DataTable from "../../components/Datatable";
 import ReportCard from "../../components/ReportCard";
 import Loader from "../../components/Loader";
 import api from "../../services/api";
+import { storageManager } from "../../services/storageManager";
 import { formatCurrency, syncQueue, filterCatalogProducts, getSearchHighlightParts, extractScopedFilterCounts } from "@repo/shared";
 import { generateBarcode } from "../../utils/barcodeGenerator";
 import { getGstFlags, normalizeGstType } from "../../utils/gst";
@@ -15,7 +16,13 @@ import { useCompany } from "../../contexts/CompanyContext";
 const InventoryPage = () => {
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
-  const [inventory, setInventory] = useState([]);
+  const [inventory, setInventory] = useState(() => {
+    try {
+      const coId = localStorage.getItem("selectedCompany") || localStorage.getItem("companyId") || "default";
+      return storageManager.getProducts(coId) || [];
+    } catch (e) {}
+    return [];
+  });
   const [filteredInventory, setFilteredInventory] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
@@ -242,21 +249,32 @@ const InventoryPage = () => {
   const fetchInventory = async () => {
     const coId = localStorage.getItem("selectedCompany") || localStorage.getItem("companyId") || "default";
     try {
-      setLoading(true);
       setError(null);
+      let immediateProducts = [];
       if (!window.electron) {
-        try {
-          const { storageManager } = await import("../../services/storageManager");
-          const cachedProducts = storageManager.getProducts(coId);
-          if (Array.isArray(cachedProducts) && cachedProducts.length > 0) {
-            setInventory(cachedProducts);
-          }
-        } catch (e) {}
+        immediateProducts = storageManager.getProducts(coId) || [];
+        if (immediateProducts.length === 0) {
+          await storageManager.hydrateCompanyFromIdb(coId).catch(() => {});
+          immediateProducts = storageManager.getProducts(coId) || [];
+        }
+        if (Array.isArray(immediateProducts) && immediateProducts.length > 0) {
+          setInventory(immediateProducts);
+          setCategories([...new Set(immediateProducts.map(p => p.category).filter(Boolean))]);
+          setSubCategories([...new Set(immediateProducts.map(p => p.subCategory).filter(Boolean))]);
+          setBrands([...new Set(immediateProducts.map(p => p.brand).filter(Boolean))]);
+          setLoading(false);
+        } else {
+          setLoading(true);
+        }
+      } else {
+        setLoading(true);
       }
+
       if (window.electron && window.electron.db) {
         const localInventory = await window.electron.db.getInventory();
         if (Array.isArray(localInventory) && localInventory.length > 0) {
           setInventory(localInventory);
+          setLoading(false);
         }
         if (typeof navigator === "undefined" || navigator.onLine !== false) {
           const invRes = await api.get("/api/inventory").catch(() => null);
@@ -264,33 +282,32 @@ const InventoryPage = () => {
           if (Array.isArray(list) && list.length > 0) {
             setInventory(list);
             if (!invRes?._isOfflineCached) {
-              try {
-                const { storageManager } = await import("../../services/storageManager");
-                storageManager.saveProducts(coId, list);
-              } catch (e) {}
+              storageManager.saveProducts(coId, list);
             }
           }
         }
-      } else {
+      } else if (typeof navigator === "undefined" || navigator.onLine !== false) {
         const [invRes, catRes, subCatRes, brandRes] = await Promise.all([
-          api.get("/api/inventory"),
+          api.get("/api/inventory").catch(() => null),
           api.get("/api/category").catch(() => ({ data: [] })),
           api.get("/api/subcategory").catch(() => ({ data: [] })),
           api.get("/api/brand").catch(() => ({ data: [] }))
         ]);
 
-        const inventoryList = invRes.inventory || invRes.products || invRes.data?.products || invRes.data || (Array.isArray(invRes) ? invRes : []);
-        setInventory(inventoryList);
-        if (!invRes?._isOfflineCached && Array.isArray(inventoryList)) {
-          try {
-            const { storageManager } = await import("../../services/storageManager");
+        const inventoryList = invRes ? (invRes.inventory || invRes.products || invRes.data?.products || invRes.data || (Array.isArray(invRes) ? invRes : [])) : [];
+        if (Array.isArray(inventoryList) && (inventoryList.length > 0 || !invRes?._isOfflineCached)) {
+          if (inventoryList.length > 0 || immediateProducts.length === 0) {
+            setInventory(inventoryList);
+          }
+          if (invRes && !invRes._isOfflineCached && Array.isArray(inventoryList)) {
             storageManager.saveProducts(coId, inventoryList);
-          } catch (e) {}
+          }
         }
 
-        const productCats = inventoryList.map(p => p.category).filter(Boolean);
-        const productSubCats = inventoryList.map(p => p.subCategory).filter(Boolean);
-        const productBrands = inventoryList.map(p => p.brand).filter(Boolean);
+        const effectiveList = (Array.isArray(inventoryList) && inventoryList.length > 0) ? inventoryList : immediateProducts;
+        const productCats = effectiveList.map(p => p.category).filter(Boolean);
+        const productSubCats = effectiveList.map(p => p.subCategory).filter(Boolean);
+        const productBrands = effectiveList.map(p => p.brand).filter(Boolean);
         
         // Robust data extractor to prevent crashes
         const extractNames = (resData, key) => {
@@ -319,7 +336,6 @@ const InventoryPage = () => {
       console.error("Failed to fetch inventory:", err);
       if (!window.electron) {
         try {
-          const { storageManager } = await import("../../services/storageManager");
           const fallbackProducts = storageManager.getProducts(coId);
           setInventory(Array.isArray(fallbackProducts) ? fallbackProducts : []);
         } catch (e) {

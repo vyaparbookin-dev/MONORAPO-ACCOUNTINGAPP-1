@@ -421,6 +421,8 @@ export const syncStaffToSupabase = async (staff) => {
 export const syncAttendanceToSupabase = async (attendance) => {
   if (!supabase || !attendance || !attendance.staffId) return;
   try {
+    const coUuid = resolveCompanyUuid(attendance);
+    if (!coUuid) return;
     const aUuid = mongoIdToUuid(attendance._id || attendance.id);
     const eUuid = mongoIdToUuid(attendance.staffId);
     const normStatus = (attendance.status === 'half-day' || attendance.status === 'halfday' || attendance.status === 'half_day')
@@ -431,7 +433,7 @@ export const syncAttendanceToSupabase = async (attendance) => {
 
     const payload = {
       id: aUuid,
-      company_id: mongoIdToUuid(attendance.companyId),
+      company_id: coUuid,
       employee_id: eUuid,
       date: attendance.date ? new Date(attendance.date).toISOString().slice(0, 10) : new Date().toISOString().slice(0, 10),
       status: normStatus,
@@ -453,10 +455,12 @@ export const syncAttendanceToSupabase = async (attendance) => {
 export const syncStaffTxToSupabase = async (tx) => {
   if (!supabase || !tx || !tx.staffId) return;
   try {
+    const coUuid = resolveCompanyUuid(tx);
+    if (!coUuid) return;
     const txId = tx._id || tx.id;
     const payload = {
       ...(txId ? { id: mongoIdToUuid(txId) } : {}),
-      company_id: mongoIdToUuid(tx.companyId),
+      company_id: coUuid,
       employee_id: mongoIdToUuid(tx.staffId),
       date: tx.date ? new Date(tx.date).toISOString() : new Date().toISOString(),
       type: tx.type || "advance",
@@ -496,12 +500,14 @@ export const syncStaffDeleteToSupabase = async (staffId) => {
 export const syncPurchaseToSupabase = async (pr) => {
   if (!supabase || !pr) return;
   try {
+    const coUuid = resolveCompanyUuid(pr);
+    if (!coUuid) return;
     const pUuid = mongoIdToUuid(pr._id || pr.id);
     const suppUuid = pr.supplierId || pr.partyId ? mongoIdToUuid(pr.supplierId || pr.partyId) : null;
 
     const payload = {
       id: pUuid,
-      company_id: mongoIdToUuid(pr.companyId),
+      company_id: coUuid,
       party_id: suppUuid,
       purchase_number: pr.billNumber || pr.purchaseNumber || ("PO-" + pUuid.slice(0, 8)),
       date: pr.date ? new Date(pr.date).toISOString() : new Date().toISOString(),
@@ -791,11 +797,13 @@ export const syncUserToSupabase = async (user) => {
 export const syncBankAccountToSupabase = async (bankAccount) => {
   if (!supabase || !bankAccount || !bankAccount.accountName) return;
   try {
+    const coUuid = resolveCompanyUuid(bankAccount);
+    if (!coUuid) return;
     const bUuid = mongoIdToUuid(bankAccount._id || bankAccount.id);
     const balanceVal = Number(bankAccount.balance ?? bankAccount.currentBalance ?? 0);
     const payload = {
       id: bUuid,
-      company_id: bankAccount.companyId ? mongoIdToUuid(bankAccount.companyId) : null,
+      company_id: coUuid,
       account_name: bankAccount.accountName,
       bank_name: bankAccount.bankName || "",
       account_number: bankAccount.accountNumber || "",

@@ -11,8 +11,14 @@ import storageManager from '../../services/storageManager';
 
 export default function QuotationListPage() {
   const navigate = useNavigate();
-  const [quotations, setQuotations] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [quotations, setQuotations] = useState(() => {
+    try {
+      const coId = localStorage.getItem('companyId') || localStorage.getItem('selectedCompany') || 'default';
+      return storageManager.getQuotations(coId) || [];
+    } catch (e) {}
+    return [];
+  });
+  const [loading, setLoading] = useState(() => quotations.length === 0);
   const [searchTerm, setSearchTerm] = useState('');
   const [activeTab, setActiveTab] = useState('crm'); // 'crm' or 'all'
   const [statusFilter, setStatusFilter] = useState('all');
@@ -31,18 +37,27 @@ export default function QuotationListPage() {
 
   const fetchQuotations = async () => {
     const coId = localStorage.getItem('companyId') || 'default';
-    const cached = storageManager.getQuotations(coId);
+    let cached = storageManager.getQuotations(coId);
+    if (!cached || cached.length === 0) {
+      await storageManager.hydrateCompanyFromIdb(coId).catch(() => {});
+      cached = storageManager.getQuotations(coId);
+    }
     if (cached && cached.length > 0) {
       setQuotations(cached);
       setLoading(false);
-    } else {
+    } else if (typeof navigator === 'undefined' || navigator.onLine !== false) {
       setLoading(true);
+    }
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      setLoading(false);
+      return;
     }
 
     try {
       const res = await api.get('/api/quotations');
       const list = res.data?.data || res.data || [];
-      if (Array.isArray(list)) {
+      if (Array.isArray(list) && !res?._isOfflineCached) {
         // Merge offline created quotations that have not synced yet
         const pendingOffline = (cached || []).filter(q => q.isOfflineCreated && !list.some(sq => (sq._id || sq.id) === (q._id || q.id)));
         const combined = [...pendingOffline, ...list];

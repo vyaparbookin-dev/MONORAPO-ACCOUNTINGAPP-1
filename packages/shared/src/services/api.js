@@ -606,10 +606,44 @@ const getBaseUrl = () => {
   return "https://monorapo-accountingapp-1.onrender.com/api";
 };
 
-// Base axios instance
+// Base axios instance: fast 15s default timeout (longer only for heavy AI/PDF/backup ops) + 0ms offline cache adapter
+const defaultHttpAdapter = axios.getAdapter(axios.defaults.adapter);
+
+const isLongRunningUrl = (url = '') =>
+  /ai-advisor|voice-parse|parse|ocr|whatsapp|pdf|upload|export|backup|tally|bulk/i.test(String(url || ''));
+
 const api = axios.create({
   baseURL: getBaseUrl(),
-  timeout: 120000,
+  timeout: 15000,
+  adapter: async (config) => {
+    const reqMethod = String(config?.method || 'GET').toLowerCase();
+    const url = String(config?.url || '');
+    const isAuthRoute = url.includes('/auth') || url.includes('/login') || url.includes('/magic-login') || url.includes('/quick-reset-password') || url.includes('/register') || url.includes('/verify-otp');
+    const offlineBrowser = typeof navigator !== 'undefined' && navigator.onLine === false;
+
+    if (reqMethod === 'get' && offlineBrowser && !isAuthRoute && config?.allowOfflineCache !== false) {
+      const token = getTabAwareItem("authToken") || getTabAwareItem("token");
+      const companyId = config?.headers?.["x-company-id"] || getCurrentCompanyId();
+      const isGuestOrDemo = (token && (token.includes("demo_guest") || token.includes("guest"))) ||
+                            (companyId && (String(companyId).includes("demo_") || String(companyId).includes("custom_co_"))) ||
+                            (getTabAwareItem("isGuestMode") === "true");
+      if (isGuestOrDemo) {
+        const mockData = getGuestMockData(url, 'GET');
+        return { data: mockData, status: 200, statusText: 'OK (Offline Mock)', headers: {}, config };
+      }
+      const cached = await getCachedResponse(companyId, url, config?.params);
+      if (cached) {
+        return { data: cached, status: 200, statusText: 'OK (Offline IDB Cache)', headers: {}, config };
+      }
+    }
+
+    if (!config.timeout && !isLongRunningUrl(url)) {
+      config.timeout = 15000;
+    } else if (isLongRunningUrl(url) && (!config.timeout || config.timeout <= 15000)) {
+      config.timeout = 120000;
+    }
+    return defaultHttpAdapter(config);
+  }
 });
 
 // Request interceptor with async storage support

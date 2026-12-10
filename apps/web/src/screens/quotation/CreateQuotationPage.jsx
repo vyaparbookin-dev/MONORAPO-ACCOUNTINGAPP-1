@@ -203,9 +203,15 @@ export default function CreateQuotationPage() {
 
     const fetchData = async () => {
       const coId = getActiveCoId();
-      const cachedParties = storageManager.getParties(coId);
+      let cachedParties = storageManager.getParties(coId);
       let bestProducts = storageManager.getProducts(coId) || [];
-      const cachedCompany = storageManager.getCompany(coId);
+      let cachedCompany = storageManager.getCompany(coId);
+      if (bestProducts.length === 0 || !cachedParties || cachedParties.length === 0) {
+        await storageManager.hydrateCompanyFromIdb(coId).catch(() => {});
+        cachedParties = storageManager.getParties(coId);
+        bestProducts = storageManager.getProducts(coId) || [];
+        cachedCompany = storageManager.getCompany(coId) || cachedCompany;
+      }
 
       if (window.electron && window.electron.db && typeof window.electron.db.getInventory === 'function') {
         try {

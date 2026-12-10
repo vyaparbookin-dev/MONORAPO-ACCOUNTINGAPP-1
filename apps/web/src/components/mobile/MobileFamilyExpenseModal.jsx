@@ -187,9 +187,27 @@ export default function MobileFamilyExpenseModal({ isOpen, onClose, onOpenSaving
   };
 
   const fetchExpenses = async () => {
-    setLoading(true);
     try {
       const coId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "default").trim();
+      let immediateLocal = storageManager.getExpenses(coId);
+      if (immediateLocal.length === 0 && coId) {
+        await storageManager.hydrateCompanyFromIdb(coId).catch(() => {});
+        immediateLocal = storageManager.getExpenses(coId);
+      }
+      const toFamilyList = (arr) =>
+        (Array.isArray(arr) ? arr : [])
+          .filter(isFamilyExpense)
+          .filter((e) => isDateInRange(e.date || e.createdAt))
+          .map(e => ({ ...e, resolvedMember: getMemberName(e) }));
+
+      const immediateFamily = toFamilyList(immediateLocal);
+      if (immediateFamily.length > 0) {
+        setExpenses(immediateFamily);
+        setLoading(false);
+      } else if (typeof navigator === "undefined" || navigator.onLine !== false) {
+        setLoading(true);
+      }
+
       let serverExp = [];
       let isLiveServer = false;
       if (typeof navigator === "undefined" || navigator.onLine !== false) {
@@ -206,16 +224,7 @@ export default function MobileFamilyExpenseModal({ isOpen, onClose, onOpenSaving
       }
 
       const allMerged = storageManager.mergeExpenses(coId, serverExp, [], { isLiveServer });
-
-      const familyList = allMerged
-        .filter(isFamilyExpense)
-        .filter((e) => isDateInRange(e.date || e.createdAt))
-        .map(e => ({
-          ...e,
-          resolvedMember: getMemberName(e)
-        }));
-
-      setExpenses(familyList);
+      setExpenses(toFamilyList(allMerged));
     } catch (err) {
       console.error("Error fetching family expenses:", err);
     } finally {
@@ -689,7 +698,7 @@ export default function MobileFamilyExpenseModal({ isOpen, onClose, onOpenSaving
             </h3>
           </div>
 
-          {loading ? (
+          {loading && displayedExpenses.length === 0 ? (
             <div className="py-12 text-center text-slate-400">
               <RefreshCw size={24} className="animate-spin mx-auto mb-2 text-rose-500" />
               <p className="text-xs font-medium">खर्च लोड हो रहे हैं...</p>

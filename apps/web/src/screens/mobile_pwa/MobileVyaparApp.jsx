@@ -418,7 +418,7 @@ function MobileVyaparAppContent() {
     } catch (e) {}
     return [];
   });
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !(parties.length > 0 || items.length > 0 || bills.length > 0));
   const [searchQuery, setSearchQuery] = useState("");
   const [reportSearchQuery, setReportSearchQuery] = useState("");
   const [isPwaInstalled, setIsPwaInstalled] = useState(false);
@@ -2595,9 +2595,8 @@ function MobileVyaparAppContent() {
         } catch (e) {}
       }
       if (isCancelled) return;
-      if (hasLocalSnapshot) {
-        setLoading(false);
-      }
+      // Local-first: unblock dashboard UI right after localStorage + IDB hydrate, sync cloud in background
+      setLoading(false);
 
       processOfflineSyncQueue();
       lastResumeSyncRef.current = Date.now();
@@ -2717,7 +2716,7 @@ function MobileVyaparAppContent() {
 
   useEffect(() => {
     if (showGharKharchLedgerModal || showGharKharchModal) {
-      fetchGharKharchData();
+      fetchGharKharchData(gharKharchList.length > 0);
     }
   }, [showGharKharchLedgerModal, showGharKharchModal]);
 
@@ -2898,8 +2897,22 @@ function MobileVyaparAppContent() {
 
   const fetchGharKharchData = async (isSilent = false) => {
     try {
-      if (!isSilent) setLoadingGharKharch(true);
       const currentCoId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
+
+      // Local-First: hydrate from storageManager + IndexedDB immediately so offline expenses show in 0ms
+      let immediateLocal = storageManager.getExpenses(currentCoId);
+      if (immediateLocal.length === 0 && currentCoId) {
+        try {
+          await storageManager.hydrateCompanyFromIdb(currentCoId);
+          immediateLocal = storageManager.getExpenses(currentCoId);
+        } catch (e) {}
+      }
+      if (immediateLocal.length > 0) {
+        setGharKharchList(immediateLocal);
+        setLoadingGharKharch(false);
+      } else if (!isSilent && (typeof navigator === "undefined" || navigator.onLine !== false)) {
+        setLoadingGharKharch(true);
+      }
 
       let serverList = [];
       let fetchedAllExpensesOk = false;
@@ -2933,7 +2946,7 @@ function MobileVyaparAppContent() {
     } catch (e) {
       console.error("Failed to fetch Ghar Kharch:", e);
     } finally {
-      if (!isSilent) setLoadingGharKharch(false);
+      setLoadingGharKharch(false);
     }
   };
 
@@ -14287,7 +14300,7 @@ function MobileVyaparAppContent() {
 
                   {/* Expenses List */}
                   <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
-                    {loadingGharKharch ? (
+                    {loadingGharKharch && filteredItems.length === 0 ? (
                       <div className="p-8 text-center text-xs text-slate-400">खर्च लोड हो रहा है...</div>
                     ) : filteredItems.length === 0 ? (
                       <div className="p-8 bg-slate-50 border border-dashed border-slate-200 rounded-2xl text-center text-xs text-slate-400 space-y-2">

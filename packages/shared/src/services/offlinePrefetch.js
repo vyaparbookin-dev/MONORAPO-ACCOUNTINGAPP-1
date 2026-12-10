@@ -9,7 +9,7 @@ import { requestPersistentStorage } from './offlineCache';
 
 const lastPrefetchByCompany = new Map();
 const activePrefetchByCompany = new Map();
-const MIN_PREFETCH_INTERVAL_MS = 3 * 60 * 1000;
+const MIN_PREFETCH_INTERVAL_MS = 90 * 1000;
 
 let storageHooks = null;
 export function registerOfflineStorageManager(manager) {
@@ -143,17 +143,25 @@ export async function preloadAllCompanyData({ companyId, force = false } = {}) {
         api.get('/api/daybook?period=all&limit=500'),
         api.get('/api/reports/profit-loss'),
         api.get('/api/reports/balancesheet'),
-        api.get('/api/reports/staff-performance')
+        api.get('/api/reports/staff-performance'),
+        api.get('/api/category'),
+        api.get('/api/subcategory'),
+        api.get('/api/brand')
       ]);
 
       if (storageHooks && quotRes.status === 'fulfilled' && !quotRes.value?._isOfflineCached) {
         const qList = extractArray(quotRes.value, ['quotations', 'data']);
-        if (qList.length > 0 && storageHooks.saveQuotations) storageHooks.saveQuotations(cid, qList);
+        if (storageHooks.saveQuotations) storageHooks.saveQuotations(cid, qList);
       }
 
       if (storageHooks && purchRes.status === 'fulfilled' && !purchRes.value?._isOfflineCached) {
         const pList = extractArray(purchRes.value, ['purchases', 'data']);
-        if (pList.length > 0 && storageHooks.savePurchases) storageHooks.savePurchases(cid, pList);
+        if (storageHooks.savePurchases) storageHooks.savePurchases(cid, pList);
+      }
+
+      if (storageHooks && bankRes.status === 'fulfilled' && !bankRes.value?._isOfflineCached) {
+        const bList = extractArray(bankRes.value, ['bankAccounts', 'accounts', 'banks', 'data']);
+        if (storageHooks.saveBankAccounts) storageHooks.saveBankAccounts(cid, bList);
       }
 
       if (storageHooks && daybookRes.status === 'fulfilled' && !daybookRes.value?._isOfflineCached) {

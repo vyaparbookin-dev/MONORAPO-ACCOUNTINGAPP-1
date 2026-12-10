@@ -38,7 +38,16 @@ class StorageManager {
     this.migratedCompanies = new Set();
     this.memoryCache = new Map();
     this._idbPromise = null;
+    this._hydrateInFlight = new Map();
     this.purgeBloatedLocalStorage();
+    if (typeof window !== "undefined") {
+      setTimeout(() => {
+        try {
+          const bootCid = localStorage.getItem("companyId") || localStorage.getItem("selectedCompany") || "";
+          if (bootCid) this.hydrateCompanyFromIdb(bootCid).catch(() => {});
+        } catch (e) {}
+      }, 0);
+    }
   }
 
   // ==========================================
@@ -168,52 +177,70 @@ class StorageManager {
 
   async hydrateCompanyFromIdb(companyId) {
     if (typeof localStorage === "undefined") return {};
-    const result = {};
-    const entities = ["parties", "bills", "products", "expenses", "bankAccounts", "staff", "purchases", "quotations", "pagarbook", "partyTxs"];
-    for (const entity of entities) {
-      const primaryKey = this.getKey(entity, companyId);
-      const idbRec = await this.idbGet(primaryKey);
-      if (idbRec && idbRec.data !== undefined && idbRec.data !== null) {
-        const idbTs = Number(idbRec.ts || 0);
-        const lsTs = Number(localStorage.getItem(`${primaryKey}_ts`) || 0);
-        const lsRaw = localStorage.getItem(primaryKey);
-        const isLsEmpty = !lsRaw || lsRaw === "[]" || lsRaw === "{}";
-        // Self-heal poisoned _ts (lsTs === idbTs while LS still holds stale Sync #1)
-        const lsDiffersFromEqualOrNewerIdb =
-          entity !== "partyTxs" && idbTs >= lsTs && this._isLsStaleComparedToIdb(entity, lsRaw, idbRec.data);
-        if (isLsEmpty || idbTs > lsTs || lsDiffersFromEqualOrNewerIdb) {
-          this.memoryCache.set(primaryKey, { ts: idbTs || Date.now(), data: idbRec.data, fromIdb: true });
-          if (entity !== "partyTxs") {
-            let lsPayload = idbRec.data;
-            if (entity === "bills" && Array.isArray(idbRec.data)) {
-              lsPayload = idbRec.data.map((b) => {
-                const bImgs = Array.isArray(b.billImageUrls) ? b.billImageUrls : [];
-                const cleanImgs = bImgs.filter((u) => typeof u === "string" && (u.startsWith("http") || u.length < 500));
-                return {
-                  ...b,
-                  billImageUrls: cleanImgs,
-                  billImageUrl: b.billImageUrl && (b.billImageUrl.startsWith("http") || b.billImageUrl.length < 500) ? b.billImageUrl : (cleanImgs[0] || "")
-                };
-              });
+    const cidKey = String(companyId || localStorage.getItem("companyId") || "default").trim();
+    if (this._hydrateInFlight.has(cidKey)) {
+      return this._hydrateInFlight.get(cidKey);
+    }
+
+    const job = (async () => {
+      const result = {};
+      const entities = ["parties", "bills", "products", "expenses", "bankAccounts", "staff", "purchases", "quotations", "pagarbook", "partyTxs"];
+      const records = await Promise.all(
+        entities.map(async (entity) => {
+          const primaryKey = this.getKey(entity, cidKey);
+          const idbRec = await this.idbGet(primaryKey);
+          return { entity, primaryKey, idbRec };
+        })
+      );
+
+      for (const { entity, primaryKey, idbRec } of records) {
+        if (idbRec && idbRec.data !== undefined && idbRec.data !== null) {
+          const idbTs = Number(idbRec.ts || 0);
+          const lsTs = Number(localStorage.getItem(`${primaryKey}_ts`) || 0);
+          const lsRaw = localStorage.getItem(primaryKey);
+          const isLsEmpty = !lsRaw || lsRaw === "[]" || lsRaw === "{}";
+          const lsDiffersFromEqualOrNewerIdb =
+            entity !== "partyTxs" && idbTs >= lsTs && this._isLsStaleComparedToIdb(entity, lsRaw, idbRec.data);
+          if (isLsEmpty || idbTs > lsTs || lsDiffersFromEqualOrNewerIdb) {
+            this.memoryCache.set(primaryKey, { ts: idbTs || Date.now(), data: idbRec.data, fromIdb: true });
+            if (entity !== "partyTxs") {
+              let lsPayload = idbRec.data;
+              if (entity === "bills" && Array.isArray(idbRec.data)) {
+                lsPayload = idbRec.data.map((b) => {
+                  const bImgs = Array.isArray(b.billImageUrls) ? b.billImageUrls : [];
+                  const cleanImgs = bImgs.filter((u) => typeof u === "string" && (u.startsWith("http") || u.length < 500));
+                  return {
+                    ...b,
+                    billImageUrls: cleanImgs,
+                    billImageUrl: b.billImageUrl && (b.billImageUrl.startsWith("http") || b.billImageUrl.length < 500) ? b.billImageUrl : (cleanImgs[0] || "")
+                  };
+                });
+              }
+              if (this.safeSetItem(primaryKey, JSON.stringify(lsPayload))) {
+                this.safeSetItem(`${primaryKey}_ts`, String(idbTs || Date.now()));
+              } else {
+                try {
+                  localStorage.removeItem(primaryKey);
+                  localStorage.removeItem(`${primaryKey}_ts`);
+                } catch (e) {}
+              }
             }
-            if (this.safeSetItem(primaryKey, JSON.stringify(lsPayload))) {
-              this.safeSetItem(`${primaryKey}_ts`, String(idbTs || Date.now()));
-            } else {
-              try {
-                localStorage.removeItem(primaryKey);
-                localStorage.removeItem(`${primaryKey}_ts`);
-              } catch (e) {}
-            }
+            result[entity] = idbRec.data;
+          } else if (idbTs >= lsTs) {
+            this.memoryCache.set(primaryKey, { ts: idbTs || Date.now(), data: idbRec.data, fromIdb: true });
+            result[entity] = idbRec.data;
           }
-          result[entity] = idbRec.data;
-        } else if (idbTs >= lsTs) {
-          // Even if CompanyContext already synced LS, return full IDB record (e.g., bill photos & complete state)
-          this.memoryCache.set(primaryKey, { ts: idbTs || Date.now(), data: idbRec.data, fromIdb: true });
-          result[entity] = idbRec.data;
         }
       }
+      return result;
+    })();
+
+    this._hydrateInFlight.set(cidKey, job);
+    try {
+      return await job;
+    } finally {
+      this._hydrateInFlight.delete(cidKey);
     }
-    return result;
   }
 
   /**

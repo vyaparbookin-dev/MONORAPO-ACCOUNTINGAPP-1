@@ -110,11 +110,15 @@ const ExpensesPage = () => {
 
   const fetchExpenses = async () => {
     const coId = localStorage.getItem("companyId") || "default";
-    const cachedList = storageManager.getExpenses(coId) || [];
+    let cachedList = storageManager.getExpenses(coId) || [];
+    if (cachedList.length === 0) {
+      await storageManager.hydrateCompanyFromIdb(coId).catch(() => {});
+      cachedList = storageManager.getExpenses(coId) || [];
+    }
     if (cachedList.length > 0) {
       setExpenses(cachedList);
       setLoading(false);
-    } else {
+    } else if (typeof navigator === "undefined" || navigator.onLine !== false) {
       setLoading(true);
     }
 

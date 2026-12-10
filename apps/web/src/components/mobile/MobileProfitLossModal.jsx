@@ -20,6 +20,7 @@ import {
   ChevronUp
 } from "lucide-react";
 import api from "../../services/api";
+import { storageManager } from "../../services/storageManager";
 import { readLocalJson } from "@repo/shared";
 import { useCompany } from "../../contexts/CompanyContext";
 import { deduplicateBills } from "../../utils/deduplicateBills";
@@ -182,24 +183,32 @@ export default function MobileProfitLossModal({ isOpen, onClose }) {
 
       // Server Data
       const serverPl = res?.data?.data || res?.data || res || {};
-      const serverBills = billingRes?.data?.bills || billingRes?.bills || billingRes?.data || [];
-      const serverExpenses = expenseRes?.data?.expenses || expenseRes?.expenses || expenseRes?.data || [];
-      const serverPurchases = purchaseRes?.data?.purchases || purchaseRes?.purchases || purchaseRes?.data || [];
+      const serverBills = billingRes && !billingRes._isOfflineCached ? (billingRes?.data?.bills || billingRes?.bills || billingRes?.data || []) : [];
+      const serverExpenses = expenseRes && !expenseRes._isOfflineCached ? (expenseRes?.data?.expenses || expenseRes?.expenses || expenseRes?.data || []) : [];
+      const serverPurchases = purchaseRes && !purchaseRes._isOfflineCached ? (purchaseRes?.data?.purchases || purchaseRes?.purchases || purchaseRes?.data || []) : [];
 
-      // Local Data
-      let localBills = [];
-      let localExpenses = [];
-      let localPurchases = [];
+      // Local Data from unified storageManager + legacy fallback
+      const coId = String(selectedCompany?._id || selectedCompany?.id || (typeof localStorage !== "undefined" && (localStorage.getItem("companyId") || localStorage.getItem("selectedCompany"))) || "").trim();
+      let localBills = storageManager.getBills(coId) || [];
+      let localExpenses = storageManager.getExpenses(coId) || [];
+      let localPurchases = storageManager.getPurchases(coId) || [];
+      if (localExpenses.length === 0 && coId) {
+        await storageManager.hydrateCompanyFromIdb(coId).catch(() => {});
+        localBills = storageManager.getBills(coId) || [];
+        localExpenses = storageManager.getExpenses(coId) || [];
+        localPurchases = storageManager.getPurchases(coId) || [];
+      }
       try {
         if (typeof localStorage !== "undefined") {
           const storedB = readLocalJson(["vb_local_manual_bills", "bills", "manual_bills", "sales", "vb_bills"], []);
-          if (Array.isArray(storedB)) localBills = storedB;
+          if (Array.isArray(storedB) && storedB.length > 0) localBills = [...localBills, ...storedB];
           const storedE = readLocalJson(["vb_local_expenses", "expenses", "local_expenses"], []);
-          if (Array.isArray(storedE)) localExpenses = storedE;
+          if (Array.isArray(storedE) && storedE.length > 0) localExpenses = [...localExpenses, ...storedE];
           const storedP = readLocalJson(["vb_local_purchases", "purchases", "local_purchases"], []);
-          if (Array.isArray(storedP)) localPurchases = storedP;
+          if (Array.isArray(storedP) && storedP.length > 0) localPurchases = [...localPurchases, ...storedP];
         }
       } catch (e) {}
+      localExpenses = storageManager._filterNotDeletedExpenses(localExpenses);
 
       // Deduplicate & filter by date
       const allBills = deduplicateBills([

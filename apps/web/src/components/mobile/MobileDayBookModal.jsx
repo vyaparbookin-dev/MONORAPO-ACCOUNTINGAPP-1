@@ -243,7 +243,11 @@ export default function MobileDayBookModal({ isOpen, onClose, onSelectBill }) {
   })();
 
   const fetchDayBook = async () => {
-    setLoading(true);
+    const currentCoId = String(selectedCompany?._id || selectedCompany?.id || (typeof localStorage !== "undefined" && localStorage.getItem("companyId")) || "").trim();
+    const initialLocalExp = currentCoId ? storageManager.getExpenses(currentCoId) : [];
+    if (initialLocalExp.length === 0 && (typeof navigator === "undefined" || navigator.onLine !== false)) {
+      setLoading(true);
+    }
     try {
       let url = `/api/daybook?period=${period}&limit=500`;
       if (startDate && endDate) {
@@ -253,35 +257,24 @@ export default function MobileDayBookModal({ isOpen, onClose, onSelectBill }) {
       }
 
       let data = null;
-      try {
-        const res = await api.get(url);
-        data = res?.data?.data || res?.data || res;
-      } catch (e) {
-        console.warn("Server daybook fetch err, using local data", e);
+      let isLiveDaybook = false;
+      if (typeof navigator === "undefined" || navigator.onLine !== false) {
+        try {
+          const res = await api.get(url);
+          if (res && !res._isOfflineCached) isLiveDaybook = true;
+          data = res?.data?.data || res?.data || res;
+        } catch (e) {
+          console.warn("Server daybook fetch err, using local data", e);
+        }
       }
 
-      const currentCoId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
-
-      // Merge local manual bills from storageManager (ensures offline / recent manual sales ALWAYS show)
-      let localBills = [];
-      try {
+      // Merge local manual bills & expenses from storageManager + IDB
+      let localBills = currentCoId ? storageManager.getBills(currentCoId) : [];
+      let localExpenses = currentCoId ? storageManager.getExpenses(currentCoId) : [];
+      if (currentCoId && localBills.length === 0 && localExpenses.length === 0) {
+        await storageManager.hydrateCompanyFromIdb(currentCoId).catch(() => {});
         localBills = storageManager.getBills(currentCoId);
-      } catch (e) {
-        try {
-          const stored = readLocalJson(["vb_local_manual_bills", "bills", "manual_bills", "sales", "vb_bills"], []);
-          if (Array.isArray(stored)) localBills = stored;
-        } catch (err) {}
-      }
-
-      // Also merge local expenses from storageManager
-      let localExpenses = [];
-      try {
         localExpenses = storageManager.getExpenses(currentCoId);
-      } catch (e) {
-        try {
-          const storedExp = readLocalJson(["vb_local_expenses", "expenses", "local_expenses"], []);
-          if (Array.isArray(storedExp)) localExpenses = storedExp;
-        } catch (err) {}
       }
 
       const now = new Date();
@@ -354,11 +347,13 @@ export default function MobileDayBookModal({ isOpen, onClose, onSelectBill }) {
         }
       });
 
-      // Include all expenses (Operating + Drawings/Ghar Kharch) so that no money spent from drawer is hidden!
-      const serverExpenses = (Array.isArray(data?.expenses) ? data.expenses : [])
-        .filter(e => checkInRange(e.date || e.createdAt));
-      const operatingLocalExpenses = localExpenses
-        .filter(le => checkInRange(le.date || le.createdAt));
+      // Include all expenses (Operating + Drawings/Ghar Kharch) so that no money spent from drawer is hidden, respecting deleted tombstones
+      const serverExpenses = isLiveDaybook && Array.isArray(data?.expenses)
+        ? storageManager._filterNotDeletedExpenses(data.expenses.filter(e => checkInRange(e.date || e.createdAt)))
+        : [];
+      const operatingLocalExpenses = storageManager._filterNotDeletedExpenses(
+        localExpenses.filter(le => checkInRange(le.date || le.createdAt))
+      );
       const mergedExpenses = deduplicateExpenses([...serverExpenses, ...operatingLocalExpenses]);
 
       let localPurchases = [];
