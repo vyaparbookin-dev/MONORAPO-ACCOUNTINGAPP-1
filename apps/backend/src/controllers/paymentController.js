@@ -318,26 +318,41 @@ export const addPaymentEntry = async (req, res) => {
     }
 
     if (mongoParty) {
-      mongoParty.currentBalance = newPartyBal;
-      mongoParty.balance = newPartyBal;
-      mongoParty.updatedAt = new Date();
+      const partyUpdateSet = {
+        currentBalance: newPartyBal,
+        balance: newPartyBal,
+        updatedAt: new Date()
+      };
 
-      // 📞 AI CALLING & PROMISE-TO-PAY SYNC
       if (type === 'received') {
+        if ((mongoParty.isCreditLimitActive || (mongoParty.creditLimit && mongoParty.creditLimit > 0)) && newPartyBal <= (mongoParty.creditLimit || 0)) {
+          partyUpdateSet.creditLimitStatus = "ACTIVE";
+          partyUpdateSet.creditLimitLockedReason = "";
+        }
+        // 📞 AI CALLING & PROMISE-TO-PAY SYNC
         if (req.body.nextFollowUpDate) {
-          mongoParty.nextFollowUpDate = new Date(req.body.nextFollowUpDate);
-          mongoParty.promisedAmount = Number(req.body.promisedAmount || (newPartyBal > 0 ? newPartyBal : 0));
-          mongoParty.followUpNotes = req.body.followUpNotes || notes || "";
-          mongoParty.callStatus = 'promised';
+          partyUpdateSet.nextFollowUpDate = new Date(req.body.nextFollowUpDate);
+          partyUpdateSet.promisedAmount = Number(req.body.promisedAmount || (newPartyBal > 0 ? newPartyBal : 0));
+          partyUpdateSet.followUpNotes = req.body.followUpNotes || notes || "";
+          partyUpdateSet.callStatus = 'promised';
         } else if (newPartyBal <= 0) {
           // Full payment done: clear follow-up date and mark as paid so AI stops calling!
-          mongoParty.nextFollowUpDate = null;
-          mongoParty.promisedAmount = 0;
-          mongoParty.callStatus = 'paid';
+          partyUpdateSet.nextFollowUpDate = null;
+          partyUpdateSet.promisedAmount = 0;
+          partyUpdateSet.callStatus = 'paid';
         }
       }
 
-      await mongoParty.save();
+      Object.assign(mongoParty, partyUpdateSet);
+      // Atomic update avoids Mongoose VersionError on concurrent payment requests
+      const updatedMongoParty = await Party.findByIdAndUpdate(
+        mongoParty._id,
+        { $set: partyUpdateSet },
+        { new: true }
+      );
+      if (updatedMongoParty) {
+        mongoParty = updatedMongoParty;
+      }
     }
 
     party.currentBalance = newPartyBal;
@@ -590,9 +605,16 @@ export const addBulkPaymentEntry = async (req, res) => {
     });
 
     const insertedDocs = await PartyTransaction.insertMany(docsToInsert);
-    mongoParty.currentBalance = (Number(mongoParty.currentBalance) || 0) + netBalanceChange;
-    mongoParty.updatedAt = new Date();
-    await mongoParty.save();
+    const updatedBulkParty = await Party.findByIdAndUpdate(
+      mongoParty._id,
+      { $inc: { currentBalance: netBalanceChange, balance: netBalanceChange }, $set: { updatedAt: new Date() } },
+      { new: true }
+    );
+    if (updatedBulkParty) {
+      mongoParty = updatedBulkParty;
+    } else {
+      mongoParty.currentBalance = (Number(mongoParty.currentBalance) || 0) + netBalanceChange;
+    }
 
     // Async sync to Supabase
     const sbPartyUuid = (party && party.id && String(party.id).includes('-')) ? party.id : null;

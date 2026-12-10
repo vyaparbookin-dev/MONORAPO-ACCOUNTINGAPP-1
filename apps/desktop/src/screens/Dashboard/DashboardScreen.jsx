@@ -85,7 +85,7 @@ export default function DashboardScreen() {
       // Parallel live API calls without artificial 200/500 row truncation
       const [billsRes, expensesRes, invSummaryRes, approvalsRes, purchasesRes, plRes, partiesRes] = await Promise.all([
         api.get("/api/billing?limit=all").catch(() => ({ data: { bills: [] } })),
-        api.get("/api/expenses?limit=all").catch(() => ({ data: { expenses: [] } })),
+        api.get("/api/expenses?limit=all").catch(() => ({ _isOfflineCached: true, data: { expenses: [] } })),
         api.get("/api/inventory/summary").catch(() => ({ data: { summary: {} } })),
         api.get("/api/approvals").catch(() => ({ data: { data: {} } })),
         api.get("/api/purchase?limit=all").catch(() => ({ data: { purchases: [] } })),
@@ -113,8 +113,9 @@ export default function DashboardScreen() {
         const storedExp = localStorage.getItem("vb_local_expenses");
         if (storedExp) localExpenses = JSON.parse(storedExp);
       } catch(e) {}
-      if (!expensesRes?._isOfflineCached && serverExpenses.length > 0) { storageManager.saveExpenses(companyId, serverExpenses); }
-      const expensesData = deduplicateExpenses([...serverExpenses, ...storageManager.getExpenses(companyId), ...localExpenses]);
+      const expensesData = storageManager.mergeExpenses(companyId, serverExpenses, localExpenses, {
+        isLiveServer: Boolean(expensesRes && !expensesRes._isOfflineCached && (Array.isArray(expensesRes.expenses) || Array.isArray(expensesRes.data?.expenses) || Array.isArray(expensesRes.data)))
+      });
 
       // Purchases & COGS Data
       const purData = purchasesRes?.data || purchasesRes || {};

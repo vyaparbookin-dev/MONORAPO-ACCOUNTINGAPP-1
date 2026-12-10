@@ -2464,7 +2464,7 @@ export const listParties = async (req, res) => {
         try {
           const mAllParties = await Party.find(
             { companyId: req.companyId },
-            { _id: 1, name: 1, currentBalance: 1, balance: 1, mobileNumber: 1, alternatePhone: 1, village: 1, city: 1, address: 1, partyType: 1, openingBalanceDate: 1, openingBalance: 1, createdAt: 1, updatedAt: 1, balanceType: 1, isActive: 1, notes: 1 }
+            { _id: 1, companyId: 1, name: 1, currentBalance: 1, balance: 1, mobileNumber: 1, alternatePhone: 1, village: 1, city: 1, address: 1, partyType: 1, openingBalanceDate: 1, openingBalance: 1, createdAt: 1, updatedAt: 1, balanceType: 1, isActive: 1, notes: 1 }
           ).lean();
           const mActive = mAllParties.filter(mp => mp.isActive !== false);
           const mInactiveIds = new Set(mAllParties.filter(mp => mp.isActive === false).map(mp => mongoIdToUuid(mp._id)));
@@ -2523,7 +2523,7 @@ export const listParties = async (req, res) => {
               currentBalance: bal,
               balance: bal
             });
-            syncPartyToSupabase(mp).catch(() => {});
+            syncPartyToSupabase(mp, req.companyId).catch(() => {});
           }
         } catch (mErr) {
           console.warn("[listParties] Mongo enrichment note:", mErr.message);

@@ -62,15 +62,19 @@ const syntheticOfflineFallback = (req, url) => {
     );
   }
   if (req.destination === 'style' || url.pathname.endsWith('.css')) {
-    return new Response('/* offline fallback css */', {
+    return new Response('/* offline fallback css unavailable */', {
+      status: 503,
+      statusText: 'Service Unavailable',
       headers: { 'Content-Type': 'text/css' }
     });
   }
-  if (req.destination === 'script' || url.pathname.endsWith('.js')) {
-    return new Response(
-      'console.warn("VyaparBook [Offline]: Asset deferred:", ' + JSON.stringify(url.pathname) + '); export default function DeferredChunk(){ return null; };',
-      { headers: { 'Content-Type': 'application/javascript' } }
-    );
+  if (req.destination === 'script' || /\.(m?js)(\?|$)/i.test(url.pathname)) {
+    // Return 503 (never 200 return null) so safeLazy & chunk recovery handlers detect failure cleanly
+    return new Response('console.warn("VyaparBook [Offline]: Script chunk unavailable:", ' + JSON.stringify(url.pathname) + ');', {
+      status: 503,
+      statusText: 'Service Unavailable',
+      headers: { 'Content-Type': 'application/javascript' }
+    });
   }
   return new Response('Asset Unavailable Offline', {
     status: 503,
@@ -136,15 +140,26 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 3. Content-Hashed Vite Assets (`/assets/...`): Cache-First with Network fallback
+  // 3. Content-Hashed Vite Assets (`/assets/...`): Cache-First with strict MIME check (prevents Vercel HTML rewrite poisoning!)
   const isHashedAsset = url.origin === self.location.origin && url.pathname.startsWith('/assets/');
+  const isScriptOrStyle = /\.(m?js|css)(\?|$)/i.test(url.pathname);
   if (isHashedAsset) {
     event.respondWith(
       (async () => {
         const cached = await caches.match(req);
-        if (cached) return cached;
+        if (cached) {
+          const cachedType = (cached.headers.get('content-type') || '').toLowerCase();
+          if (!(isScriptOrStyle && cachedType.includes('text/html'))) {
+            return cached;
+          }
+          caches.open(CACHE_NAME).then((c) => c.delete(req)).catch(() => {});
+        }
         try {
           const networkResponse = await fetch(req);
+          const netType = (networkResponse?.headers?.get('content-type') || '').toLowerCase();
+          if (isScriptOrStyle && netType.includes('text/html')) {
+            return new Response('Chunk superseded by new deploy', { status: 503, statusText: 'Chunk Outdated' });
+          }
           if (networkResponse && networkResponse.status === 200 && networkResponse.type !== 'opaque') {
             const clone = networkResponse.clone();
             caches.open(CACHE_NAME).then((cache) => cache.put(req, clone)).catch(() => {});
@@ -163,6 +178,10 @@ self.addEventListener('fetch', (event) => {
     (async () => {
       try {
         const networkResponse = await fetch(req);
+        const netType = (networkResponse?.headers?.get('content-type') || '').toLowerCase();
+        if (isScriptOrStyle && netType.includes('text/html')) {
+          return new Response('Script unavailable', { status: 503, statusText: 'Chunk Outdated' });
+        }
         if (networkResponse && networkResponse.status === 200 && networkResponse.type !== 'opaque') {
           const clone = networkResponse.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(req, clone)).catch(() => {});
@@ -170,7 +189,12 @@ self.addEventListener('fetch', (event) => {
         return networkResponse;
       } catch (err) {
         const cached = await caches.match(req);
-        if (cached) return cached;
+        if (cached) {
+          const cachedType = (cached.headers.get('content-type') || '').toLowerCase();
+          if (!(isScriptOrStyle && cachedType.includes('text/html'))) {
+            return cached;
+          }
+        }
         return syntheticOfflineFallback(req, url);
       }
     })()

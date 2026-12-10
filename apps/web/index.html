@@ -15,23 +15,72 @@
   <body class="bg-[#F8FAFC] text-[#0F172A]">
     <div id="root"></div>
     <script>
-      // Global Dynamic Import / Chunk Failure Auto-Reload Protection (Online-only to avoid offline reload loops)
-      window.addEventListener('vite:preloadError', (event) => {
-        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-        console.warn('⚡ [Vite Chunk Sync] New application version detected, reloading latest assets...');
-        window.location.reload();
-      });
-      window.addEventListener('error', (e) => {
-        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
-        if (e && (e.message?.includes('Failed to fetch dynamically imported module') || e.message?.includes('Expected a JavaScript-or-Wasm module script') || e.message?.includes('text/html'))) {
-          const reloadKey = 'vb_chunk_reload_' + (window.location.pathname || 'root');
-          if (!sessionStorage.getItem(reloadKey)) {
-            sessionStorage.setItem(reloadKey, '1');
-            console.warn('⚡ [Chunk Recovery] Stale chunk MIME mismatch detected, refreshing now...');
-            window.location.reload();
+      // Global Dynamic Import / Chunk Failure Auto-Recovery + Blank-Screen Watchdog
+      (function () {
+        var clearCachesAndReload = function (reason) {
+          if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+          var reloadKey = 'vb_chunk_reload_v2_' + (window.location.pathname || 'root');
+          if (sessionStorage.getItem(reloadKey)) return;
+          sessionStorage.setItem(reloadKey, '1');
+          console.warn('⚡ [Auto Recovery]', reason);
+          var done = function () { window.location.reload(); };
+          if ('caches' in window) {
+            caches.keys().then(function (names) {
+              return Promise.all(names.map(function (n) { return caches.delete(n); }));
+            }).then(done).catch(done);
+          } else {
+            done();
           }
-        }
-      });
+        };
+
+        window.__vbHardResetApp = function () {
+          try { sessionStorage.clear(); } catch (e) {}
+          var reloadNow = function () { window.location.reload(); };
+          var tasks = [];
+          if ('caches' in window) {
+            tasks.push(caches.keys().then(function (names) { return Promise.all(names.map(function (n) { return caches.delete(n); })); }).catch(function () {}));
+          }
+          if ('serviceWorker' in navigator) {
+            tasks.push(navigator.serviceWorker.getRegistrations().then(function (regs) { return Promise.all(regs.map(function (r) { return r.unregister(); })); }).catch(function () {}));
+          }
+          Promise.all(tasks).then(reloadNow).catch(reloadNow);
+        };
+
+        window.addEventListener('vite:preloadError', function () {
+          clearCachesAndReload('vite:preloadError');
+        });
+        window.addEventListener('error', function (e) {
+          var msg = (e && e.message) ? String(e.message) : '';
+          var targetSrc = (e && e.target && e.target.src) ? String(e.target.src) : '';
+          if (
+            msg.indexOf('Failed to fetch dynamically imported module') !== -1 ||
+            msg.indexOf('Expected a JavaScript-or-Wasm module script') !== -1 ||
+            msg.indexOf('Importing a module script failed') !== -1 ||
+            msg.indexOf('text/html') !== -1 ||
+            targetSrc.indexOf('/assets/') !== -1
+          ) {
+            clearCachesAndReload(msg || targetSrc);
+          }
+        }, true);
+        window.addEventListener('unhandledrejection', function (e) {
+          var msg = (e && e.reason && (e.reason.message || String(e.reason))) || '';
+          if (
+            msg.indexOf('Failed to fetch dynamically imported module') !== -1 ||
+            msg.indexOf('Importing a module script failed') !== -1 ||
+            msg.indexOf('Expected a JavaScript-or-Wasm module script') !== -1
+          ) {
+            clearCachesAndReload(msg);
+          }
+        });
+
+        // Blank-screen watchdog: if React fails to mount anything inside #root within 7s, show one-tap recovery UI
+        setTimeout(function () {
+          var root = document.getElementById('root');
+          if (root && root.childElementCount === 0) {
+            root.innerHTML = '<div style="font-family:sans-serif;min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#f8fafc;color:#0f172a;text-align:center"><div style="max-width:380px;background:#fff;padding:28px;border-radius:20px;box-shadow:0 10px 30px rgba(0,0,0,.08);border:1px solid #e2e8f0"><div style="font-size:36px;margin-bottom:10px">⚡</div><h2 style="font-size:18px;font-weight:800;margin:0 0 8px">VyaparBook नया अपडेट लोड कर रहा है</h2><p style="font-size:13px;color:#475569;margin:0 0 18px;line-height:1.5">पुराना ब्राउज़र कैश क्लियर करके ऐप दोबारा चालू करने के लिए नीचे बटन दबाएं (आपका सारा डेटा सुरक्षित है):</p><button onclick="window.__vbHardResetApp()" style="width:100%;padding:12px 16px;border-radius:12px;border:none;background:#4338ca;color:#fff;font-weight:800;font-size:14px;cursor:pointer">🔄 कैश साफ़ करके ऐप खोलें</button></div></div>';
+          }
+        }, 7000);
+      })();
     </script>
     <script type="module" src="/src/index.jsx"></script>
     <script>

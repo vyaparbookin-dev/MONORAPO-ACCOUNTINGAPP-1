@@ -41,6 +41,11 @@ export function mongoIdToUuid(mongoId) {
   return [p1, p2, p3, p4, p5].join('-');
 }
 
+export function resolveCompanyUuid(doc, fallbackCompanyId = null) {
+  const raw = doc?.companyId || doc?.company_id || fallbackCompanyId;
+  return raw ? mongoIdToUuid(raw) : null;
+}
+
 /**
  * Dual-write / Upsert a Sales Bill to Supabase
  */
@@ -48,6 +53,8 @@ export const syncBillToSupabase = async (bill) => {
   if (!supabase || !bill || !bill.billNumber) return;
 
   try {
+    const coUuid = resolveCompanyUuid(bill);
+    if (!coUuid) return;
     const bUuid = mongoIdToUuid(bill._id || bill.id);
     const finalAmt = Number(bill.totalAmount || bill.finalAmount || bill.total || 0);
     const subTot = Number(bill.total || (finalAmt - Number(bill.tax || 0)));
@@ -55,7 +62,7 @@ export const syncBillToSupabase = async (bill) => {
 
     const payload = {
       id: bUuid,
-      company_id: mongoIdToUuid(bill.companyId),
+      company_id: coUuid,
       party_id: partyUuid,
       bill_number: bill.billNumber,
       customer_name: bill.customerName || "काउंटर नकद ग्राहक",
@@ -148,9 +155,11 @@ export const syncBillPhotoToSupabase = async (billNumberOrId, imageUrl) => {
 /**
  * Sync Party to Supabase
  */
-export const syncPartyToSupabase = async (party) => {
+export const syncPartyToSupabase = async (party, fallbackCompanyId = null) => {
   if (!supabase || !party || !party.name) return;
   try {
+    const coUuid = resolveCompanyUuid(party, fallbackCompanyId);
+    if (!coUuid) return;
     const pUuid = mongoIdToUuid(party._id || party.id);
     const rawOpDate = party.openingBalanceDate ? new Date(party.openingBalanceDate) : null;
     const validOpYmd = rawOpDate && !isNaN(rawOpDate.getTime()) ? rawOpDate.toISOString().split("T")[0] : "";
@@ -165,7 +174,7 @@ export const syncPartyToSupabase = async (party) => {
 
     const partyPayload = {
       id: pUuid,
-      company_id: mongoIdToUuid(party.companyId),
+      company_id: coUuid,
       name: party.name,
       party_type: (party.type === 'supplier' || party.partyType === 'supplier') ? 'supplier' : 'customer',
       mobile_number: party.mobileNumber || party.phone || "",
@@ -199,7 +208,8 @@ export const syncPartyTxToSupabase = async (tx, explicitPartyUuid, previousDate,
     const rawPartyId = explicitPartyUuid || tx.partyId;
     const isPartyUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(rawPartyId));
     const pUuid = isPartyUuid ? String(rawPartyId) : mongoIdToUuid(rawPartyId);
-    const coUuid = mongoIdToUuid(tx.companyId);
+    const coUuid = resolveCompanyUuid(tx);
+    if (!coUuid) return;
     const txDate = tx.date ? new Date(tx.date).toISOString() : new Date().toISOString();
     const deb = Number(tx.debit || 0);
     const cred = Number(tx.credit || 0);
@@ -351,9 +361,11 @@ export const syncExpenseToSupabase = async (expense) => {
     const cleanDesc = (expense.description || expense.notes || '').replace(/\[VB_META:[^\]]+\]\s*/g, '').trim();
     const encodedDescription = `[VB_META:${JSON.stringify(meta)}] ${cleanDesc}`.trim();
 
+    const coUuid = resolveCompanyUuid(expense);
+    if (!coUuid) return;
     const payload = {
       id: eUuid,
-      company_id: mongoIdToUuid(expense.companyId),
+      company_id: coUuid,
       title: expense.title || "खर्च",
       amount: Number(expense.amount || 0),
       category: expense.category || "General",
@@ -377,11 +389,13 @@ export const syncExpenseToSupabase = async (expense) => {
 export const syncStaffToSupabase = async (staff) => {
   if (!supabase || !staff || !staff.name) return;
   try {
+    const coUuid = resolveCompanyUuid(staff);
+    if (!coUuid) return;
     const eUuid = mongoIdToUuid(staff._id || staff.id);
     const wageVal = Number(staff.dailyRate || staff.wageAmount || staff.salary || 0);
     const payload = {
       id: eUuid,
-      company_id: mongoIdToUuid(staff.companyId),
+      company_id: coUuid,
       full_name: staff.name || staff.fullName || "Staff Member",
       phone_number: staff.mobileNumber || staff.phone || "",
       designation: staff.position || staff.role || "Staff",
@@ -566,6 +580,7 @@ const mapProductToSupabasePayload = (product) => ({
 export const syncProductToSupabase = async (product) => {
   if (!supabase || !product || !product.name) return;
   try {
+    if (!resolveCompanyUuid(product)) return;
     const payload = mapProductToSupabasePayload(product);
     const { error } = await supabase.from("products").upsert(payload, { onConflict: "id" });
     if (error) console.warn("[Supabase Sync] Product sync error:", error.message);
@@ -616,6 +631,8 @@ export const syncProductDeleteToSupabase = async (productId) => {
 export const syncQuotationToSupabase = async (quotation) => {
   if (!supabase || !quotation) return;
   try {
+    const coUuid = resolveCompanyUuid(quotation);
+    if (!coUuid) return;
     const qUuid = mongoIdToUuid(quotation._id || quotation.id || quotation.quotationNumber);
     const meta = {
       mongoId: quotation._id ? String(quotation._id) : undefined,
@@ -635,7 +652,7 @@ export const syncQuotationToSupabase = async (quotation) => {
 
     const payload = {
       id: qUuid,
-      company_id: mongoIdToUuid(quotation.companyId),
+      company_id: coUuid,
       party_id: quotation.partyId ? mongoIdToUuid(quotation.partyId) : null,
       quotation_number: quotation.quotationNumber || ("QUO-" + qUuid.slice(0, 8)),
       date: quotation.date ? new Date(quotation.date).toISOString() : (quotation.createdAt ? new Date(quotation.createdAt).toISOString() : new Date().toISOString()),
