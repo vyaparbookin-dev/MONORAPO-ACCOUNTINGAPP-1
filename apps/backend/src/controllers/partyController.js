@@ -11,6 +11,7 @@ import { getPartiesFromSupabase, getPartyByIdFromSupabase, getPartyTransactionsF
 export { getPartyByIdFromSupabase };
 import { supabase } from "../config/supabase.js";
 import { getPrimaryDocumentPhone, getEffectiveCompanyContacts, normalizeOfficeContacts } from "../utils/companyContacts.js";
+import { dispatchLiveCallToDealClose } from "../services/dealcloseCallBridge.js";
 
 export const createParty = async (req, res) => {
   try {
@@ -2892,10 +2893,22 @@ export const triggerPartyAiCall = async (req, res) => {
       aiScript = `नमस्ते ${party.name || "जी"}! मैं ${shopName} की ओर से AI असिस्टेंट बोल रहा हूँ। आपके खाते से संबंधित जानकारी व नए ऑर्डर के लिए संपर्क किया गया है। धन्यवाद!`;
     }
 
-    const { callStatus, nextFollowUpDate, followUpNotes, promisedAmount } = req.body || {};
+    const { callStatus, nextFollowUpDate, followUpNotes, promisedAmount, mode } = req.body || {};
+
+    const bridge = await dispatchLiveCallToDealClose({
+      phone,
+      name: party.name,
+      partyId: String(party._id),
+      contactType: isSupplier ? "supplier" : (bal > 0 ? "udhar" : "customer"),
+      dueAmount: bal > 0 && !isSupplier ? absBal : 0,
+      totalAmount: absBal,
+      customGoal: aiScript,
+      notes: followUpNotes || aiScript,
+      mode: mode || "platform"
+    });
 
     party.lastCalledAt = new Date();
-    party.callStatus = callStatus || (nextFollowUpDate ? "promised" : "called");
+    party.callStatus = callStatus || (nextFollowUpDate ? "promised" : (bridge.dispatched ? "dialing" : "called"));
     if (nextFollowUpDate) {
       party.nextFollowUpDate = new Date(nextFollowUpDate);
     }
@@ -2904,14 +2917,19 @@ export const triggerPartyAiCall = async (req, res) => {
     }
     party.followUpNotes = followUpNotes !== undefined && String(followUpNotes).trim()
       ? String(followUpNotes).trim()
-      : `🤖 AI कॉल लॉग (${new Date().toLocaleDateString("hi-IN")}): शेष ₹${absBal.toLocaleString("en-IN")}`;
+      : `${bridge.dispatched ? `☁️ Live AI Call (${bridge.carrier})` : "🤖 AI Script Logged"} (${new Date().toLocaleDateString("hi-IN")}): शेष ₹${absBal.toLocaleString("en-IN")}`;
     party.updatedAt = new Date();
 
     await party.save();
 
     res.status(200).json({
       success: true,
-      message: "🤖 AI फॉलो-अप कॉल लॉग सफलतापूर्वक सुरक्षित हो गया!",
+      liveCallDispatched: bridge.dispatched,
+      carrier: bridge.carrier,
+      callId: bridge.callId || null,
+      message: bridge.dispatched
+        ? `📞 Live AI Call initiated via ${bridge.carrier} to ${party.name}!`
+        : `⚠️ Call log saved; live call abhi nahi lagi (${bridge.message})`,
       aiScript,
       party
     });

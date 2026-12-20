@@ -15,11 +15,34 @@ import {
   syncPartyTxToSupabase,
   awaitDualWrite
 } from '../services/supabaseSyncService.js';
-import {
-  getQuotationsFromSupabase,
-  getQuotationByIdFromSupabase
-} from '../services/supabaseReadService.js';
+import { getQuotationsFromSupabase, getQuotationByIdFromSupabase } from '../services/supabaseReadService.js';
 import { formatCompanyContactsWhatsApp, getCompanyBrandInfo } from '../utils/companyContacts.js';
+import { uploadBillImage } from '../services/storageService.js';
+import { dispatchLiveCallToDealClose } from '../services/dealcloseCallBridge.js';
+
+const resolveUploadedQuotationImages = async (rawImages, companyId) => {
+  if (!Array.isArray(rawImages)) return [];
+  const unique = Array.from(new Set(rawImages.map((u) => String(u || '').trim()).filter(Boolean))).slice(0, 6);
+  const out = [];
+  for (let i = 0; i < unique.length; i++) {
+    const val = unique[i];
+    if (val.startsWith('data:')) {
+      try {
+        const up = await uploadBillImage({
+          fileData: val,
+          fileName: `quotation_${Date.now()}_${i}.jpg`,
+          companyId: String(companyId || 'common'),
+        });
+        out.push(up?.url || val);
+      } catch (e) {
+        out.push(val);
+      }
+    } else {
+      out.push(val);
+    }
+  }
+  return Array.from(new Set(out.filter(Boolean)));
+};
 
 // Helper to generate next quotation number
 const getNextQuotationNumber = async (companyId) => {
@@ -56,6 +79,9 @@ export const createQuotation = async (req, res) => {
       payload.customerName = payload.partyName || 'अनाम / नकद ग्राहक';
     } else {
       payload.customerName = String(payload.customerName).trim();
+    }
+    if (Array.isArray(payload.quotationImages) && payload.quotationImages.length > 0) {
+      payload.quotationImages = await resolveUploadedQuotationImages(payload.quotationImages, companyId);
     }
 
     const quotation = new Quotation(payload);
@@ -123,6 +149,9 @@ export const updateQuotation = async (req, res) => {
     }
     if (updateData.customerName !== undefined && !String(updateData.customerName || '').trim()) {
       updateData.customerName = 'अनाम / नकद ग्राहक';
+    }
+    if (Array.isArray(updateData.quotationImages)) {
+      updateData.quotationImages = await resolveUploadedQuotationImages(updateData.quotationImages, req.companyId);
     }
     const quotation = await Quotation.findOneAndUpdate(
       { _id: req.params.id, companyId: req.companyId, isDeleted: false },
@@ -402,17 +431,39 @@ export const triggerAiFollowUpCall = async (req, res) => {
 
     const aiScript = `नमस्ते ${quotation.customerName || 'सर'}! मैं ${shopName} से बोल रहा हूँ। आपने कोटेशन #${quotation.quotationNumber} (कुल राशि ₹${Number(quotation.totalAmount).toLocaleString('en-IN')}) बनवाया था। क्या आपको इस सामान की डिलीवरी कब चाहिए और क्या कोई विशेष सहायता या डिस्काउंट की आवश्यकता है?`;
 
+    const itemSummary = Array.isArray(quotation.items)
+      ? quotation.items.map(i => `${i.name || 'आइटम'} (${i.quantity || 1})`).join(', ')
+      : '';
+
+    const bridge = await dispatchLiveCallToDealClose({
+      phone: targetPhone,
+      name: quotation.customerName || 'Customer',
+      partyId: quotation.partyId ? String(quotation.partyId) : null,
+      quotationId: String(quotation._id),
+      quotationNumber: quotation.quotationNumber || '',
+      contactType: 'quotation',
+      totalAmount: Number(quotation.totalAmount || 0),
+      demandDetails: itemSummary,
+      customGoal: aiScript,
+      notes: quotation.notes || aiScript,
+      mode: req.body?.mode || 'platform'
+    });
+
     // Log the AI Call in quotation follow-up logs
-    quotation.aiCallStatus = "COMPLETED";
-    quotation.aiCallSummary = `AI ऑटोमेटेड वॉइस फॉलो-अप: कोटेशन #${quotation.quotationNumber} पर संपर्क का प्रयास।`;
+    quotation.aiCallStatus = bridge.dispatched ? "QUEUED" : "PENDING";
+    quotation.aiCallSummary = bridge.dispatched
+      ? `☁️ Live AI Follow-up (${bridge.carrier}): कोटेशन #${quotation.quotationNumber} पर कॉल शुरू।`
+      : `AI कोटेशन स्क्रिप्ट तैयार (Live carrier pending: ${bridge.message})`;
     quotation.followUpStatus = quotation.followUpStatus === "CONVERTED" ? "CONVERTED" : "INTERESTED";
     quotation.followUpLogs = quotation.followUpLogs || [];
     quotation.followUpLogs.push({
       calledAt: new Date(),
-      calledBy: "🤖 AI वॉइस असिस्टेंट",
+      calledBy: bridge.dispatched ? `☁️ DealClose AI (${bridge.carrier})` : "🤖 AI वॉइस असिस्टेंट",
       callType: "AI_VOICE",
-      summary: "AI ने ग्राहक से कोटेशन के संदर्भ में बात की और फॉलो-अप दर्ज किया।",
-      customerResponse: "ग्राहक ने प्रस्ताव देखा और शीघ्र ऑर्डर देने की बात कही।",
+      summary: bridge.dispatched
+        ? `Live AI Call (${bridge.carrier}) कोटेशन #${quotation.quotationNumber} के लिए शुरू की गई।`
+        : `AI स्क्रिप्ट लॉग हुई (${bridge.message})`,
+      customerResponse: bridge.dispatched ? "Live call connected / queued." : "Pending Plivo/SIM carrier.",
       nextFollowUpDate: quotation.followUpDate || new Date(Date.now() + 2 * 24 * 60 * 60 * 1000)
     });
 
@@ -421,7 +472,12 @@ export const triggerAiFollowUpCall = async (req, res) => {
 
     res.status(200).json({
       success: true,
-      message: "🤖 AI फॉलो-अप कॉल सफलतापूर्वक प्रोसेस हो गई और कोटेशन में नोट दर्ज हो गया!",
+      liveCallDispatched: bridge.dispatched,
+      carrier: bridge.carrier,
+      callId: bridge.callId || null,
+      message: bridge.dispatched
+        ? `📞 Live AI Call initiated via ${bridge.carrier} for Quotation #${quotation.quotationNumber}!`
+        : `⚠️ Quotation note saved; live call pending (${bridge.message})`,
       aiScript,
       data: quotation
     });
