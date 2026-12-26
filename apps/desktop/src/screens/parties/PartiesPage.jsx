@@ -5,6 +5,7 @@ import api from '../../services/api';
 import { Plus, Search, User, Phone, Edit, Trash2, Calendar, DollarSign, X, CreditCard, FileText, Printer, Share2, Image as ImageIcon, Eye, UploadCloud, CheckCircle2, Download, FileSpreadsheet, Upload, AlertCircle, MapPin, RotateCcw, Filter, ArrowLeft, Copy, Check, MessageSquare, RefreshCw, ChevronLeft, ChevronRight, DownloadCloud, Layers, Camera, QrCode, Send, Clock, Mic, Bot, Volume2 } from 'lucide-react';
 import { syncQueue, formatCompanyContactsWhatsApp } from "@repo/shared";
 import CreditLimitHubModal from '../../components/modals/CreditLimitHubModal';
+import TradeContactTaggerModal from '../../components/modals/TradeContactTaggerModal';
 import { getWebSafeImageUrl, compressImageFile, isPdfUrl } from '../../utils/photoStorage';
 import { storageManager, normalizePartyKey } from '../../services/storageManager';
 import { useCompany } from '../../contexts/CompanyContext';
@@ -1072,6 +1073,7 @@ export default function PartiesPage() {
 
   // Bulk Import Excel Modal State
   const [showBulkImportModal, setShowBulkImportModal] = useState(false);
+  const [showTradeTaggerModal, setShowTradeTaggerModal] = useState(false);
   const [bulkPartiesList, setBulkPartiesList] = useState([]);
   const [bulkImportLoading, setBulkImportLoading] = useState(false);
   const [bulkImportFileName, setBulkImportFileName] = useState('');
@@ -4548,6 +4550,13 @@ export default function PartiesPage() {
           </div>
           <div className="flex items-center gap-2 flex-wrap">
             <button 
+              onClick={() => setShowTradeTaggerModal(true)} 
+              className="bg-amber-600 hover:bg-amber-700 text-white px-3.5 py-2.5 rounded-xl font-bold flex items-center gap-1.5 cursor-pointer shadow-md transition text-xs sm:text-sm"
+              title="Phonebook ya Parties se 1-Tap Plumber/Painter/Mistri tag karein"
+            >
+              <Phone size={17} /> 📱 1-Tap Mistri/Contact Tagger
+            </button>
+            <button 
               onClick={() => setShowBulkImportModal(true)} 
               className="bg-teal-600 hover:bg-teal-700 text-white px-3.5 py-2.5 rounded-xl font-bold flex items-center gap-1.5 cursor-pointer shadow-md transition text-xs sm:text-sm"
               title="Excel से देनदार व लेनदार पार्टियां एक साथ बल्क में जोड़ें"
@@ -7369,6 +7378,13 @@ export default function PartiesPage() {
             </div>
           </div>
         )}
+
+      <TradeContactTaggerModal
+        isOpen={showTradeTaggerModal}
+        onClose={() => setShowTradeTaggerModal(false)}
+        onSaved={() => fetchParties()}
+        existingParties={parties}
+      />
     </>
   );
 }

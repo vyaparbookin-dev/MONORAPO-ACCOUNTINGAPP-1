@@ -2,6 +2,7 @@ import express from "express";
 import {
   createParty,
   bulkCreateParties,
+  bulkTagTradeContacts,
   listParties,
   getPartyById,
   updateParty,
@@ -29,6 +30,7 @@ router.use(protect);
 router.use(requireCompany);
 
 router.post("/bulk-create", bulkCreateParties);
+router.post("/bulk-trade-tag", bulkTagTradeContacts);
 router.post("/", createParty);
 router.get("/", listParties);
 router.post("/attach-image", attachPartyTransactionImage);

@@ -277,6 +277,121 @@ export const bulkCreateParties = async (req, res) => {
   }
 };
 
+const VALID_PARTY_CATEGORIES = new Set([
+  "customer", "supplier", "painter", "plumber", "contractor",
+  "transporter", "electrician", "carpenter", "mason", "architect",
+  "b2b", "lead", "other"
+]);
+
+/**
+ * @desc    1-Tap Bulk Trade/Contact Tagger (Phonebook / Existing Parties -> VyaparBook + DealClose Contacts)
+ * @route   POST /api/party/bulk-trade-tag
+ * @access  Private
+ */
+export const bulkTagTradeContacts = async (req, res) => {
+  try {
+    if (!req.companyId) {
+      return res.status(400).json({ success: false, message: "Company ID is missing" });
+    }
+
+    const { contacts } = req.body;
+    if (!Array.isArray(contacts) || contacts.length === 0) {
+      return res.status(400).json({ success: false, error: "Koi contacts nahi mile" });
+    }
+
+    let createdCount = 0;
+    let updatedCount = 0;
+    let skippedCount = 0;
+    const processedParties = [];
+
+    for (const item of contacts) {
+      const digits = String(item.phone || item.mobileNumber || "").replace(/\D/g, "");
+      const cleanPhone = digits.length >= 10 ? digits.slice(-10) : digits;
+      const cleanName = String(item.name || "Contact").trim();
+      const rawRole = String(item.role_id || item.contactCategory || "customer").trim().toLowerCase().replace(/\s+/g, "_");
+      const category = VALID_PARTY_CATEGORIES.has(rawRole) ? rawRole : "other";
+      const notes = String(item.notes || "").trim();
+
+      if (!cleanPhone && !cleanName) {
+        skippedCount++;
+        continue;
+      }
+
+      let partyDoc = null;
+      if (cleanPhone) {
+        partyDoc = await Party.findOne({ companyId: req.companyId, mobileNumber: cleanPhone, isActive: true });
+      }
+      if (!partyDoc && cleanName) {
+        partyDoc = await Party.findOne({
+          companyId: req.companyId,
+          name: new RegExp(`^${cleanName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i"),
+          isActive: true
+        });
+      }
+
+      if (partyDoc) {
+        partyDoc.contactCategory = category;
+        partyDoc.profession = rawRole;
+        if (notes) partyDoc.notes = notes;
+        if (!partyDoc.mobileNumber && cleanPhone) partyDoc.mobileNumber = cleanPhone;
+        partyDoc.updatedAt = new Date();
+        await partyDoc.save();
+        updatedCount++;
+      } else {
+        partyDoc = await Party.create({
+          name: cleanName,
+          mobileNumber: cleanPhone,
+          address: "Local",
+          partyType: rawRole === "supplier" ? "supplier" : "customer",
+          contactCategory: category,
+          profession: rawRole,
+          notes,
+          openingBalance: 0,
+          currentBalance: 0,
+          companyId: req.companyId,
+          isActive: true
+        });
+        createdCount++;
+      }
+
+      try {
+        await syncPartyToSupabase(partyDoc, req.companyId);
+      } catch (_) {}
+
+      processedParties.push(partyDoc);
+    }
+
+    if (processedParties.length > 0) {
+      syncEventToDealClose({
+        eventType: "bulk_parties",
+        records: processedParties.map((p) => ({
+          eventType: "party_created",
+          partyId: String(p._id),
+          name: p.name,
+          phone: p.mobileNumber || "",
+          partyType: p.partyType || "customer",
+          contactCategory: p.contactCategory || "customer",
+          profession: p.profession || "",
+          notes: p.notes || "",
+          currentBalance: Number(p.currentBalance || 0)
+        }))
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      createdCount,
+      updatedCount,
+      skippedCount,
+      totalProcessed: processedParties.length,
+      parties: processedParties,
+      message: `✅ ${createdCount} naye add + ${updatedCount} update hue (VyaparBook + DealClose Contacts synced!)`
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, error: error.message });
+  }
+};
+
 /**
  * @desc    Get quick summary for a party (last purchase date and amount)
  * @route   GET /api/parties/:id/quick-summary
