@@ -81,8 +81,11 @@ import WealthTrackerExportModal from "../../components/wealth_tracker/WealthTrac
 import MobileSavingsModal, { processAutoSavingsDebits } from "../../components/mobile/MobileSavingsModal";
 import MobileBankCCModal from "../../components/mobile/MobileBankCCModal";
 import MobileQuotationModal from "../../components/mobile/MobileQuotationModal";
+import MobileCrmLeadsModal from "../../components/mobile/MobileCrmLeadsModal";
 import UdharOtpVerificationModal from "../../components/modals/UdharOtpVerificationModal";
 import CreditLimitHubModal from "../../components/modals/CreditLimitHubModal";
+import TradeContactTaggerModal from "../../components/modals/TradeContactTaggerModal";
+import AiCallCommandModal from "../../components/modals/AiCallCommandModal";
 import { deduplicateExpenses } from "../../utils/deduplicateExpenses";
 import { deduplicateBills } from "../../utils/deduplicateBills";
 import { speakUpiPayment, playPaymentChime } from "../../utils/soundBox";
@@ -167,12 +170,17 @@ class MobileErrorBoundary extends React.Component {
           <div className="flex flex-col gap-2.5 w-full max-w-xs">
             <button
               onClick={() => {
-                sessionStorage.clear();
-                window.location.reload();
+                try {
+                  sessionStorage.removeItem("mobile_show_gharkharch_ledger");
+                  sessionStorage.removeItem("mobile_show_gharkharch_entry");
+                  localStorage.removeItem("mobile_active_report");
+                  window.dispatchEvent(new CustomEvent("vb-reset-mobile-modals"));
+                } catch (e) {}
+                this.setState({ hasError: false, error: null });
               }}
               className="w-full py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-xs rounded-xl shadow-md transition cursor-pointer"
             >
-              🔄 रीलोड करें (Reload App)
+              🏠 डैशबोर्ड पर वापस जाएं (Back to Dashboard)
             </button>
             <button
               onClick={() => {
@@ -181,6 +189,15 @@ class MobileErrorBoundary extends React.Component {
               className="w-full py-3 bg-white border border-slate-300 text-slate-700 font-extrabold text-xs rounded-xl hover:bg-slate-100 transition cursor-pointer"
             >
               ⚡ पुनः प्रयास करें (Retry)
+            </button>
+            <button
+              onClick={() => {
+                sessionStorage.clear();
+                window.location.reload();
+              }}
+              className="w-full py-2.5 bg-slate-200 hover:bg-slate-300 text-slate-700 font-extrabold text-xs rounded-xl transition cursor-pointer"
+            >
+              🔄 रीलोड करें (Reload App)
             </button>
             <button
               onClick={() => {
@@ -477,6 +494,8 @@ function MobileVyaparAppContent() {
   const [udharOtpThreshold, setUdharOtpThreshold] = useState(500);
   const [isUdharProtectionChecked, setIsUdharProtectionChecked] = useState(false);
   const [showCreditLimitHub, setShowCreditLimitHub] = useState(false);
+  const [showTradeTaggerModal, setShowTradeTaggerModal] = useState(false);
+  const [showAiCallCommandModal, setShowAiCallCommandModal] = useState(false);
   const [bypassCreditLock, setBypassCreditLock] = useState(false);
 
   // ⚡ Direct Lump-Sum Amount Bill & Site Tagging States
@@ -558,6 +577,9 @@ function MobileVyaparAppContent() {
     return Array.isArray(queue) ? queue.length : 0;
   });
   const [isSyncingPartyTxs, setIsSyncingPartyTxs] = useState(false);
+  const [isManualSyncing, setIsManualSyncing] = useState(false);
+  const [syncFailedCount, setSyncFailedCount] = useState(0);
+  const isSyncQueueRunningRef = useRef(false);
 
   const enqueueOfflineSync = (action) => {
     try {
@@ -778,8 +800,16 @@ function MobileVyaparAppContent() {
     }
   };
 
-  const processOfflineSyncQueue = async () => {
-    if (typeof navigator !== 'undefined' && !navigator.onLine) return;
+  const processOfflineSyncQueue = async (isManual = false) => {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      if (isManual) alert("📶 इंटरनेट बंद है! कृपया इंटरनेट चालू करके दोबारा कोशिश करें।");
+      return;
+    }
+    if (isSyncQueueRunningRef.current) return;
+    isSyncQueueRunningRef.current = true;
+    if (isManual) setIsManualSyncing(true);
+    let syncedThisRun = 0;
+    let failedThisRun = 0;
     try {
       const stored = readLocalJson(["vb_offline_sync_queue", "sync_queue"], []);
       const queue = Array.isArray(stored) ? stored : [];
@@ -793,6 +823,7 @@ function MobileVyaparAppContent() {
         const deletedIdsForSync = storageManager._getDeletedIdsSet();
         const currentCoIdForSync = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "default").trim();
         for (const action of queue) {
+          if (!action || typeof action !== "object") continue;
           try {
             const actionMethod = String(action.method || (String(action.type || '').startsWith('CREATE_') ? 'POST' : '')).toUpperCase();
             const actionEntityId = String(action.entityId || action.localId || '').trim().toLowerCase();
@@ -802,8 +833,10 @@ function MobileVyaparAppContent() {
             }
             if (action.type === 'CREATE_BILL') {
               await api.post("/api/billing", action.payload);
+              syncedThisRun++;
             } else if (action.type === 'CREATE_PURCHASE') {
               await api.post("/api/purchase", action.payload);
+              syncedThisRun++;
             } else if (action.type === 'CREATE_PARTY') {
               const pRes = await api.post("/api/party", action.payload).catch(() => api.post("/api/parties", action.payload));
               const sp = pRes?.party || pRes?.data?.party || pRes?.data;
@@ -812,21 +845,28 @@ function MobileVyaparAppContent() {
                 remappedPartyIds[String(action.localId)] = String(spId);
                 remapOfflinePartyReferences(action.localId, spId, action.payload?.name || '');
               }
+              syncedThisRun++;
             } else if (action.type === 'UPDATE_PARTY') {
               const rawPid = String(action.partyId || '');
               const targetPid = remappedPartyIds[rawPid] || rawPid;
               await api.put(`/api/party/${targetPid}`, action.payload).catch(() => api.put(`/api/parties/${targetPid}`, action.payload));
+              syncedThisRun++;
             } else if (action.type === 'UPDATE_PARTY_OPENING') {
               const rawPid = String(action.partyId || '');
               const targetPid = remappedPartyIds[rawPid] || rawPid;
               await api.post(`/api/party/${targetPid}/opening-balance`, action.payload);
+              syncedThisRun++;
             } else if (action.type === 'UPDATE_PARTY_TX') {
               const txId = String(action.txId || '');
               await api.put(`/api/party/transaction/${txId}`, action.payload).catch(() => api.put(`/api/parties/transaction/${txId}`, action.payload));
+              syncedThisRun++;
             } else if (action.type === 'CREATE_ITEM') {
               await api.post("/api/inventory", action.payload).catch(() => api.post("/inventory", action.payload));
+              syncedThisRun++;
             } else if (action.type === 'CREATE_EXPENSE') {
-              const expRes = await api.post("/api/expenses", action.payload || action.data);
+              const rawExp = action.payload || action.data || {};
+              const expBody = { ...rawExp, amount: Number(rawExp.amount || 0) };
+              const expRes = await api.post("/api/expenses", expBody);
               const srvExp = expRes?.expense || expRes?.data?.expense;
               const localExpId = action.localId || action.entityId;
               if (srvExp && (srvExp._id || srvExp.id)) {
@@ -837,11 +877,31 @@ function MobileVyaparAppContent() {
                 );
                 setGharKharchList(updatedExps);
               }
+              syncedThisRun++;
+            } else if (action.type === 'UPDATE_EXPENSE') {
+              const updId = String(action.entityId || action.localId || '');
+              const rawExp = action.payload || action.data || {};
+              const expBody = { ...rawExp, amount: Number(rawExp.amount || 0) };
+              const isTempUpd = !updId || updId.startsWith('exp_') || updId.startsWith('temp_');
+              const updRes = isTempUpd
+                ? await api.post("/api/expenses", expBody)
+                : await api.put(action.url || `/api/expenses/${updId}`, expBody).catch(() => api.put(`/api/expense/${updId}`, expBody));
+              const srvExp = updRes?.expense || updRes?.data?.expense;
+              if (srvExp && (srvExp._id || srvExp.id)) {
+                const updatedExps = storageManager.addOrUpdateLocalExpense(
+                  currentCoIdForSync,
+                  { ...srvExp, offlineLocalId: updId || "", isOfflineCreated: false, synced: true },
+                  updId
+                );
+                setGharKharchList(updatedExps);
+              }
+              syncedThisRun++;
             } else if (action.type === 'DELETE_EXPENSE') {
               const delId = action.entityId || action.localId;
               if (delId && !String(delId).startsWith('exp_') && !String(delId).startsWith('temp_')) {
                 await api.delete(action.url || `/api/expenses/${delId}`).catch(() => api.delete(`/api/expense/${delId}`));
               }
+              syncedThisRun++;
             } else if (action.type === 'CREATE_PARTY_TX' || action.type === 'PAYMENT_ENTRY') {
               const localId = String(action.localId || '');
               const alreadySynced = localId && Array.isArray(currentStoredTxs) && currentStoredTxs.some(t => t && String(t._id || t.id) === localId && t.isSynced === true);
@@ -863,18 +923,27 @@ function MobileVyaparAppContent() {
                   });
                 }
               }
+              syncedThisRun++;
             } else if (action.url) {
-              await api({ method: action.method || 'POST', url: action.url, data: action.data });
+              const rawBody = action.data || action.payload;
+              const reqBody = (rawBody && typeof rawBody === 'object' && String(action.url).includes('/expense') && rawBody.amount !== undefined)
+                ? { ...rawBody, amount: Number(rawBody.amount || 0) }
+                : rawBody;
+              await api({ method: action.method || 'POST', url: action.url, data: reqBody });
+              syncedThisRun++;
             } else {
-              // Preserve unrecognized queue payloads instead of silently deleting them
+              // Drop empty/corrupted queue objects that have neither type nor url
+              if (!action.type) continue;
               remaining.push(action);
             }
           } catch (syncErr) {
             const st = Number(syncErr?.status || syncErr?.response?.status || 0);
             const isPermanent4xx = st >= 400 && st < 500 && st !== 401 && st !== 408 && st !== 429;
+            const prevAttempts = Number(action._syncAttempts || 0);
             if (!isPermanent4xx) {
+              failedThisRun++;
               console.warn("Sync queue item defer:", syncErr);
-              remaining.push(action);
+              remaining.push({ ...action, _syncAttempts: prevAttempts + 1, _lastSyncError: String(syncErr?.message || st || "error") });
             } else {
               console.warn(`Dropping permanent ${st} sync item:`, syncErr?.message || syncErr);
             }
@@ -888,12 +957,42 @@ function MobileVyaparAppContent() {
         }
         writeLocalJson(["vb_offline_sync_queue", "sync_queue"], remaining);
         setSyncQueueCount(remaining.length);
+        setSyncFailedCount(failedThisRun);
+      } else {
+        setSyncFailedCount(0);
       }
       // Also sync any stranded local party transactions
-      await syncLocalPartyTransactionsToServer();
+      const ptxRes = await syncLocalPartyTransactionsToServer();
+      if (ptxRes?.synced > 0) syncedThisRun += ptxRes.synced;
+
+      if (syncedThisRun > 0) {
+        await Promise.allSettled([
+          typeof fetchLiveDashboardData === "function" ? fetchLiveDashboardData(true) : Promise.resolve(),
+          typeof fetchGharKharchData === "function" ? fetchGharKharchData(true) : Promise.resolve()
+        ]);
+      }
+      if (isManual) {
+        if (failedThisRun === 0) {
+          setSyncQueueCount(0);
+          setSyncFailedCount(0);
+          alert(syncedThisRun > 0 ? `✅ सभी ${syncedThisRun} लंबित डेटा सफलतापूर्वक क्लाउड से सिंक हो गए!` : "✅ आपका सारा डेटा पहले से सिंक है!");
+        } else {
+          alert(`⚠️ ${syncedThisRun} सिंक हुए, लेकिन ${failedThisRun} प्रविष्टियाँ सर्वर व्यस्त होने से अटकी हैं। थोड़ी देर बाद फिर 'अभी सिंक करें' दबाएं या बगल से साफ़ करें।`);
+        }
+      }
     } catch (e) {
       console.error("processOfflineSyncQueue error:", e);
+    } finally {
+      isSyncQueueRunningRef.current = false;
+      if (isManual) setIsManualSyncing(false);
     }
+  };
+
+  const handleClearStuckSyncQueue = () => {
+    if (!window.confirm("क्या आप अटकी हुई पुरानी सिंक सूचना को हटाना चाहते हैं? (आपके ऐप में सेव खर्च व बिल सुरक्षित रहेंगे)")) return;
+    writeLocalJson(["vb_offline_sync_queue", "sync_queue"], []);
+    setSyncQueueCount(0);
+    setSyncFailedCount(0);
   };
 
   // 🔄 FULL TWO-WAY AUTOMATIC SYNC ENGINE (दोतरफ़ा स्वतः सिंक प्रणाली)
@@ -1044,7 +1143,7 @@ function MobileVyaparAppContent() {
       }
       clearInterval(syncInterval);
     };
-  }, [selectedCompany]);
+  }, [selectedCompany?._id || selectedCompany?.id]);
 
   // AI Photo Bill OCR & Multi-Bill Batch State
   const [showOcrModal, setShowOcrModal] = useState(false);
@@ -1457,6 +1556,7 @@ function MobileVyaparAppContent() {
       }
     } else if (appUpdateBanner.kind === "pwa") {
       try {
+        if (typeof window !== "undefined") window.__vbUserRequestedSwReload = true;
         appUpdateBanner.reg?.waiting?.postMessage({ type: "SKIP_WAITING" });
       } catch (e) {}
       window.location.reload();
@@ -2000,13 +2100,15 @@ function MobileVyaparAppContent() {
     if (!show) {
       sessionStorage.removeItem("mobile_show_gharkharch_ledger");
       if (typeof window !== "undefined") {
-        const url = new URL(window.location.href);
-        if (url.searchParams.has("view") || url.searchParams.has("tab") || url.hash.includes("ghar-kharch")) {
-          url.searchParams.delete("view");
-          url.searchParams.delete("tab");
-          if (url.hash.includes("ghar-kharch")) url.hash = "";
-          window.history.replaceState({}, "", url.toString());
-        }
+        try {
+          const url = new URL(window.location.href);
+          if (url.searchParams.has("view") || url.searchParams.has("tab") || url.hash.includes("ghar-kharch")) {
+            url.searchParams.delete("view");
+            url.searchParams.delete("tab");
+            if (url.hash.includes("ghar-kharch")) url.hash = "";
+            window.history.replaceState(window.history.state || { app: "vyaparbook_active" }, "", url.toString());
+          }
+        } catch (e) {}
       }
     } else {
       sessionStorage.setItem("mobile_show_gharkharch_ledger", "true");
@@ -2051,6 +2153,39 @@ function MobileVyaparAppContent() {
   const [showSavingsModal, setShowSavingsModal] = useState(false);
   const [showBankCCModal, setShowBankCCModal] = useState(false);
   const [showQuotationModal, setShowQuotationModal] = useState(false);
+  const [showCrmLeadsModal, setShowCrmLeadsModal] = useState(false);
+  const [leadQuotationPrefill, setLeadQuotationPrefill] = useState(null);
+  const [dashHubSwitchMode, setDashHubSwitchMode] = useState("crm"); // 'crm' | 'quotation'
+  const [selectedBillIdbPhotos, setSelectedBillIdbPhotos] = useState([]);
+
+  useEffect(() => {
+    let active = true;
+    if (!selectedBillDetail) {
+      setSelectedBillIdbPhotos([]);
+      return;
+    }
+    const keys = [selectedBillDetail._id, selectedBillDetail.id, selectedBillDetail.billNumber, selectedBillDetail.invoiceNumber].filter(Boolean);
+    Promise.all(keys.map((k) => getPersistedPhotos(k).catch(() => []))).then(async (lists) => {
+      if (!active) return;
+      const merged = Array.from(new Set((lists || []).flat().filter(Boolean)));
+      setSelectedBillIdbPhotos(merged);
+      const inlineCount = (Array.isArray(selectedBillDetail.billImageUrls) ? selectedBillDetail.billImageUrls.length : 0) + (selectedBillDetail.billImageUrl ? 1 : 0);
+      const bLookupId = selectedBillDetail._id || selectedBillDetail.billNumber || selectedBillDetail.id;
+      if (merged.length === 0 && inlineCount === 0 && bLookupId && !String(bLookupId).startsWith("bill_") && !String(bLookupId).startsWith("scan_local_")) {
+        try {
+          const res = await api.get(`/api/billing/${bLookupId}`);
+          const srv = res?.bill || res?.data?.bill || res?.data;
+          if (!active || !srv) return;
+          const srvImgs = Array.from(new Set([...(Array.isArray(srv.billImageUrls) ? srv.billImageUrls : []), srv.billImageUrl, srv.handoverPhotoUrl].filter(Boolean)));
+          if (srvImgs.length > 0) {
+            setSelectedBillIdbPhotos(srvImgs);
+            persistPhotoToLocalCache(bLookupId, srvImgs);
+          }
+        } catch (e) {}
+      }
+    });
+    return () => { active = false; };
+  }, [selectedBillDetail?._id, selectedBillDetail?.id, selectedBillDetail?.billNumber]);
   const [quotationsList, setQuotationsList] = useState(() => {
     try {
       return JSON.parse(localStorage.getItem("vb_local_quotations") || "[]");
@@ -2521,8 +2656,10 @@ function MobileVyaparAppContent() {
     let prefetchTimerId = null;
 
     if (typeof window !== "undefined") {
+      const ua = navigator.userAgent || "";
+      const isApk = typeof window.VyaparAndroidBridge?.getAppVersionJson === "function" || /VyaparBookApp\//i.test(ua);
       const isStandalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone;
-      setIsPwaInstalled(!!isStandalone);
+      setIsPwaInstalled(Boolean(isStandalone || isApk));
       sessionStorage.removeItem("mobile_show_gharkharch_ledger");
       sessionStorage.removeItem("mobile_show_gharkharch_entry");
       sessionStorage.removeItem("mobile_show_daybook");
@@ -2678,12 +2815,21 @@ function MobileVyaparAppContent() {
     const handleSyncQueueChanged = (ev) => {
       if (typeof ev?.detail?.count === "number") {
         setSyncQueueCount(ev.detail.count);
+      } else {
+        const queue = readLocalJson(["vb_offline_sync_queue", "sync_queue"], []);
+        setSyncQueueCount(Array.isArray(queue) ? queue.length : 0);
       }
+    };
+    const handleSyncComplete = () => {
+      const queue = readLocalJson(["vb_offline_sync_queue", "sync_queue"], []);
+      const count = Array.isArray(queue) ? queue.length : 0;
+      setSyncQueueCount(count);
+      if (count === 0) setSyncFailedCount(0);
     };
     const handleAppResume = () => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       const now = Date.now();
-      if (now - lastResumeSyncRef.current < 8000) return;
+      if (now - lastResumeSyncRef.current < 45000) return;
       lastResumeSyncRef.current = now;
       fetchLiveDashboardData(true);
       fetchBankAccounts();
@@ -2692,8 +2838,7 @@ function MobileVyaparAppContent() {
     window.addEventListener("vb-expense-updated", handleExpenseUpdated);
     window.addEventListener("vb-expense-synced", handleExpenseSynced);
     window.addEventListener("vb-sync-queue-changed", handleSyncQueueChanged);
-    window.addEventListener("focus", handleAppResume);
-    window.addEventListener("pageshow", handleAppResume);
+    window.addEventListener("vb-sync-complete", handleSyncComplete);
     window.addEventListener("online", handleAppResume);
     if (typeof document !== "undefined") {
       document.addEventListener("visibilitychange", handleAppResume);
@@ -2705,8 +2850,7 @@ function MobileVyaparAppContent() {
       window.removeEventListener("vb-expense-updated", handleExpenseUpdated);
       window.removeEventListener("vb-expense-synced", handleExpenseSynced);
       window.removeEventListener("vb-sync-queue-changed", handleSyncQueueChanged);
-      window.removeEventListener("focus", handleAppResume);
-      window.removeEventListener("pageshow", handleAppResume);
+      window.removeEventListener("vb-sync-complete", handleSyncComplete);
       window.removeEventListener("online", handleAppResume);
       if (typeof document !== "undefined") {
         document.removeEventListener("visibilitychange", handleAppResume);
@@ -2715,10 +2859,27 @@ function MobileVyaparAppContent() {
   }, [activeCompanyId]);
 
   useEffect(() => {
-    if (showGharKharchLedgerModal || showGharKharchModal) {
-      fetchGharKharchData(gharKharchList.length > 0);
+    if (showGharKharchLedgerModal || showGharKharchModal || showFamilyExpenseModal) {
+      fetchGharKharchData(true);
     }
-  }, [showGharKharchLedgerModal, showGharKharchModal]);
+  }, [showGharKharchLedgerModal, showGharKharchModal, showFamilyExpenseModal]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const handleResetModals = () => {
+      setShowGharKharchModal(false);
+      setShowGharKharchLedgerModal(false);
+      setShowFamilyExpenseModal(false);
+      setShowWealthTrackerModal(false);
+      setShowSavingsModal(false);
+      setActiveMobileReport(null);
+      sessionStorage.removeItem("mobile_show_gharkharch_ledger");
+      sessionStorage.removeItem("mobile_show_gharkharch_entry");
+      setActiveTab("dashboard");
+    };
+    window.addEventListener("vb-reset-mobile-modals", handleResetModals);
+    return () => window.removeEventListener("vb-reset-mobile-modals", handleResetModals);
+  }, []);
 
   const handleInstallClick = async () => {
     if (installPrompt) {
@@ -2758,11 +2919,27 @@ function MobileVyaparAppContent() {
     showAddItemModal,
     showAllTransactions,
     showUdharOtpModal,
+    showCreditLimitHub,
+    showBusinessProfileModal,
     showCompanySelectModal,
+    showWealthTrackerModal,
+    showGharKharchModal,
+    showGharKharchLedgerModal,
+    showFamilyExpenseModal,
+    showSavingsModal,
+    showBankCCModal,
+    showGraphicalAnalyticsModal,
+    showBalanceSheetModal,
+    showTrialBalanceModal,
+    showQuotationModal,
+    showCrmLeadsModal,
+    activeMobileReport,
     showDayBookModal,
     showProfitLossModal,
-    showGharKharchModal,
     showPagarBookModal,
+    calculatorVisible,
+    referralModalVisible,
+    ecosystemModalVisible,
     activeTab
   };
 
@@ -2867,8 +3044,72 @@ function MobileVyaparAppContent() {
         setShowProfitLossModal(false);
         return;
       }
+      if (s.showWealthTrackerModal) {
+        setShowWealthTrackerModal(false);
+        return;
+      }
       if (s.showGharKharchModal) {
         setShowGharKharchModal(false);
+        return;
+      }
+      if (s.showGharKharchLedgerModal) {
+        handleToggleGharKharchLedger(false);
+        return;
+      }
+      if (s.showFamilyExpenseModal) {
+        setShowFamilyExpenseModal(false);
+        return;
+      }
+      if (s.showSavingsModal) {
+        setShowSavingsModal(false);
+        return;
+      }
+      if (s.showBankCCModal) {
+        setShowBankCCModal(false);
+        return;
+      }
+      if (s.showGraphicalAnalyticsModal) {
+        setShowGraphicalAnalyticsModal(false);
+        return;
+      }
+      if (s.showBalanceSheetModal) {
+        setShowBalanceSheetModal(false);
+        return;
+      }
+      if (s.showTrialBalanceModal) {
+        setShowTrialBalanceModal(false);
+        return;
+      }
+      if (s.showQuotationModal) {
+        setShowQuotationModal(false);
+        return;
+      }
+      if (s.showCrmLeadsModal) {
+        setShowCrmLeadsModal(false);
+        return;
+      }
+      if (s.activeMobileReport) {
+        setActiveMobileReport(null);
+        return;
+      }
+      if (s.showCreditLimitHub) {
+        setShowCreditLimitHub(false);
+        return;
+      }
+      if (s.showBusinessProfileModal) {
+        setShowBusinessProfileModal(false);
+        return;
+      }
+      if (s.calculatorVisible) {
+        setCalculatorVisible(false);
+        return;
+      }
+      if (s.referralModalVisible) {
+        setReferralModalVisible(false);
+        return;
+      }
+      if (s.ecosystemModalVisible) {
+        setEcosystemModalVisible(false);
         return;
       }
       if (s.showPagarBookModal) {
@@ -3448,7 +3689,7 @@ function MobileVyaparAppContent() {
             data: payload
           });
         }
-        const matchedStaff = activeStaffList.find(s => s._id === selectedStaffId);
+      const matchedStaff = Array.isArray(activeStaffList) ? activeStaffList.find(s => s && s._id === selectedStaffId) : null;
         const successMsg = gharKharchType === 'drawings'
           ? `🏡 ${finalMember} के लिए ${finalCategory} (₹${gharKharchAmount}) सफलतापूर्वक दर्ज हो गया!`
           : (matchedStaff
@@ -3473,7 +3714,7 @@ function MobileVyaparAppContent() {
       setCustomGharKharchCategory("");
       setGharKharchCategory("राशन/किराना");
       handleToggleGharKharchEntry(false);
-      fetchGharKharchData();
+      fetchGharKharchData(true);
       fetchPagarBookData(pagarBookMonth, pagarBookYear);
     } catch (err) {
       console.error(err);
@@ -3827,8 +4068,26 @@ function MobileVyaparAppContent() {
           createdAt: b.createdAt || rawBillIso,
           items: b.items || [],
           notes: b.notes || "",
-          billImageUrl: b.billImageUrl || (Array.isArray(b.billImageUrls) && b.billImageUrls[0]) || "",
-          billImageUrls: Array.isArray(b.billImageUrls) ? b.billImageUrls : (b.billImageUrl ? [b.billImageUrl] : []),
+          billImageUrl: (() => {
+            const direct = b.billImageUrl || (Array.isArray(b.billImageUrls) && b.billImageUrls[0]) || "";
+            if (direct) return direct;
+            try {
+              const pCache = JSON.parse(localStorage.getItem("vb_tx_photos_cache") || "{}");
+              const cArr = pCache[b._id] || pCache[b.id] || pCache[bNo] || [];
+              if (Array.isArray(cArr) && cArr[0]) return cArr[0];
+            } catch (e) {}
+            return "";
+          })(),
+          billImageUrls: (() => {
+            const base = Array.isArray(b.billImageUrls) ? b.billImageUrls : (b.billImageUrl ? [b.billImageUrl] : []);
+            let cached = [];
+            try {
+              const pCache = JSON.parse(localStorage.getItem("vb_tx_photos_cache") || "{}");
+              const cArr = pCache[b._id] || pCache[b.id] || pCache[bNo] || [];
+              if (Array.isArray(cArr)) cached = cArr;
+            } catch (e) {}
+            return Array.from(new Set([...base, ...cached].filter(Boolean)));
+          })(),
           isOfflineCreated: Boolean(b.isOfflineCreated)
         };
       });
@@ -4581,7 +4840,7 @@ function MobileVyaparAppContent() {
       site: effectiveSite,
       notes: effectiveNotes,
       billImageUrl: effectiveImage || "",
-      billImageUrls: effectiveImage ? [effectiveImage] : [],
+      billImageUrls: effectiveImages,
       isOfflineCreated: true,
       createdAt: billIsoDate
     };
@@ -4589,6 +4848,13 @@ function MobileVyaparAppContent() {
     const currentCoId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
     const updatedBillsList = storageManager.saveBill(currentCoId, createdBill);
     setBills(updatedBillsList);
+
+    // Persist bill photos in IndexedDB & photo cache for ALL payment modes (CASH, UPI, UDHAR)
+    if (effectiveImages.length > 0) {
+      savePhotosToIndexedDB(genBillNo, effectiveImages).catch(() => {});
+      savePhotosToIndexedDB(localBillId, effectiveImages).catch(() => {});
+      persistPhotoToLocalCache(genBillNo, effectiveImages);
+    }
 
     // If UDHAR, immediately update party balance and add transaction to ledger
     if (billPaymentMode === "UDHAR" && resolvedPartyId) {
@@ -4635,7 +4901,7 @@ function MobileVyaparAppContent() {
         receiverName: directBillCarrierName.trim(),
         receiverPhone: directBillCarrierPhone.trim(),
         billImageUrl: effectiveImage || '',
-        billImageUrls: effectiveImage ? [effectiveImage] : [],
+        billImageUrls: effectiveImages,
         source: 'QuickBill',
         paymentMethod: 'UDHAR'
       };
@@ -4699,9 +4965,25 @@ function MobileVyaparAppContent() {
 
       if (res?.data?.bill) {
         const serverBill = res.data.bill;
+        const resolvedUrls = Array.from(new Set([
+          ...(Array.isArray(serverBill.billImageUrls) ? serverBill.billImageUrls : []),
+          serverBill.billImageUrl,
+          ...effectiveImages,
+        ].filter(Boolean)));
+        const enrichedServerBill = {
+          ...serverBill,
+          billImageUrl: serverBill.billImageUrl || resolvedUrls[0] || "",
+          billImageUrls: resolvedUrls,
+          isOfflineCreated: false,
+        };
         const currentCoId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
-        const syncedBills = storageManager.saveBill(currentCoId, { ...serverBill, isOfflineCreated: false });
+        const syncedBills = storageManager.saveBill(currentCoId, enrichedServerBill);
         setBills(syncedBills);
+        setSelectedBillDetail((prev) => (prev && (prev._id === localBillId || prev.billNumber === genBillNo) ? enrichedServerBill : prev));
+        if (resolvedUrls.length > 0) {
+          if (serverBill._id) savePhotosToIndexedDB(serverBill._id, resolvedUrls).catch(() => {});
+          persistPhotoToLocalCache(serverBill.billNumber || serverBill._id || genBillNo, resolvedUrls);
+        }
 
         if (res?.data?.udharProtection) {
           setActiveUdharBillData({
@@ -9028,6 +9310,7 @@ function MobileVyaparAppContent() {
           total: Number(b.totalAmount) || 0,
           finalAmount: Number(b.totalAmount) || 0,
           billImageUrl: effectiveBillImg,
+          billImageUrls: effectiveImgList,
           date: b.billDate ? new Date(b.billDate) : new Date()
         };
 
@@ -9168,6 +9451,19 @@ function MobileVyaparAppContent() {
             <span>🎯</span>
             <span>{profileCompletionPercent}%</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => handleTabChange("more")}
+            className={`text-[9px] font-black px-1.5 py-0.5 rounded-full border cursor-pointer active:scale-95 transition flex items-center gap-0.5 shrink-0 ${
+              appVersionMeta.isAndroidApk
+                ? "bg-emerald-50 text-emerald-700 border-emerald-300"
+                : "bg-amber-50 text-amber-800 border-amber-300"
+            }`}
+            title={appVersionMeta.isAndroidApk ? `असली Android APK (${appVersionMeta.installedLabel})` : "ब्राउज़र / PWA वर्ज़न (APK नहीं)"}
+          >
+            <span>{appVersionMeta.isAndroidApk ? "🤖 APK" : "🌐 PWA"}</span>
+          </button>
         </div>
 
         <div className="flex items-center gap-2">
@@ -9270,17 +9566,35 @@ function MobileVyaparAppContent() {
       )}
 
       {isOnline && syncQueueCount > 0 && (
-        <div className="bg-indigo-600 text-white px-3.5 py-1.5 flex justify-between items-center text-xs font-bold shadow-md sticky top-[53px] z-20 animate-in fade-in">
-          <div className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-            <span className="text-[11px] font-bold">🔄 {syncQueueCount} ऑफ़लाइन लेनदेन बैकएंड से सिंक हो रहे हैं...</span>
+        <div className="bg-indigo-600 text-white px-3.5 py-1.5 flex justify-between items-center gap-2 text-xs font-bold shadow-md sticky top-[53px] z-20 animate-in fade-in">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+            <span className="text-[11px] font-bold truncate">
+              {isManualSyncing
+                ? `🔄 ${syncQueueCount} डेटा सर्वर पर सिंक हो रहा है...`
+                : `🔄 ${syncQueueCount} ऑफ़लाइन लेनदेन बैकएंड से सिंक बाकी है`}
+            </span>
           </div>
-          <button 
-            onClick={processOfflineSyncQueue}
-            className="px-2.5 py-0.5 bg-white text-indigo-950 font-extrabold text-[10px] rounded-md hover:bg-indigo-50 cursor-pointer shadow-xs"
-          >
-            अभी सिंक करें
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={isManualSyncing}
+              onClick={() => processOfflineSyncQueue(true)}
+              className="px-2.5 py-0.5 bg-white text-indigo-950 font-extrabold text-[10px] rounded-md hover:bg-indigo-50 cursor-pointer shadow-xs disabled:opacity-60"
+            >
+              {isManualSyncing ? "सिंक..." : "अभी सिंक करें"}
+            </button>
+            {syncFailedCount > 0 && (
+              <button
+                type="button"
+                onClick={handleClearStuckSyncQueue}
+                className="px-2 py-0.5 bg-rose-500/90 hover:bg-rose-600 text-white font-bold text-[10px] rounded-md cursor-pointer"
+                title="अटके सिंक को साफ़ करें"
+              >
+                हटाएं
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -9385,8 +9699,8 @@ function MobileVyaparAppContent() {
               </div>
             </div>
 
-            {/* 📲 1-CLICK NATIVE PWA APP INSTALL BANNER */}
-            {!isPwaInstalled && (
+            {/* 📲 1-CLICK NATIVE PWA APP INSTALL BANNER (Only for plain browser, NEVER inside Android APK) */}
+            {!isPwaInstalled && !appVersionMeta.isAndroidApk && (
               <div className="p-3.5 bg-gradient-to-r from-indigo-900 via-indigo-800 to-indigo-950 text-white rounded-2xl shadow-md border border-indigo-400/40 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2.5">
                   <div className="w-9 h-9 rounded-xl bg-amber-400 text-slate-900 flex items-center justify-center font-black text-lg shadow-sm">
@@ -9850,21 +10164,68 @@ function MobileVyaparAppContent() {
               <ChevronRight size={16} className="text-emerald-600" />
             </div>
 
-            {/* 📝 DEDICATED QUOTATION & ESTIMATE HUB STRIP */}
-            <div 
-              onClick={() => setShowQuotationModal(true)}
-              className="p-3.5 bg-gradient-to-r from-blue-500/10 via-indigo-500/10 to-blue-500/10 border border-blue-500/30 rounded-2xl flex justify-between items-center cursor-pointer shadow-sm hover:border-blue-400 transition"
-            >
-              <div className="flex items-center gap-2.5">
-                <div className="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center font-bold shadow">
-                  📝
-                </div>
-                <div>
-                  <h4 className="font-extrabold text-xs text-blue-950">📝 कोटेशन व कच्चा एस्टीमेट (Quotation Hub)</h4>
-                  <p className="text-[10px] text-blue-800">📸 कैमरा/पर्ची से कोटेशन बनाएं • बिना स्टॉक काटे • 1-क्लिक में पक्के बिल में बदलें</p>
+            {/* 📝🤝 SWITCHABLE QUOTATION & CRM DEMAND (DEALCLOSEAI) HUB */}
+            <div className="p-3 bg-gradient-to-r from-blue-50 via-purple-50 to-indigo-50 border border-indigo-200 rounded-2xl shadow-sm space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-black text-indigo-950">🤝 ग्राहक डिमांड, CRM व कोटेशन</span>
+                <div className="inline-flex p-0.5 bg-white rounded-xl border border-indigo-200 text-[10px] font-black shadow-2xs">
+                  <button
+                    type="button"
+                    onClick={() => setDashHubSwitchMode("crm")}
+                    className={`px-2.5 py-1 rounded-lg transition ${
+                      dashHubSwitchMode === "crm" ? "bg-purple-700 text-white shadow-xs" : "text-slate-600"
+                    }`}
+                  >
+                    📞 CRM डिमांड
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDashHubSwitchMode("quotation")}
+                    className={`px-2.5 py-1 rounded-lg transition ${
+                      dashHubSwitchMode === "quotation" ? "bg-blue-600 text-white shadow-xs" : "text-slate-600"
+                    }`}
+                  >
+                    📝 कोटेशन
+                  </button>
                 </div>
               </div>
-              <ChevronRight size={16} className="text-blue-700" />
+
+              {dashHubSwitchMode === "crm" ? (
+                <div
+                  onClick={() => setShowCrmLeadsModal(true)}
+                  className="p-2.5 bg-white/90 hover:bg-white border border-purple-200 rounded-xl flex justify-between items-center cursor-pointer transition active:scale-[0.99]"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-8 h-8 rounded-xl bg-purple-700 text-white flex items-center justify-center font-bold shadow">
+                      📞
+                    </div>
+                    <div>
+                      <h4 className="font-extrabold text-xs text-purple-950">📞 ग्राहक कॉल / डिमांड व DealCloseAI</h4>
+                      <p className="text-[10px] text-purple-800">नाम, शहर, डिमांड व तारीख लिखें • फ़ॉलो-अप खाली रहने पर AI कल कॉल लेगा</p>
+                    </div>
+                  </div>
+                  <ChevronRight size={16} className="text-purple-700" />
+                </div>
+              ) : (
+                <div
+                  onClick={() => {
+                    setLeadQuotationPrefill(null);
+                    setShowQuotationModal(true);
+                  }}
+                  className="p-2.5 bg-white/90 hover:bg-white border border-blue-200 rounded-xl flex justify-between items-center cursor-pointer transition active:scale-[0.99]"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-8 h-8 rounded-xl bg-blue-600 text-white flex items-center justify-center font-bold shadow">
+                      📝
+                    </div>
+                    <div>
+                      <h4 className="font-extrabold text-xs text-blue-950">📝 कोटेशन व कच्चा एस्टीमेट (Quotation Hub)</h4>
+                      <p className="text-[10px] text-blue-800">📸 कैमरा/पर्ची से कोटेशन बनाएं • बिना स्टॉक काटे • 1-क्लिक में पक्के बिल में बदलें</p>
+                    </div>
+                  </div>
+                  <ChevronRight size={16} className="text-blue-700" />
+                </div>
+              )}
             </div>
 
             {/* 📢 WHATSAPP MARKETING & MULTI-CONTACT BROADCAST OFFERS STRIP */}
@@ -10632,6 +10993,20 @@ function MobileVyaparAppContent() {
                   >
                     <Mic size={12} className="text-sky-600" />
                     <span>बोलकर पार्टी/बिल</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowTradeTaggerModal(true)}
+                    className="px-2.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] rounded-xl shadow-sm cursor-pointer"
+                  >
+                    📱 1-Tap Tagger
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowAiCallCommandModal(true)}
+                    className="px-2.5 py-1.5 bg-purple-600 hover:bg-purple-700 text-white font-bold text-[11px] rounded-xl shadow-sm cursor-pointer"
+                  >
+                    🤖 AI Call &amp; Report
                   </button>
                   <button 
                     onClick={() => {
@@ -11614,13 +11989,27 @@ function MobileVyaparAppContent() {
             <div className="p-3.5 bg-white border border-slate-200 rounded-2xl shadow-sm space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <div>
-                  <div className="text-xs font-black text-slate-900">📱 ऐप वर्ज़न (App Version)</div>
+                  <div className="text-xs font-black text-slate-900 flex items-center gap-1.5">
+                    <span>📱 ऐप वर्ज़न (App Type & Version)</span>
+                    <span className={`px-1.5 py-0.5 rounded-md text-[10px] font-black border ${
+                      appVersionMeta.isAndroidApk
+                        ? "bg-emerald-50 text-emerald-700 border-emerald-300"
+                        : "bg-amber-50 text-amber-800 border-amber-300"
+                    }`}>
+                      {appVersionMeta.isAndroidApk ? "🤖 असली Android APK" : "🌐 Chrome / PWA शॉर्टकट"}
+                    </span>
+                  </div>
                   <div className="text-[11px] font-bold text-slate-600 mt-0.5">
                     मौजूदा: <span className="text-indigo-700 font-black">{appVersionMeta.installedLabel}</span>
                   </div>
                   <div className="text-[11px] font-bold text-slate-500">
                     नया उपलब्ध: <span className={appVersionMeta.updateAvailable ? "text-emerald-700 font-black" : "text-slate-700 font-bold"}>{appVersionMeta.latestLabel}</span>
                   </div>
+                  {!appVersionMeta.isAndroidApk && (
+                    <div className="text-[10px] font-bold text-amber-700 mt-1">
+                      ℹ️ आप अभी PWA / ब्राउज़र चला रहे हैं, असली Android APK नहीं।
+                    </div>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -11648,6 +12037,21 @@ function MobileVyaparAppContent() {
 
             {/* Quick Actions List */}
             <div className="space-y-2 text-xs font-bold">
+              {/* 📞 CRM ग्राहक डिमांड व DealCloseAI */}
+              <div
+                onClick={() => setShowCrmLeadsModal(true)}
+                className="p-3.5 bg-gradient-to-r from-purple-50 to-indigo-50 border border-purple-200 hover:border-purple-300 rounded-2xl flex justify-between items-center cursor-pointer shadow-sm transition"
+              >
+                <div className="flex items-center gap-2.5">
+                  <span className="text-xl">📞</span>
+                  <div>
+                    <span className="text-purple-950 block font-black">ग्राहक डिमांड व CRM (DealCloseAI)</span>
+                    <span className="text-[10px] text-purple-700 font-bold">फ़ोन कॉल/डिमांड सेव करें • AI ऑटो फ़ॉलो-अप व कोटेशन में बदलें</span>
+                  </div>
+                </div>
+                <ChevronRight size={16} className="text-purple-600" />
+              </div>
+
               {/* 💰 बचत व निवेश (FD / RD / SIP / Gold) */}
               <div 
                 onClick={() => setShowSavingsModal(true)} 
@@ -14048,7 +14452,7 @@ function MobileVyaparAppContent() {
                 >
                   + नया खर्च
                 </button>
-                <button onClick={() => setShowGharKharchLedgerModal(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer p-1">
+                <button type="button" onClick={() => handleToggleGharKharchLedger(false)} className="text-slate-400 hover:text-slate-600 cursor-pointer p-1">
                   <X size={18} />
                 </button>
               </div>
@@ -14058,14 +14462,17 @@ function MobileVyaparAppContent() {
             {(() => {
               // Determine active item set based on ledgerViewTab
               const currentTab = ledgerViewTab; // 'all', 'drawings', 'operating'
+              const safeAllGharKharch = (Array.isArray(gharKharchList) ? gharKharchList : []).filter((it) => it && typeof it === "object");
+              const safeShopExpensesOnly = (Array.isArray(shopExpensesOnly) ? shopExpensesOnly : []).filter((it) => it && typeof it === "object");
+              const safeFamilyDrawingsOnly = (Array.isArray(familyDrawingsOnly) ? familyDrawingsOnly : []).filter((it) => it && typeof it === "object");
               const tabItems = currentTab === "drawings"
-                ? familyDrawingsOnly
+                ? safeFamilyDrawingsOnly
                 : currentTab === "operating"
-                  ? shopExpensesOnly
-                  : gharKharchList;
+                  ? safeShopExpensesOnly
+                  : safeAllGharKharch;
 
               // Available months from all expenses
-              const availableGharKharchMonths = Array.from(new Set((gharKharchList || []).map(it => {
+              const availableGharKharchMonths = Array.from(new Set(safeAllGharKharch.map(it => {
                 const d = parseAnyDate(it.date || it.createdAt);
                 return d ? `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` : null;
               }).filter(Boolean))).sort().reverse();
@@ -14079,7 +14486,7 @@ function MobileVyaparAppContent() {
                 return ym === gharKharchMonthFilter;
               });
 
-              const monthFilteredFamily = familyDrawingsOnly.filter(it => {
+              const monthFilteredFamily = safeFamilyDrawingsOnly.filter(it => {
                 if (gharKharchMonthFilter === "all") return true;
                 const d = parseAnyDate(it.date || it.createdAt);
                 if (!d) return true;
@@ -14111,7 +14518,8 @@ function MobileVyaparAppContent() {
                 : monthFilteredItems;
 
               const activeMonthLabel = gharKharchMonthFilter === "all" ? "सभी महीने" : (() => {
-                const [y, m] = gharKharchMonthFilter.split("-").map(Number);
+                const [y, m] = String(gharKharchMonthFilter || "").split("-").map(Number);
+                if (!Number.isFinite(y) || !Number.isFinite(m) || m < 1 || m > 12) return "सभी महीने";
                 return new Date(y, m - 1, 1).toLocaleDateString("hi-IN", { month: "long", year: "numeric" });
               })();
 
@@ -14317,11 +14725,11 @@ function MobileVyaparAppContent() {
                         <p className="text-[10px]">ऊपर "+ नया खर्च" बटन से नया खर्च दर्ज करें</p>
                       </div>
                     ) : (
-                      filteredItems.map(exp => {
+                      filteredItems.map((exp, expIdx) => {
                         const isPersonal = isPersonalExpense(exp);
-                        const matchedStaff = exp.staffId ? activeStaffList.find(s => s._id === exp.staffId) : null;
+                        const matchedStaff = (exp.staffId && Array.isArray(activeStaffList)) ? activeStaffList.find(s => s && s._id === exp.staffId) : null;
                         return (
-                          <div key={exp._id || exp.id} className="p-3 bg-slate-50 hover:bg-slate-100/80 rounded-2xl border border-slate-200 flex justify-between items-center transition">
+                          <div key={exp._id || exp.id || `exp_${expIdx}`} className="p-3 bg-slate-50 hover:bg-slate-100/80 rounded-2xl border border-slate-200 flex justify-between items-center transition">
                             <div className="space-y-0.5">
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 <span className="font-extrabold text-xs text-[#0F172A]">{exp.title}</span>
@@ -19033,11 +19441,40 @@ function MobileVyaparAppContent() {
       {showQuotationModal && (
         <MobileQuotationModal
           isOpen={showQuotationModal}
-          onClose={() => setShowQuotationModal(false)}
+          onClose={() => {
+            setShowQuotationModal(false);
+            setLeadQuotationPrefill(null);
+          }}
           inventoryItems={items}
           parties={parties}
           onConvertToBill={handleConvertQuotationToBill}
           currentCompany={selectedCompany}
+          initialLeadPrefill={leadQuotationPrefill}
+          onSwitchToCrm={() => {
+            setShowQuotationModal(false);
+            setLeadQuotationPrefill(null);
+            setShowCrmLeadsModal(true);
+          }}
+        />
+      )}
+
+      {showCrmLeadsModal && (
+        <MobileCrmLeadsModal
+          isOpen={showCrmLeadsModal}
+          onClose={() => setShowCrmLeadsModal(false)}
+          parties={parties}
+          quotations={quotationsList}
+          currentCompany={selectedCompany}
+          onSwitchToQuotation={() => {
+            setShowCrmLeadsModal(false);
+            setLeadQuotationPrefill(null);
+            setShowQuotationModal(true);
+          }}
+          onCreateQuotationFromLead={(lead) => {
+            setShowCrmLeadsModal(false);
+            setLeadQuotationPrefill(lead);
+            setShowQuotationModal(true);
+          }}
         />
       )}
 
@@ -20394,9 +20831,12 @@ function MobileVyaparAppContent() {
                           return cache[targetBillId] || (cleanId ? cache[cleanId] : null) || [];
                         } catch (e) { return []; }
                       })();
-                      const rawImages = (selectedBillDetail.billImageUrls && selectedBillDetail.billImageUrls.length > 0)
-                        ? selectedBillDetail.billImageUrls
-                        : (selectedBillDetail.billImageUrl ? [selectedBillDetail.billImageUrl] : (Array.isArray(cachedPhotos) && cachedPhotos.length > 0 ? cachedPhotos : []));
+                      const rawImages = [
+                        ...(Array.isArray(selectedBillDetail.billImageUrls) ? selectedBillDetail.billImageUrls : []),
+                        selectedBillDetail.billImageUrl,
+                        ...(Array.isArray(cachedPhotos) ? cachedPhotos : []),
+                        ...(Array.isArray(selectedBillIdbPhotos) ? selectedBillIdbPhotos : [])
+                      ];
                       const uniqueImages = Array.from(new Set(rawImages.filter(Boolean)));
                       return uniqueImages.length < 5 ? (
                         <label className="text-[11px] font-bold text-indigo-700 hover:text-indigo-900 bg-white px-2.5 py-1 rounded-lg border border-indigo-200 shadow-2xs cursor-pointer flex items-center gap-1 transition active:scale-95">
@@ -20422,9 +20862,12 @@ function MobileVyaparAppContent() {
                         return cache[targetBillId] || (cleanId ? cache[cleanId] : null) || [];
                       } catch (e) { return []; }
                     })();
-                    const rawImages = (selectedBillDetail.billImageUrls && selectedBillDetail.billImageUrls.length > 0)
-                      ? selectedBillDetail.billImageUrls
-                      : (selectedBillDetail.billImageUrl ? [selectedBillDetail.billImageUrl] : (Array.isArray(cachedPhotos) && cachedPhotos.length > 0 ? cachedPhotos : []));
+                    const rawImages = [
+                      ...(Array.isArray(selectedBillDetail.billImageUrls) ? selectedBillDetail.billImageUrls : []),
+                      selectedBillDetail.billImageUrl,
+                      ...(Array.isArray(cachedPhotos) ? cachedPhotos : []),
+                      ...(Array.isArray(selectedBillIdbPhotos) ? selectedBillIdbPhotos : [])
+                    ];
                     const uniqueImages = Array.from(new Set(rawImages.filter(Boolean)));
 
                     if (uniqueImages.length === 0) {
@@ -20540,6 +20983,18 @@ function MobileVyaparAppContent() {
         isOpen={showCreditLimitHub}
         onClose={() => setShowCreditLimitHub(false)}
         onPartyUpdated={() => fetchAllData()}
+      />
+
+      <TradeContactTaggerModal
+        isOpen={showTradeTaggerModal}
+        onClose={() => setShowTradeTaggerModal(false)}
+        onSaved={() => fetchAllData()}
+        existingParties={parties}
+      />
+
+      <AiCallCommandModal
+        isOpen={showAiCallCommandModal}
+        onClose={() => setShowAiCallCommandModal(false)}
       />
 
       {/* 🔔 HARDWARE BACK BUTTON & NON-BLOCKING APP TOAST */}
