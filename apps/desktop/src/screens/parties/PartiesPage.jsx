@@ -6,6 +6,7 @@ import { Plus, Search, User, Phone, Edit, Trash2, Calendar, DollarSign, X, Credi
 import { syncQueue, formatCompanyContactsWhatsApp } from "@repo/shared";
 import CreditLimitHubModal from '../../components/modals/CreditLimitHubModal';
 import TradeContactTaggerModal from '../../components/modals/TradeContactTaggerModal';
+import AiCallCommandModal from '../../components/modals/AiCallCommandModal';
 import { getWebSafeImageUrl, compressImageFile, isPdfUrl } from '../../utils/photoStorage';
 import { storageManager, normalizePartyKey } from '../../services/storageManager';
 import { useCompany } from '../../contexts/CompanyContext';
@@ -1074,6 +1075,7 @@ export default function PartiesPage() {
   // Bulk Import Excel Modal State
   const [showBulkImportModal, setShowBulkImportModal] = useState(false);
   const [showTradeTaggerModal, setShowTradeTaggerModal] = useState(false);
+  const [showAiCallCommandModal, setShowAiCallCommandModal] = useState(false);
   const [bulkPartiesList, setBulkPartiesList] = useState([]);
   const [bulkImportLoading, setBulkImportLoading] = useState(false);
   const [bulkImportFileName, setBulkImportFileName] = useState('');
@@ -4557,6 +4559,13 @@ export default function PartiesPage() {
               <Phone size={17} /> 📱 1-Tap Mistri/Contact Tagger
             </button>
             <button 
+              onClick={() => setShowAiCallCommandModal(true)} 
+              className="bg-purple-600 hover:bg-purple-700 text-white px-3.5 py-2.5 rounded-xl font-bold flex items-center gap-1.5 cursor-pointer shadow-md transition text-xs sm:text-sm"
+              title="Chat ya Bolkar Plumbers/Painters ya Random Number par AI Call lagayein"
+            >
+              <Bot size={17} /> 🤖 AI Call / Random Number
+            </button>
+            <button 
               onClick={() => setShowBulkImportModal(true)} 
               className="bg-teal-600 hover:bg-teal-700 text-white px-3.5 py-2.5 rounded-xl font-bold flex items-center gap-1.5 cursor-pointer shadow-md transition text-xs sm:text-sm"
               title="Excel से देनदार व लेनदार पार्टियां एक साथ बल्क में जोड़ें"
@@ -7384,6 +7393,11 @@ export default function PartiesPage() {
         onClose={() => setShowTradeTaggerModal(false)}
         onSaved={() => fetchParties()}
         existingParties={parties}
+      />
+
+      <AiCallCommandModal
+        isOpen={showAiCallCommandModal}
+        onClose={() => setShowAiCallCommandModal(false)}
       />
     </>
   );

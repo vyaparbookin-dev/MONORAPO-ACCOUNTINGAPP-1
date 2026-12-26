@@ -3,6 +3,7 @@ import {
   createParty,
   bulkCreateParties,
   bulkTagTradeContacts,
+  aiCallPartyCommand,
   listParties,
   getPartyById,
   updateParty,
@@ -31,6 +32,7 @@ router.use(requireCompany);
 
 router.post("/bulk-create", bulkCreateParties);
 router.post("/bulk-trade-tag", bulkTagTradeContacts);
+router.post("/ai-call-command", aiCallPartyCommand);
 router.post("/", createParty);
 router.get("/", listParties);
 router.post("/attach-image", attachPartyTransactionImage);

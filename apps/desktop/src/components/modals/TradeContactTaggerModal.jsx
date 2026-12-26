@@ -79,6 +79,7 @@ export default function TradeContactTaggerModal({ isOpen, onClose, onSaved, exis
   const [searchQuery, setSearchQuery] = useState('');
   const [rows, setRows] = useState([]);
   const [selectedTags, setSelectedTags] = useState({});
+  const [rowNotes, setRowNotes] = useState({});
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState('');
 
@@ -197,7 +198,7 @@ export default function TradeContactTaggerModal({ isOpen, onClose, onSaved, exis
           name: r.name,
           phone: r.phone,
           role_id,
-          notes: commonNote.trim()
+          notes: (rowNotes[key] || commonNote || '').trim()
         });
       }
     });
@@ -354,6 +355,17 @@ export default function TradeContactTaggerModal({ isOpen, onClose, onSaved, exis
                         })}
                       </div>
                     </div>
+                    {activeRole && (
+                      <div className="mt-2 pt-2 border-t border-emerald-200/70">
+                        <input
+                          type="text"
+                          value={rowNotes[key] || ''}
+                          onChange={(e) => setRowNotes(prev => ({ ...prev, [key]: e.target.value }))}
+                          placeholder={`Is ${r.name} ke liye alag Scheme / Note likhein (optional)...`}
+                          className="w-full px-3 py-1.5 bg-white border border-emerald-300 rounded-lg text-xs outline-none focus:border-indigo-500"
+                        />
+                      </div>
+                    )}
                   </div>
                 );
               })}

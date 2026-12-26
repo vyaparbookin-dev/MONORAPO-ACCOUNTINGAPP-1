@@ -393,6 +393,171 @@ export const bulkTagTradeContacts = async (req, res) => {
 };
 
 /**
+ * @desc    AI Voice/Chat Command to trigger batch role calls OR random number AI calls (asks Name + Reason if missing)
+ * @route   POST /api/party/ai-call-command
+ * @access  Private
+ */
+export const aiCallPartyCommand = async (req, res) => {
+  try {
+    if (!req.companyId) {
+      return res.status(400).json({ success: false, message: "Company ID is missing" });
+    }
+
+    const {
+      command = "",
+      roleId = "",
+      scheme = "",
+      pendingPhone = "",
+      contactName = "",
+      reason = ""
+    } = req.body;
+
+    const text = String(command || "").trim();
+    const lower = text.toLowerCase();
+
+    // 1. Detect Role/Category batch request (e.g. "10 plumbers ko call lagao", "sabhi painters ko call karo")
+    const ROLE_DETECT = [
+      { id: "plumber", rx: /\b(plumber|plumbers|nal)\b/i },
+      { id: "painter", rx: /\b(painter|painters|rang|putty)\b/i },
+      { id: "contractor", rx: /\b(contractor|contractors|thekedar|mistri|bore)\b/i },
+      { id: "electrician", rx: /\b(electrician|electricians|bijli)\b/i },
+      { id: "carpenter", rx: /\b(carpenter|carpenters)\b/i },
+      { id: "supplier", rx: /\b(supplier|suppliers|vendor)\b/i },
+      { id: "customer", rx: /\b(customer|customers|grahak)\b/i }
+    ];
+
+    const detectedRole = roleId
+      ? String(roleId).toLowerCase().trim()
+      : (ROLE_DETECT.find((r) => r.rx.test(lower))?.id || "");
+
+    // Extract any 10-digit Indian mobile number in command or pendingPhone
+    const phoneMatch = (pendingPhone || text).replace(/[\s\-+]/g, "").match(/(?:91)?([6-9]\d{9})/);
+    const targetPhone = phoneMatch ? phoneMatch[1] : "";
+
+    // Case A: Random / Specific Phone Number Call
+    if (targetPhone) {
+      const existingParty = await Party.findOne({
+        companyId: req.companyId,
+        mobileNumber: { $regex: new RegExp(`${targetPhone}$`) },
+        isActive: true
+      }).lean();
+
+      let parsedName = String(contactName || existingParty?.name || "").trim();
+      let parsedReason = String(reason || scheme || existingParty?.notes || "").trim();
+
+      // Try extracting "naam X hai" / "reason Y hai" from natural Hinglish reply when pendingPhone was set
+      if (!parsedName && pendingPhone && text) {
+        const nameMatch = text.match(/(?:naam|name)\s*(?:hai|is|:|-)?\s*([a-zA-Z\u0900-\u097F ]{2,30})/i);
+        if (nameMatch) parsedName = nameMatch[1].trim();
+        else if (!/\d{6,}/.test(text)) {
+          const parts = text.split(/,|aur|and|reason|kaam|ke liye|scheme/i).map((s) => s.trim()).filter(Boolean);
+          if (parts.length >= 1 && parts[0].length <= 35) parsedName = parts[0];
+          if (parts.length >= 2 && !parsedReason) parsedReason = parts.slice(1).join(" ");
+        }
+      }
+      if (!parsedReason && pendingPhone && text && text !== parsedName) {
+        const reasonMatch = text.match(/(?:reason|kaam|scheme|liye|baat|offer)\s*(?:hai|is|:|-)?\s*(.+)/i);
+        parsedReason = reasonMatch ? reasonMatch[1].trim() : text;
+      }
+
+      // If unknown random number and missing Name or Reason -> ask user!
+      if (!existingParty && (!parsedName || !parsedReason)) {
+        const missing = [];
+        if (!parsedName) missing.push("1️⃣ **Unka Naam** kya hai?");
+        if (!parsedReason) missing.push("2️⃣ **Kis kaam / reason / scheme** ke liye call karna hai?");
+        return res.status(200).json({
+          success: true,
+          needsDetails: true,
+          pendingPhone: targetPhone,
+          knownName: parsedName,
+          knownReason: parsedReason,
+          reply: `📞 Random number **${targetPhone}** par AI call lagane se pehle yeh details bataiye:\n${missing.join("\n")}\n\n_(Jaise: "Naam Ramesh hai, Asian Paints putty scheme batani hai")_`
+        });
+      }
+
+      const finalName = parsedName || "Customer";
+      const finalGoal = parsedReason || (existingParty?.currentBalance > 0
+        ? `Pending udhari ₹${existingParty.currentBalance} payment reminder`
+        : `Business follow-up call`);
+
+      const callRes = await dispatchLiveCallToDealClose({
+        phone: targetPhone,
+        name: finalName,
+        partyId: existingParty?._id ? String(existingParty._id) : null,
+        contactType: existingParty?.contactCategory || "customer",
+        dueAmount: Number(existingParty?.currentBalance || 0),
+        customGoal: finalGoal,
+        notes: finalGoal
+      });
+
+      return res.status(200).json({
+        success: true,
+        dispatched: Boolean(callRes?.dispatched),
+        needsDetails: false,
+        reply: callRes?.dispatched
+          ? `✅ **AI Call Started!** **${finalName} (${targetPhone})** ko live call lag rahi hai.\n🎯 Reason/Scheme: ${finalGoal}`
+          : `⚠️ Call queue/info: ${callRes?.message || "DealClose AI Gateway se connect check karein"}`
+      });
+    }
+
+    // Case B: Batch Call by Role (e.g. "10 plumbers ko call lagao")
+    if (detectedRole) {
+      const limitMatch = text.match(/\b(\d{1,2})\b/);
+      const limitCount = limitMatch ? Math.min(50, Math.max(1, Number(limitMatch[1]))) : 20;
+      const parties = await Party.find({
+        companyId: req.companyId,
+        isActive: true,
+        mobileNumber: { $exists: true, $ne: "" },
+        $or: [
+          { contactCategory: detectedRole },
+          { profession: new RegExp(detectedRole, "i") }
+        ]
+      }).limit(limitCount).lean();
+
+      if (parties.length === 0) {
+        return res.status(200).json({
+          success: true,
+          dispatchedCount: 0,
+          reply: `⚠️ VyaparBook me **"${detectedRole}"** tag wali koi active mobile number party nahi mili. Pehle **"📱 1-Tap Mistri/Contact Tagger"** se unhe tag karein!`
+        });
+      }
+
+      let dispatchedCount = 0;
+      for (const p of parties) {
+        const cleanDigits = String(p.mobileNumber || "").replace(/\D/g, "");
+        if (cleanDigits.length < 10) continue;
+        const perPartyGoal = String(p.notes || scheme || reason || `Special ${detectedRole} scheme / rate update`).trim();
+        const r = await dispatchLiveCallToDealClose({
+          phone: cleanDigits.slice(-10),
+          name: p.name,
+          partyId: String(p._id),
+          contactType: p.contactCategory || detectedRole,
+          dueAmount: Number(p.currentBalance || 0),
+          customGoal: perPartyGoal,
+          notes: perPartyGoal
+        });
+        if (r?.dispatched) dispatchedCount++;
+      }
+
+      return res.status(200).json({
+        success: true,
+        dispatchedCount,
+        totalMatched: parties.length,
+        reply: `📞 **${parties.length} "${detectedRole}" contacts** ke liye AI Calling trigger ki gayi (${dispatchedCount} live dispatched)! Har kisi ko unke alag scheme/note ke hisab se call jayegi aur call ke baad CRM me auto-save hoga.`
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      needsDetails: false,
+      reply: `🤖 Samajh nahi aaya kis ko call karna hai. Aap aise bol/likh sakte hain:\n• *"10 plumbers ko call lagao"*\n• *"Sabhi painters ko Asian Paints scheme ke liye call karo"*\n• Ya koi bhi **10-digit number** (e.g. *9876543210 ko call lagao*)`
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, error: error.message });
+  }
+};
+
+/**
  * @desc    Get quick summary for a party (last purchase date and amount)
  * @route   GET /api/parties/:id/quick-summary
  * @access  Private
