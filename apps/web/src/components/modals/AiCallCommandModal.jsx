@@ -1,5 +1,5 @@
 import React, { useState, useRef } from 'react';
-import { X, Mic, MicOff, Send, Bot, PhoneCall, Loader2 } from 'lucide-react';
+import { X, Mic, MicOff, Send, Bot, PhoneCall, Loader2, BarChart3, RefreshCw } from 'lucide-react';
 import api from '../../services/api';
 
 const QUICK_CHIPS = [
@@ -21,7 +21,22 @@ export default function AiCallCommandModal({ isOpen, onClose }) {
   const [pendingState, setPendingState] = useState(null);
   const [sending, setSending] = useState(false);
   const [listening, setListening] = useState(false);
+  const [activeTab, setActiveTab] = useState('chat');
+  const [reportData, setReportData] = useState(null);
+  const [loadingReport, setLoadingReport] = useState(false);
   const recognitionRef = useRef(null);
+
+  const loadReport = async () => {
+    setLoadingReport(true);
+    try {
+      const res = await api.get('/party/ai-call-report');
+      setReportData(res.data?.report || null);
+    } catch (_) {
+      setReportData(null);
+    } finally {
+      setLoadingReport(false);
+    }
+  };
 
   if (!isOpen) return null;
 
@@ -108,6 +123,89 @@ export default function AiCallCommandModal({ isOpen, onClose }) {
           </button>
         </div>
 
+        <div className="px-4 pt-2 bg-white border-b border-slate-200 flex gap-4">
+          <button
+            type="button"
+            onClick={() => setActiveTab('chat')}
+            className={`pb-2 text-xs font-black border-b-2 transition cursor-pointer ${
+              activeTab === 'chat' ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            🤖 AI Call Chat / Mic
+          </button>
+          <button
+            type="button"
+            onClick={() => { setActiveTab('report'); loadReport(); }}
+            className={`pb-2 text-xs font-black border-b-2 transition cursor-pointer flex items-center gap-1 ${
+              activeTab === 'report' ? 'border-indigo-600 text-indigo-700' : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <BarChart3 size={14} /> 📊 Today&apos;s Report &amp; Baatcheet
+          </button>
+        </div>
+
+        {activeTab === 'report' ? (
+          <div className="flex-1 overflow-y-auto p-4 space-y-4 bg-slate-50/50">
+            <div className="flex items-center justify-between">
+              <div className="text-xs font-black text-slate-700">
+                Aaj ke AI Calls ({reportData?.date || 'Today'}) — Total: {reportData?.totalTodayCalls || 0} (VyaparBook Local: {reportData?.localTodayCount || 0})
+              </div>
+              <button
+                type="button"
+                onClick={loadReport}
+                className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-xs font-bold text-slate-700 flex items-center gap-1 cursor-pointer"
+              >
+                <RefreshCw size={12} /> Refresh
+              </button>
+            </div>
+
+            {loadingReport ? (
+              <div className="py-10 text-center text-xs text-slate-500">Report load ho rahi hai...</div>
+            ) : (
+              <>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {(reportData?.roleBreakdown || []).map((r) => (
+                    <div key={r.roleId} className="bg-white border border-slate-200 rounded-xl p-3 space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-black uppercase text-slate-800">{r.roleId}</span>
+                        <span className="text-xs font-bold text-indigo-700">{r.totalCalls} Calls</span>
+                      </div>
+                      <div className="flex flex-wrap gap-1 text-[10px] font-bold">
+                        <span className="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800">Interested: {r.interested}</span>
+                        <span className="px-2 py-0.5 rounded bg-blue-100 text-blue-800">Ordered: {r.ordered}</span>
+                        <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800">Callback: {r.callback}</span>
+                        <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800">Not Int: {r.notInterested}</span>
+                        <span className="px-2 py-0.5 rounded bg-slate-200 text-slate-700">No Ans: {r.noAnswer}</span>
+                      </div>
+                    </div>
+                  ))}
+                  {(!reportData?.roleBreakdown || reportData.roleBreakdown.length === 0) && (
+                    <div className="col-span-full text-xs text-slate-500 bg-white border border-slate-200 rounded-xl p-4 text-center">
+                      Aaj abhi tak koi role-wise AI call nahi hua hai.
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  <h4 className="text-xs font-black text-slate-700">💬 Recent Baatcheet / Transcripts:</h4>
+                  {(reportData?.recentTranscripts || []).map((t) => (
+                    <div key={t.id} className="bg-white border border-slate-200 rounded-xl p-3 space-y-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-slate-800">{t.contactName} ({t.contactPhone}) — <span className="uppercase text-indigo-700">{t.roleId}</span></span>
+                        <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold uppercase">{t.outcome}</span>
+                      </div>
+                      <p className="text-xs text-slate-600 whitespace-pre-line">{t.transcript || 'Summary pending'}</p>
+                    </div>
+                  ))}
+                  {(!reportData?.recentTranscripts || reportData.recentTranscripts.length === 0) && (
+                    <p className="text-xs text-slate-400">Abhi koi transcript available nahi hai.</p>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        ) : (
+        <>
         <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 space-y-2">
           <div className="flex flex-wrap gap-1.5">
             {QUICK_CHIPS.map(chip => (
@@ -188,6 +286,8 @@ export default function AiCallCommandModal({ isOpen, onClose }) {
             <Send size={15} /> Bhejein
           </button>
         </form>
+        </>
+        )}
       </div>
     </div>
   );

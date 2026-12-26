@@ -11,7 +11,7 @@ import { getPartiesFromSupabase, getPartyByIdFromSupabase, getPartyTransactionsF
 export { getPartyByIdFromSupabase };
 import { supabase } from "../config/supabase.js";
 import { getPrimaryDocumentPhone, getEffectiveCompanyContacts, normalizeOfficeContacts } from "../utils/companyContacts.js";
-import { dispatchLiveCallToDealClose, autoSyncPartyToDealClose, autoSyncPaymentToDealClose, syncEventToDealClose } from "../services/dealcloseCallBridge.js";
+import { dispatchLiveCallToDealClose, autoSyncPartyToDealClose, autoSyncPaymentToDealClose, syncEventToDealClose, fetchAiCallReportFromDealClose } from "../services/dealcloseCallBridge.js";
 
 export const createParty = async (req, res) => {
   try {
@@ -551,6 +551,62 @@ export const aiCallPartyCommand = async (req, res) => {
       success: true,
       needsDetails: false,
       reply: `🤖 Samajh nahi aaya kis ko call karna hai. Aap aise bol/likh sakte hain:\n• *"10 plumbers ko call lagao"*\n• *"Sabhi painters ko Asian Paints scheme ke liye call karo"*\n• Ya koi bhi **10-digit number** (e.g. *9876543210 ko call lagao*)`
+    });
+  } catch (error) {
+    return res.status(500).json({ success: false, error: error.message });
+  }
+};
+
+/**
+ * @desc    Today's Role-Wise AI Call Report & Transcript Viewer (DealClose + VyaparBook merged)
+ * @route   GET /api/party/ai-call-report
+ * @access  Private
+ */
+export const getAiCallDailyReport = async (req, res) => {
+  try {
+    if (!req.companyId) {
+      return res.status(400).json({ success: false, message: "Company ID is missing" });
+    }
+
+    const startOfDay = new Date();
+    startOfDay.setHours(0, 0, 0, 0);
+
+    const [dealcloseRes, localCalledParties] = await Promise.all([
+      fetchAiCallReportFromDealClose(req.user?.email || ""),
+      Party.find({
+        companyId: req.companyId,
+        isActive: true,
+        lastCalledAt: { $gte: startOfDay }
+      }).select("name mobileNumber contactCategory profession callStatus followUpNotes lastCalledAt").lean()
+    ]);
+
+    const dcReport = dealcloseRes?.report || {
+      date: startOfDay.toISOString().split("T")[0],
+      totalTodayCalls: 0,
+      roleBreakdown: [],
+      recentTranscripts: []
+    };
+
+    const localRoleBreakdown = {};
+    for (const p of localCalledParties) {
+      const rKey = String(p.profession || p.contactCategory || "customer").toLowerCase().trim();
+      if (!localRoleBreakdown[rKey]) {
+        localRoleBreakdown[rKey] = { roleId: rKey, totalCalls: 0, promised: 0, called: 0, didNotPick: 0 };
+      }
+      localRoleBreakdown[rKey].totalCalls++;
+      if (p.callStatus === "promised" || p.callStatus === "paid") localRoleBreakdown[rKey].promised++;
+      else if (p.callStatus === "did_not_pick" || p.callStatus === "busy") localRoleBreakdown[rKey].didNotPick++;
+      else localRoleBreakdown[rKey].called++;
+    }
+
+    return res.status(200).json({
+      success: true,
+      report: {
+        ...dcReport,
+        dealcloseConnected: Boolean(dealcloseRes?.success),
+        localTodayCount: localCalledParties.length,
+        localRoleBreakdown: Object.values(localRoleBreakdown)
+      }
     });
   } catch (error) {
     return res.status(500).json({ success: false, error: error.message });

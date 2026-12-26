@@ -176,3 +176,25 @@ export function autoSyncPaymentToDealClose({ party, amountReceived = 0, billNumb
     notes: notes || ''
   });
 }
+
+export async function fetchAiCallReportFromDealClose(userEmail = '') {
+  const { baseUrl, bridgeKey } = getBridgeConfig();
+  try {
+    const qs = userEmail ? `?userEmail=${encodeURIComponent(userEmail)}` : '';
+    const response = await fetch(`${baseUrl}/api/vyaparbook/ai-call-report${qs}`, {
+      method: 'GET',
+      headers: {
+        'Accept': 'application/json',
+        'x-api-key': bridgeKey
+      },
+      signal: AbortSignal.timeout(15000)
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || !data?.success) {
+      return { success: false, report: null, message: data?.message || `HTTP ${response.status}` };
+    }
+    return { success: true, report: data.report };
+  } catch (err) {
+    return { success: false, report: null, message: err.message };
+  }
+}
