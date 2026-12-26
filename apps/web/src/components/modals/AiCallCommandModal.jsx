@@ -176,6 +176,10 @@ export default function AiCallCommandModal({ isOpen, onClose }) {
                         <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800">Callback: {r.callback}</span>
                         <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-800">Not Int: {r.notInterested}</span>
                         <span className="px-2 py-0.5 rounded bg-slate-200 text-slate-700">No Ans: {r.noAnswer}</span>
+                        {r.paymentPromised > 0 && <span className="px-2 py-0.5 rounded bg-cyan-100 text-cyan-800">Udhar Date: {r.paymentPromised}</span>}
+                        {r.wantsToJoin > 0 && <span className="px-2 py-0.5 rounded bg-teal-100 text-teal-800">Join: {r.wantsToJoin}</span>}
+                        {r.notJoining > 0 && <span className="px-2 py-0.5 rounded bg-orange-100 text-orange-800">No Join: {r.notJoining}</span>}
+                        {r.issuesCount > 0 && <span className="px-2 py-0.5 rounded bg-red-100 text-red-800">Issues: {r.issuesCount}</span>}
                       </div>
                     </div>
                   ))}
@@ -192,7 +196,12 @@ export default function AiCallCommandModal({ isOpen, onClose }) {
                     <div key={t.id} className="bg-white border border-slate-200 rounded-xl p-3 space-y-1">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-bold text-slate-800">{t.contactName} ({t.contactPhone}) — <span className="uppercase text-indigo-700">{t.roleId}</span></span>
-                        <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold uppercase">{t.outcome}</span>
+                        <div className="flex items-center gap-1">
+                          {t.smartTag && t.smartTag !== t.outcome && (
+                            <span className="text-[10px] px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-bold uppercase">{String(t.smartTag).replace(/_/g, ' ')}</span>
+                          )}
+                          <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-bold uppercase">{t.outcome}</span>
+                        </div>
                       </div>
                       <p className="text-xs text-slate-600 whitespace-pre-line">{t.transcript || 'Summary pending'}</p>
                     </div>
