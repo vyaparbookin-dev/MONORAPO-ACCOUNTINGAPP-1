@@ -14,6 +14,7 @@ import { GoogleGenerativeAI } from "@google/generative-ai";
 import { parseStatementRows, parseStatementReport, extractText } from "../bill-scanner/ocrExtractor.js";
 import { syncPartyTxToSupabase, syncPartyToSupabase, mongoIdToUuid } from "../services/supabaseSyncService.js";
 import { getPartyByIdFromSupabase } from "../services/supabaseReadService.js";
+import { autoSyncPaymentToDealClose } from "../services/dealcloseCallBridge.js";
 
 let razorpay;
 const getRazorpayInstance = () => {
@@ -448,6 +449,12 @@ export const addPaymentEntry = async (req, res) => {
 
     syncPartyTxToSupabase(transaction, sbPartyUuid).catch(e => console.warn("[Supabase Sync] Party Tx dual-write note:", e.message));
     syncPartyToSupabase(mongoParty || party).catch(e => console.warn("[Supabase Sync] Party dual-write note:", e.message));
+    autoSyncPaymentToDealClose({
+      party: mongoParty || party,
+      amountReceived: type === 'received' ? numAmount : 0,
+      eventType: type === 'received' ? 'payment_received' : 'party_updated',
+      notes: notes || ''
+    });
 
     const availableLimit = party.creditLimit ? Math.max(0, party.creditLimit - (party.currentBalance || 0)) : 0;
 
@@ -621,6 +628,12 @@ export const addBulkPaymentEntry = async (req, res) => {
     syncPartyToSupabase(mongoParty).catch(e => console.warn("[Supabase Sync] Bulk party note:", e.message));
     insertedDocs.forEach(doc => {
       syncPartyTxToSupabase(doc, sbPartyUuid).catch(e => console.warn("[Supabase Sync] Bulk tx note:", e.message));
+    });
+    autoSyncPaymentToDealClose({
+      party: mongoParty,
+      amountReceived: netBalanceChange < 0 ? Math.abs(netBalanceChange) : 0,
+      eventType: netBalanceChange < 0 ? 'payment_received' : 'party_updated',
+      notes: 'Bulk Ledger Entry'
     });
 
     res.status(201).json({

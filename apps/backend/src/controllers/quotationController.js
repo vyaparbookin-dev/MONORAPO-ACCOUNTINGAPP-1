@@ -18,7 +18,7 @@ import {
 import { getQuotationsFromSupabase, getQuotationByIdFromSupabase } from '../services/supabaseReadService.js';
 import { formatCompanyContactsWhatsApp, getCompanyBrandInfo } from '../utils/companyContacts.js';
 import { uploadBillImage } from '../services/storageService.js';
-import { dispatchLiveCallToDealClose } from '../services/dealcloseCallBridge.js';
+import { dispatchLiveCallToDealClose, autoSyncQuotationToDealClose, autoSyncBillToDealClose } from '../services/dealcloseCallBridge.js';
 
 const resolveUploadedQuotationImages = async (rawImages, companyId) => {
   if (!Array.isArray(rawImages)) return [];
@@ -88,6 +88,7 @@ export const createQuotation = async (req, res) => {
 
     await quotation.save();
     await awaitDualWrite(syncQuotationToSupabase(quotation), 'createQuotation');
+    autoSyncQuotationToDealClose(quotation, 'quotation_created');
     res.status(201).json({ success: true, message: "Quotation created successfully", data: quotation });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
@@ -160,6 +161,7 @@ export const updateQuotation = async (req, res) => {
     );
     if (!quotation) return res.status(404).json({ success: false, message: "Quotation not found" });
     await awaitDualWrite(syncQuotationToSupabase(quotation), 'updateQuotation');
+    autoSyncQuotationToDealClose(quotation, 'quotation_updated');
     res.status(200).json({ success: true, message: "Quotation updated successfully", data: quotation });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
@@ -183,6 +185,7 @@ export const updateQuotationStatus = async (req, res) => {
     );
     if (!quotation) return res.status(404).json({ success: false, message: "Quotation not found" });
     await awaitDualWrite(syncQuotationToSupabase(quotation), 'updateQuotationStatus');
+    autoSyncQuotationToDealClose(quotation, 'quotation_updated');
     res.status(200).json({ success: true, message: `Status updated to ${status}`, data: quotation });
   } catch (error) {
     res.status(500).json({ success: false, error: error.message });
@@ -307,6 +310,11 @@ export const convertQuotationToBill = async (req, res) => {
     quotation.convertedBillId = bill._id;
     await quotation.save();
     await awaitDualWrite(syncQuotationToSupabase(quotation), 'convertQuotationStatus');
+
+    Promise.resolve()
+      .then(() => (quotation.partyId ? Party.findById(quotation.partyId).lean() : null))
+      .then((linkedParty) => autoSyncBillToDealClose(bill, linkedParty, 'quotation_converted', quotation.quotationNumber))
+      .catch(() => {});
 
     res.status(201).json({
       success: true,

@@ -11,7 +11,7 @@ import { getPartiesFromSupabase, getPartyByIdFromSupabase, getPartyTransactionsF
 export { getPartyByIdFromSupabase };
 import { supabase } from "../config/supabase.js";
 import { getPrimaryDocumentPhone, getEffectiveCompanyContacts, normalizeOfficeContacts } from "../utils/companyContacts.js";
-import { dispatchLiveCallToDealClose } from "../services/dealcloseCallBridge.js";
+import { dispatchLiveCallToDealClose, autoSyncPartyToDealClose, autoSyncPaymentToDealClose, syncEventToDealClose } from "../services/dealcloseCallBridge.js";
 
 export const createParty = async (req, res) => {
   try {
@@ -112,6 +112,7 @@ export const createParty = async (req, res) => {
       inactiveParty.updatedAt = new Date();
       await inactiveParty.save();
       syncPartyToSupabase(inactiveParty).catch(e => console.warn("[Supabase Sync] Party dual-write note:", e.message));
+      autoSyncPartyToDealClose(inactiveParty, "party_created");
       return res.status(201).json({ success: true, party: inactiveParty, message: `Party ${name} created successfully!` });
     }
 
@@ -131,6 +132,7 @@ export const createParty = async (req, res) => {
     });
     await party.save();
     syncPartyToSupabase(party).catch(e => console.warn("[Supabase Sync] Party dual-write note:", e.message));
+    autoSyncPartyToDealClose(party, "party_created");
     res.status(201).json({ success: true, party, message: `Party ${name} created successfully!` });
   } catch (error) {
     if (error.code === 11000) {
@@ -235,6 +237,20 @@ export const bulkCreateParties = async (req, res) => {
       existingNames.add(lowerName);
       if (mobile) existingMobiles.add(mobile);
       createdCount++;
+    }
+
+    if (createdParties.length > 0) {
+      syncEventToDealClose({
+        eventType: "bulk_parties",
+        records: createdParties.map((p) => ({
+          eventType: "party_created",
+          partyId: String(p._id),
+          name: p.name,
+          phone: p.mobileNumber || "",
+          partyType: p.partyType || "customer",
+          currentBalance: Number(p.currentBalance || 0)
+        }))
+      });
     }
 
     res.status(200).json({
@@ -2352,6 +2368,13 @@ export const clearPartyBalance = async (req, res) => {
       supabase.from("parties").update({ current_balance: 0, opening_balance: 0, updated_at: new Date().toISOString() }).eq("id", pUuid).then(() => {}, () => {});
     }
 
+    autoSyncPaymentToDealClose({
+      party,
+      amountReceived: Math.abs(trueNetBalance || 0),
+      eventType: "balance_cleared",
+      notes: "Account Settled (₹0)"
+    });
+
     res.json({
       success: true,
       message: `पार्टी '${party.name}' का हिसाब सफलतापूर्वक चुकता (₹0) कर दिया गया!`,
@@ -2747,6 +2770,7 @@ export const updateParty = async (req, res) => {
 
     const partyToSync = party ? party.toObject() : { ...req.body, _id: id, id, companyId: req.companyId };
     syncPartyToSupabase(partyToSync).catch(e => console.warn("[Supabase Sync] Party dual-write note:", e.message));
+    autoSyncPartyToDealClose(partyToSync, "party_updated");
 
     res.json({ success: true, party: partyToSync, message: "Party updated successfully!" });
   } catch (error) {

@@ -30,6 +30,39 @@ import Coupon from "../modules/loyalty/models/coupon.js";
 import CustomerStampCard from "../modules/loyalty/models/customerStampCard.js";
 import { adjustStockForLineItems } from "../utils/stockUnitHelper.js";
 import { syncBillToSupabase, syncBillDeleteToSupabase, syncPartyToSupabase, syncPartyTxToSupabase, syncBankAccountToSupabase, syncProductToSupabase, awaitDualWrite, mongoIdToUuid } from "../services/supabaseSyncService.js";
+import { uploadBillImage } from "../services/storageService.js";
+import { autoSyncBillToDealClose } from "../services/dealcloseCallBridge.js";
+
+const resolveUploadedBillImages = async ({ billImageUrl, billImageUrls, handoverPhotoUrl, companyId }) => {
+  const raw = [];
+  if (Array.isArray(billImageUrls)) raw.push(...billImageUrls);
+  if (billImageUrl) raw.push(billImageUrl);
+  if (handoverPhotoUrl) raw.push(handoverPhotoUrl);
+  const uniqueRaw = Array.from(new Set(raw.map((u) => String(u || "").trim()).filter(Boolean))).slice(0, 6);
+  const uploadedUrls = [];
+  for (let i = 0; i < uniqueRaw.length; i++) {
+    const val = uniqueRaw[i];
+    if (val.startsWith("data:")) {
+      try {
+        const up = await uploadBillImage({
+          fileData: val,
+          fileName: `bill_${Date.now()}_${i}.jpg`,
+          companyId: String(companyId || "common"),
+        });
+        uploadedUrls.push(up?.url || val);
+      } catch (e) {
+        uploadedUrls.push(val);
+      }
+    } else {
+      uploadedUrls.push(val);
+    }
+  }
+  const clean = Array.from(new Set(uploadedUrls.filter(Boolean)));
+  return {
+    billImageUrl: clean[0] || "",
+    billImageUrls: clean,
+  };
+};
 import { supabase } from "../config/supabase.js";
 import { getBillsFromSupabase, getBillByIdFromSupabase, getProductByIdFromSupabase } from "../services/supabaseReadService.js";
 import { scanBillToEntry } from "../bill-scanner/index.js";
@@ -305,6 +338,12 @@ _(नोट: कृपया अपने मोबाइल पर उपरो
     });
 
     const parsedCreateBillDate = parseBillDateSafe(date || req.body.billDate || req.body.rawDate, new Date());
+    const resolvedImgs = await resolveUploadedBillImages({
+      billImageUrl: req.body.billImageUrl,
+      billImageUrls: req.body.billImageUrls,
+      handoverPhotoUrl: req.body.handoverPhotoUrl,
+      companyId: req.companyId,
+    });
     const bill = new Bill({
       ...req.body,
       companyId: req.companyId,
@@ -324,8 +363,9 @@ _(नोट: कृपया अपने मोबाइल पर उपरो
       receivedAmount: receivedAmt,
       balanceAmount: udharAmount,
       splitPayments: sp ? { cash: splitCash, upi: splitUpi, udhar: splitUdhar } : { cash: normalizedMethod === "cash" ? receivedAmt : 0, upi: upiCreditAmt, udhar: udharAmount },
-      billImageUrl: req.body.billImageUrl || req.body.handoverPhotoUrl || "",
-      handoverPhotoUrl: req.body.handoverPhotoUrl || req.body.billImageUrl || "",
+      billImageUrl: resolvedImgs.billImageUrl,
+      billImageUrls: resolvedImgs.billImageUrls,
+      handoverPhotoUrl: req.body.handoverPhotoUrl || resolvedImgs.billImageUrl || "",
       handoverGeoLocation: req.body.handoverGeoLocation || null,
       dueDate: finalDueDate,
       isUdharProtected: shouldProtectWithOtp,
@@ -390,7 +430,9 @@ _(नोट: कृपया अपने मोबाइल पर उपरो
           referenceBillId: bill._id,
           debit: udharAmount,
           credit: 0,
-          type: 'bill'
+          type: 'bill',
+          billImageUrl: bill.billImageUrl || "",
+          billImageUrls: Array.isArray(bill.billImageUrls) ? bill.billImageUrls : (bill.billImageUrl ? [bill.billImageUrl] : [])
         }).catch(() => null);
         if (billTx) syncPartyTxToSupabase(billTx, activeParty._id).catch(() => {});
       }
@@ -537,6 +579,11 @@ _(नोट: कृपया अपने मोबाइल पर उपरो
 
     sendAutoWhatsappMessage(req.companyId, bill).catch(err => console.error("Non-blocking WA Error:", err));
 
+    Promise.resolve()
+      .then(() => (bill.partyId ? Party.findById(bill.partyId).lean() : null))
+      .then((linkedParty) => autoSyncBillToDealClose(bill, linkedParty, "bill_created"))
+      .catch(() => {});
+
       const custPhoneClean = String(customerMobile || req.body.customerPhone || req.body.phone || "").replace(/\D/g, "");
       const waLink = custPhoneClean 
         ? `https://wa.me/${custPhoneClean.slice(-10)}?text=${encodeURIComponent(legalAgreementText)}`
@@ -612,10 +659,52 @@ export const listBills = async (req, res) => {
     }
     const { page = 1, limit, search = "", startDate, endDate, partyId, status } = req.query;
 
-    // --- PHASE 2: SUPABASE PRIMARY READ ---
+    // --- PHASE 2: SUPABASE PRIMARY READ (+ MongoDB Bill Photo Enrichment) ---
     try {
       const sbResult = await getBillsFromSupabase({ companyId, search, startDate, endDate, partyId, status, page, limit });
       if (sbResult && Array.isArray(sbResult.bills) && sbResult.bills.length > 0) {
+        try {
+          const cidStr = String(companyId);
+          const coQuery = mongoose.Types.ObjectId.isValid(cidStr) ? [cidStr, new mongoose.Types.ObjectId(cidStr)] : [cidStr];
+          const mongoPhotoBills = await Bill.find({
+            companyId: { $in: coQuery },
+            isDeleted: { $ne: true },
+            $or: [
+              { billImageUrl: { $exists: true, $ne: "" } },
+              { "billImageUrls.0": { $exists: true } },
+              { handoverPhotoUrl: { $exists: true, $ne: "" } },
+            ],
+          }).select("billNumber billImageUrl billImageUrls handoverPhotoUrl").lean();
+
+          if (mongoPhotoBills.length > 0) {
+            const photoByBillNo = new Map();
+            const photoByIdUuid = new Map();
+            mongoPhotoBills.forEach((mb) => {
+              const merged = Array.from(new Set([
+                ...(Array.isArray(mb.billImageUrls) ? mb.billImageUrls : []),
+                mb.billImageUrl,
+                mb.handoverPhotoUrl,
+              ].filter(Boolean)));
+              if (merged.length === 0) return;
+              if (mb.billNumber) photoByBillNo.set(String(mb.billNumber).trim().toLowerCase(), merged);
+              if (mb._id) photoByIdUuid.set(mongoIdToUuid(mb._id), merged);
+            });
+
+            sbResult.bills = sbResult.bills.map((b) => {
+              const sbImgs = Array.isArray(b.billImageUrls) ? b.billImageUrls.filter(Boolean) : (b.billImageUrl ? [b.billImageUrl] : []);
+              const bKey = String(b.billNumber || "").trim().toLowerCase();
+              const mongoImgs = photoByBillNo.get(bKey) || photoByIdUuid.get(String(b._id || b.id)) || [];
+              if (mongoImgs.length === 0) return b;
+              const combined = Array.from(new Set([...sbImgs, ...mongoImgs].filter(Boolean)));
+              return {
+                ...b,
+                billImageUrl: b.billImageUrl || combined[0] || null,
+                billImageUrls: combined,
+              };
+            });
+          }
+        } catch (photoMergeErr) {}
+
         return res.json({
           success: true,
           data: sbResult.bills,
@@ -690,10 +779,28 @@ export const getBillById = async (req, res) => {
     const { id } = req.params;
     const isMongoId = /^[0-9a-fA-F]{24}$/.test(id);
 
-    // --- PHASE 2: SUPABASE PRIMARY READ ---
+    // --- PHASE 2: SUPABASE PRIMARY READ (+ MongoDB Photo Enrichment) ---
     try {
       const sbBill = await getBillByIdFromSupabase(id, companyId);
       if (sbBill) {
+        try {
+          const mongoMatch = isMongoId
+            ? await Bill.findOne({ _id: id, companyId }).select("billImageUrl billImageUrls handoverPhotoUrl").lean()
+            : await Bill.findOne({ billNumber: sbBill.billNumber || id, companyId }).select("billImageUrl billImageUrls handoverPhotoUrl").lean();
+          if (mongoMatch) {
+            const sbImgs = Array.isArray(sbBill.billImageUrls) ? sbBill.billImageUrls.filter(Boolean) : (sbBill.billImageUrl ? [sbBill.billImageUrl] : []);
+            const mImgs = [
+              ...(Array.isArray(mongoMatch.billImageUrls) ? mongoMatch.billImageUrls : []),
+              mongoMatch.billImageUrl,
+              mongoMatch.handoverPhotoUrl,
+            ].filter(Boolean);
+            const combined = Array.from(new Set([...sbImgs, ...mImgs]));
+            if (combined.length > 0) {
+              sbBill.billImageUrl = sbBill.billImageUrl || combined[0];
+              sbBill.billImageUrls = combined;
+            }
+          }
+        } catch (e) {}
         return res.json({ success: true, data: sbBill, bill: sbBill, source: "supabase" });
       }
     } catch (sbErr) {
@@ -777,6 +884,18 @@ export const updateBill = async (req, res) => {
     const updateBody = { ...req.body };
     if (updateBody.date) {
       updateBody.date = parseBillDateSafe(updateBody.date, new Date());
+    }
+    if (updateBody.billImageUrl !== undefined || updateBody.billImageUrls !== undefined || updateBody.handoverPhotoUrl !== undefined) {
+      const resolvedUp = await resolveUploadedBillImages({
+        billImageUrl: updateBody.billImageUrl,
+        billImageUrls: updateBody.billImageUrls,
+        handoverPhotoUrl: updateBody.handoverPhotoUrl,
+        companyId: req.companyId,
+      });
+      if (resolvedUp.billImageUrls.length > 0) {
+        updateBody.billImageUrl = resolvedUp.billImageUrl;
+        updateBody.billImageUrls = resolvedUp.billImageUrls;
+      }
     }
 
     let bill = null;
@@ -890,8 +1009,14 @@ export const updateBill = async (req, res) => {
     }
     
     // Sync to Supabase
-    const billToSync = { ...req.body, _id: id, id, companyId: req.companyId };
+    const billObj = bill?.toObject ? bill.toObject() : (bill || {});
+    const billToSync = { ...billObj, ...updateBody, _id: billObj._id || id, id: billObj._id || id, companyId: req.companyId };
     await awaitDualWrite(syncBillToSupabase(billToSync), "updateBill");
+
+    Promise.resolve()
+      .then(() => (billToSync.partyId ? Party.findById(billToSync.partyId).lean() : null))
+      .then((linkedParty) => autoSyncBillToDealClose(billToSync, linkedParty, "bill_updated"))
+      .catch(() => {});
 
     res.json({ success: true, bill, message: "Bill updated successfully!" });
   } catch (error) {
