@@ -354,13 +354,8 @@ export default function DashboardScreen() {
     const now = new Date();
     const endOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
     
-    if (range === "allyear") {
-      const startOfYear = new Date(now.getFullYear(), 0, 1, 0, 0, 0, 0);
-      return items.filter(item => {
-        if (!item) return false;
-        const d = safeParseDate(item.date || item.rawDate || item.createdAt);
-        return d && d >= startOfYear && d <= endOfToday;
-      });
+    if (range === "allyear" || range === "all") {
+      return items.filter(Boolean);
     }
 
     const daysMap = { "last7days": 7, "last30days": 30, "last90days": 90 };

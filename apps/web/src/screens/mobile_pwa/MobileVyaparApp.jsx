@@ -245,8 +245,8 @@ const parseAnyDate = (val) => {
   let str = String(val).trim();
   if (!str || str.toLowerCase() === "today" || str === "आज") return new Date();
 
-  // 1. Strict YYYY-MM-DD or YYYY/MM/DD (with or without time) - parse at noon local time to avoid timezone drift
-  const ymd = str.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})(?:T|\s|$)/);
+  // 1. Calendar date strings (YYYY-MM-DD, with optional midnight T00:00:00) -> parse at noon local time to avoid UTC midnight shift
+  const ymd = str.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})(?:$|T00:00:00(?:\.\d+)?Z?$)/);
   if (ymd) {
     const parsed = new Date(Number(ymd[1]), Number(ymd[2]) - 1, Number(ymd[3]), 12, 0, 0);
     if (!isNaN(parsed.getTime())) return parsed;
@@ -4425,13 +4425,20 @@ function MobileVyaparAppContent() {
     return isDebit && isPaid;
   };
 
+  const getWeekStartDate = () => {
+    const w = new Date();
+    w.setDate(w.getDate() - 6);
+    w.setHours(0, 0, 0, 0);
+    return w;
+  };
+
   const getTxFilterMatch = (tx, filter) => {
     if (filter === "all") return true;
     const d = parseAnyDate(tx.date || tx.createdAt);
     if (!d) return false;
     if (filter === "today") return isSameLocalDate(d, new Date());
     if (filter === "yesterday") return isSameLocalDate(d, new Date(Date.now() - 86400000));
-    if (filter === "week") return d >= new Date(Date.now() - 7 * 86400000);
+    if (filter === "week") return d >= getWeekStartDate();
     return true;
   };
 
@@ -4466,8 +4473,7 @@ function MobileVyaparAppContent() {
       return isSameLocalDate(d, yest);
     }
     if (dailySaleFilter === "week") {
-      const weekAgo = new Date(Date.now() - 7 * 86400000);
-      return d >= weekAgo;
+      return d >= getWeekStartDate();
     }
     return true;
   });
@@ -4493,9 +4499,13 @@ function MobileVyaparAppContent() {
     if (!d) return false;
     if (dailySaleFilter === "today") return isSameLocalDate(d, new Date());
     if (dailySaleFilter === "yesterday") return isSameLocalDate(d, new Date(Date.now() - 86400000));
-    if (dailySaleFilter === "week") return d >= new Date(Date.now() - 7 * 86400000);
+    if (dailySaleFilter === "week") return d >= getWeekStartDate();
     return true;
   });
+
+  const allTimeDirectExpenses = (gharKharchList || [])
+    .filter(e => e && e.transactionFlow !== 'received')
+    .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
 
   const activePeriodGharKharch = activePeriodExpensesList
     .filter(e => isPersonalExpense(e) && e.transactionFlow !== 'received')
@@ -4509,7 +4519,11 @@ function MobileVyaparAppContent() {
     .reduce((sum, e) => sum + (e.transactionFlow === 'received' ? 0 : (Number(e.amount) || 0)), 0);
 
   const activePeriodCashExpenses = activePeriodExpensesList
-    .filter(e => e.transactionFlow !== 'received' && String(e.paymentMethod || 'cash').toLowerCase() === 'cash')
+    .filter(e => {
+      if (e.transactionFlow === 'received') return false;
+      const pm = String(e.paymentMethod || e.paymentMode || 'cash').toLowerCase();
+      return !pm.includes('upi') && !pm.includes('bank') && !pm.includes('cheq') && !pm.includes('online');
+    })
     .reduce((sum, e) => sum + (Number(e.amount) || 0), 0);
 
   const activePeriodSupplierPaid = (allPartyTransactions || []).filter(tx => {
@@ -9773,6 +9787,15 @@ function MobileVyaparAppContent() {
                     ) : (
                       'बिक्री दर्ज करने हेतु + बटन दबाएं'
                     )}
+                    {dailySaleFilter !== "all" && activePeriodTotalExpenses === 0 && allTimeDirectExpenses > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setDailySaleFilter("all")}
+                        className="block text-[10px] text-amber-200 hover:text-white underline font-bold mt-0.5 cursor-pointer"
+                      >
+                        💸 कुल खर्च सभी दिन: ₹{allTimeDirectExpenses.toLocaleString('en-IN')} (सभी देखें →)
+                      </button>
+                    )}
                   </div>
                 </div>
                 <div className="flex items-center gap-2">
@@ -10520,9 +10543,26 @@ function MobileVyaparAppContent() {
                     <span className="text-[9px]">→</span>
                   </div>
                   <div className="font-black text-sm text-amber-700 mt-0.5 font-mono">₹ {activePeriodTotalExpenses.toLocaleString('en-IN')}</div>
-                  <div className="text-[9px] text-amber-600 mt-0.5">{activePeriodExpensesList.length} खर्चे दर्ज</div>
+                  <div className="text-[9px] text-amber-600 mt-0.5">
+                    {activePeriodExpensesList.length > 0
+                      ? `${activePeriodExpensesList.length} खर्चे दर्ज`
+                      : (allTimeDirectExpenses > 0 && dailySaleFilter !== "all"
+                          ? `कुल: ₹${allTimeDirectExpenses.toLocaleString('en-IN')}`
+                          : "0 खर्चे दर्ज")}
+                  </div>
                 </div>
               </div>
+
+              {dailySaleFilter !== "all" && activePeriodTotalExpenses === 0 && allTimeDirectExpenses > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setDailySaleFilter("all")}
+                  className="w-full py-1.5 px-2.5 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded-xl text-[11px] font-bold text-amber-900 flex items-center justify-between cursor-pointer transition"
+                >
+                  <span>💡 {dailySaleFilter === "today" ? "आज" : dailySaleFilter === "yesterday" ? "कल" : "इस हफ़्ते"} कोई खर्च नहीं — पुरानी तारीख के कुल ₹{allTimeDirectExpenses.toLocaleString('en-IN')} खर्च देखने हेतु दबाएं</span>
+                  <span className="underline font-black shrink-0 ml-1">सभी देखें →</span>
+                </button>
+              )}
 
               {/* Shuddh In-Hand Cash Surplus Strip (Cash In - Total Expenses) */}
               <div className="pt-2 border-t border-slate-100 flex items-center justify-between flex-wrap gap-2 text-xs bg-slate-50 p-2.5 rounded-xl border border-slate-100">
@@ -10671,8 +10711,7 @@ function MobileVyaparAppContent() {
                     return isSameLocalDate(tx.dateObj, new Date(Date.now() - 86400000));
                   }
                   if (dailySaleFilter === "week") {
-                    const weekAgo = new Date(Date.now() - 7 * 86400000);
-                    return tx.dateObj >= weekAgo;
+                    return tx.dateObj >= getWeekStartDate();
                   }
                   return true;
                 });
