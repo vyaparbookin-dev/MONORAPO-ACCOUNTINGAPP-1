@@ -526,7 +526,13 @@ const getGuestMockData = (url, method = 'GET') => {
     };
   }
 
-  // 14. Staff & PagarBook
+  // 14. CRM Leads & Customer Demands
+  if (u.includes('/leads') || u.includes('/lead') || u.includes('/crm')) {
+    const lList = readLocalJson([`vb_v2_${getCurrentCompanyId() || '6a8314470d93e58ad0920950'}_leads`, 'vb_local_leads', 'leads'], []);
+    return { success: true, data: lList, leads: lList, list: lList, total: lList.length };
+  }
+
+  // 15. Staff & PagarBook
   if (u.includes('staff') || u.includes('pagarbook')) {
     const sList = readLocalJson([`vb_v2_${getCurrentCompanyId() || '6a8314470d93e58ad0920950'}_staff`, 'vb_local_staff', 'staff'], []);
     return {

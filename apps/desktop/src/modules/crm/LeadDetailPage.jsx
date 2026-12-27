@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
-import { ArrowLeft, Edit, Calendar, Phone, Mail, FileText } from 'lucide-react';
+import { ArrowLeft, Edit, Calendar, Phone, Mail, FileText, MapPin, Bot } from 'lucide-react';
 import Loader from '../../components/Loader';
 import { crmApiService } from '@repo/shared/services/crmApiService';
 
@@ -51,10 +51,12 @@ export default function LeadDetailPage() {
         <div className="flex items-start justify-between">
           <div>
             <h1 className="text-3xl font-bold text-gray-800">{lead.name}</h1>
-            <p className="text-gray-500 mt-1">Lead from: {lead.source || 'N/A'}</p>
+            <p className="text-gray-500 mt-1">
+              Lead from: {lead.source || 'N/A'} {lead.quotationNumber ? `• Quotation #${lead.quotationNumber}` : ''}
+            </p>
           </div>
           <span className={`px-3 py-1 text-sm font-bold rounded-full ${statusColors[lead.status] || 'bg-gray-100 text-gray-800'}`}>
-            {lead.status.toUpperCase()}
+            {String(lead.status || 'new').toUpperCase()}
           </span>
         </div>
 
@@ -66,19 +68,46 @@ export default function LeadDetailPage() {
             <span className="text-gray-700">{lead.mobileNumber || 'Not provided'}</span>
           </div>
           <div className="flex items-center gap-3">
+            <MapPin size={18} className="text-gray-400" />
+            <span className="text-gray-700">{lead.city || 'City not provided'}</span>
+          </div>
+          <div className="flex items-center gap-3">
             <Mail size={18} className="text-gray-400" />
             <span className="text-gray-700">{lead.email || 'Not provided'}</span>
           </div>
           <div className="flex items-center gap-3">
             <Calendar size={18} className="text-gray-400" />
-            <span className="text-gray-700">Follow-up: {lead.followUpDate ? new Date(lead.followUpDate).toLocaleDateString() : 'Not set'}</span>
+            <span className="text-gray-700">Added: {new Date(lead.entryDate || lead.createdAt).toLocaleDateString('en-IN')}</span>
+          </div>
+          <div className="flex items-center gap-3">
+            <Calendar size={18} className="text-blue-500" />
+            <span className="text-gray-700">Needed by: {lead.expectedDate ? new Date(lead.expectedDate).toLocaleDateString('en-IN') : 'Not set'}</span>
+          </div>
+          <div className="flex items-center gap-3">
+            <Bot size={18} className="text-purple-600" />
+            <span className="text-gray-700">
+              Follow-up: {lead.followUpDate ? new Date(lead.followUpDate).toLocaleDateString('en-IN') : 'Auto Tomorrow Evening (DealCloseAI)'}
+            </span>
           </div>
         </div>
 
         <div className="mt-6">
-          <h3 className="text-lg font-semibold text-gray-800 flex items-center gap-2"><FileText size={20} /> Notes</h3>
-          <p className="mt-2 p-4 bg-gray-50 rounded-lg border text-gray-600 whitespace-pre-wrap">{lead.notes || 'No notes added.'}</p>
+          <h3 className="text-lg font-semibold text-gray-800 flex items-center gap-2"><FileText size={20} /> Demand & Discussion Details</h3>
+          <p className="mt-2 p-4 bg-gray-50 rounded-lg border text-gray-600 whitespace-pre-wrap">{lead.demandDetails || lead.notes || 'No demand details added.'}</p>
         </div>
+
+        {Array.isArray(lead.imageUrls) && lead.imageUrls.length > 0 && (
+          <div className="mt-6">
+            <h3 className="text-lg font-semibold text-gray-800 mb-3">📄 Paper / Slip Photos ({lead.imageUrls.length})</h3>
+            <div className="flex flex-wrap gap-3">
+              {lead.imageUrls.map((src, idx) => (
+                <a key={idx} href={src} target="_blank" rel="noopener noreferrer">
+                  <img src={src} alt={`Lead Paper ${idx + 1}`} className="w-28 h-28 object-cover rounded-xl border shadow-xs hover:opacity-90" />
+                </a>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

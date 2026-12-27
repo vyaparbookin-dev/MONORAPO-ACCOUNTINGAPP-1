@@ -13,12 +13,38 @@ const restaurantMenuItemSchema = new mongoose.Schema({
   },
   category: {
     type: String,
-    enum: ['food', 'beverage', 'dessert', 'combo'],
-    default: 'food',
+    trim: true,
+    default: 'Main Course',
   },
   description: {
     type: String,
     trim: true,
+  },
+  isVeg: {
+    type: Boolean,
+    default: true,
+  },
+  kitchenStation: {
+    type: String,
+    enum: ['MAIN_KITCHEN', 'TANDOOR', 'BAR_BEVERAGES', 'FAST_FOOD', 'DESSERTS'],
+    default: 'MAIN_KITCHEN',
+  },
+  unit: {
+    type: String,
+    trim: true,
+    default: 'plt',
+  },
+  gstRate: {
+    type: Number,
+    default: 5,
+  },
+  productId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'Product',
+  },
+  source: {
+    type: String,
+    default: 'manual',
   },
   costPrice: {
     type: Number,

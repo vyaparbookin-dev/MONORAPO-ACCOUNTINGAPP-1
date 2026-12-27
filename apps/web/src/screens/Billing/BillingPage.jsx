@@ -42,6 +42,7 @@ import HardwareDimensionModal from "../../components/modals/HardwareDimensionMod
 import GarmentsMatrixModal from "../../components/modals/GarmentsMatrixModal";
 import PharmaBatchModal from "../../components/modals/PharmaBatchModal";
 import RestaurantKotModal from "../../components/modals/RestaurantKotModal";
+import DigitalMenuManagerModal from "../../components/modals/DigitalMenuManagerModal";
 import BanquetCateringModal from "../../components/modals/BanquetCateringModal";
 import ElectronicsImeiModal from "../../components/modals/ElectronicsImeiModal";
 import ElectricalWireModal from "../../components/modals/ElectricalWireModal";
@@ -212,6 +213,7 @@ export default function BillingPage() {
   const [showGarmentsModal, setShowGarmentsModal] = useState(false);
   const [showPharmaModal, setShowPharmaModal] = useState(false);
   const [showRestaurantModal, setShowRestaurantModal] = useState(false);
+  const [showDigitalMenuModal, setShowDigitalMenuModal] = useState(false);
   const [showRecipeModal, setShowRecipeModal] = useState(false);
   const [showBanquetModal, setShowBanquetModal] = useState(false);
   const [showAggregatorModal, setShowAggregatorModal] = useState(false);
@@ -2297,6 +2299,7 @@ export default function BillingPage() {
                         )}
                         {business.isRestaurant && (
                           <>
+                            <button type="button" onClick={() => setShowDigitalMenuModal(true)} className="text-xs text-purple-700 hover:text-purple-900 bg-purple-50 px-2 py-0.5 rounded border border-purple-300 font-bold flex items-center gap-1">📸 AI Digital Menu</button>
                             <button type="button" onClick={() => setShowRestaurantModal(true)} className="text-xs text-amber-700 hover:text-amber-900 bg-amber-50 px-2 py-0.5 rounded border border-amber-300 font-bold flex items-center gap-1">🍽️ Table KOT</button>
                             <button type="button" onClick={() => setShowPlannerModal(true)} className="text-xs text-emerald-700 hover:text-emerald-900 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-300 font-bold flex items-center gap-1">🥘 Party / Event Planner</button>
                             <button type="button" onClick={() => setShowPrepPredictionModal(true)} className="text-xs text-orange-700 hover:text-orange-900 bg-orange-50 px-2 py-0.5 rounded border border-orange-300 font-bold flex items-center gap-1">🤖 AI Prep Prediction</button>
@@ -3340,12 +3343,23 @@ export default function BillingPage() {
         inventory={inventory}
       />
 
+      {/* AI Digital Menu & Photo Scanner Modal */}
+      <DigitalMenuManagerModal
+        isOpen={showDigitalMenuModal}
+        onClose={() => setShowDigitalMenuModal(false)}
+        inventory={inventory}
+        initialTab="scan"
+        onMenuUpdated={() => loadInventory()}
+        onSendToKot={handleApplyRestaurantKot}
+      />
+
       {/* Restaurant Table & KOT Modal */}
       <RestaurantKotModal
         isOpen={showRestaurantModal}
         onClose={() => setShowRestaurantModal(false)}
         onApplyKot={handleApplyRestaurantKot}
         inventory={inventory}
+        onMenuUpdated={() => loadInventory()}
       />
 
       

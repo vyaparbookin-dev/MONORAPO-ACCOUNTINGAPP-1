@@ -356,8 +356,6 @@ export const processAutoSavingsDebits = async (list, companyId, onExpenseAdded) 
 };
 
 export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) {
-  if (!isOpen) return null;
-
   const { selectedCompany } = useCompany() || {};
   const [savingsList, setSavingsList] = useState(() => {
     try {
@@ -1752,6 +1750,8 @@ export default function MobileSavingsModal({ isOpen, onClose, onExpenseAdded }) 
 
     window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(msg)}`, "_blank");
   };
+
+  if (!isOpen) return null;
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-100 flex flex-col overflow-hidden animate-in fade-in">

@@ -3,7 +3,7 @@ import { z } from "zod";
 // Rule: Expense me title zaroori hai aur amount number hi hona chahiye (>0)
 export const expenseSchema = z.object({
   title: z.string().min(1, "Title is required"),
-  amount: z.number().positive("Amount must be greater than zero"),
+  amount: z.coerce.number().positive("Amount must be greater than zero"),
   category: z.string().optional(),
   expenseType: z.string().optional(),
   familyMember: z.string().optional(),

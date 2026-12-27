@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from "react";
 import { 
   X, Utensils, Plus, CheckCircle, Clock, ChefHat, Printer, Users, 
-  Trash2, Edit3, Sparkles, ArrowRightLeft, Scissors, ShieldAlert, Coffee, Flame, Pizza
+  Trash2, Edit3, Sparkles, ArrowRightLeft, Scissors, ShieldAlert, Coffee, Flame, Pizza, Camera, Image as ImageIcon
 } from "lucide-react";
+import DigitalMenuManagerModal from "./DigitalMenuManagerModal";
 
 const INITIAL_DEFAULT_TABLES = [
   { id: "P1", name: "🛍️ Parcel / Takeaway", zone: "Counter", capacity: 1, status: "vacant", activeKotId: null, runningTotal: 0, orderStartedAt: null },
@@ -24,7 +25,8 @@ const KITCHEN_STATIONS = [
   { id: "DESSERTS", name: "🍨 Desserts Counter", icon: "🍨" }
 ];
 
-export default function RestaurantKotModal({ isOpen, onClose, onApplyKot, inventory = [] }) {
+export default function RestaurantKotModal({ isOpen, onClose, onApplyKot, inventory = [], onMenuUpdated }) {
+  const [showDigitalMenu, setShowDigitalMenu] = useState(false);
   const coScope = (typeof window !== "undefined" && (localStorage.getItem("companyId") || "default")) || "default";
   const tablesStorageKey = `vb_restaurant_tables_v2_${coScope}`;
   const ordersStorageKey = `vb_restaurant_table_orders_v2_${coScope}`;
@@ -314,9 +316,18 @@ export default function RestaurantKotModal({ isOpen, onClose, onApplyKot, invent
               </p>
             </div>
           </div>
-          <button onClick={onClose} className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition">
-            <X className="w-5 h-5" />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowDigitalMenu(true)}
+              className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-500 hover:to-pink-500 text-white text-xs font-black flex items-center gap-1.5 shadow"
+            >
+              <Camera size={14} /> AI मेनू स्कैन &amp; फोटो
+            </button>
+            <button onClick={onClose} className="p-2 rounded-xl bg-white/10 hover:bg-white/20 text-white transition">
+              <X className="w-5 h-5" />
+            </button>
+          </div>
         </div>
 
         {/* Body */}
@@ -500,6 +511,40 @@ export default function RestaurantKotModal({ isOpen, onClose, onApplyKot, invent
               placeholder="कुकिंग निर्देश (e.g. Less Spicy, No Onion, Extra Crispy, Ice on Side)"
               className="w-full px-3 py-1.5 text-xs rounded-xl border border-slate-300 bg-white font-medium text-slate-700"
             />
+
+            {/* Visual Dish Quick-Picker Strip with Photos */}
+            {inventory.filter((p) => p && !p.isRawMaterial).length > 0 && (
+              <div className="flex gap-2 overflow-x-auto pb-1 pt-1">
+                {inventory
+                  .filter((p) => p && !p.isRawMaterial)
+                  .slice(0, 18)
+                  .map((dish) => {
+                    const imgSrc = dish.image || dish.imageUrl || "";
+                    const priceVal = Number(dish.sellingPrice || dish.price || 0);
+                    return (
+                      <button
+                        key={dish._id || dish.id || dish.name}
+                        type="button"
+                        onClick={() => {
+                          setSelectedItemName(dish.name);
+                          setItemRate(priceVal);
+                        }}
+                        className="shrink-0 w-24 bg-white border border-amber-200 hover:border-amber-500 rounded-xl p-1.5 text-left transition shadow-xs"
+                      >
+                        <div className="w-full h-12 rounded-lg bg-slate-100 overflow-hidden flex items-center justify-center mb-1">
+                          {imgSrc ? (
+                            <img src={imgSrc} alt={dish.name} className="w-full h-full object-cover" />
+                          ) : (
+                            <ImageIcon size={16} className="text-slate-300" />
+                          )}
+                        </div>
+                        <div className="text-[10px] font-bold text-slate-900 line-clamp-1">{dish.name}</div>
+                        <div className="text-[10px] font-black text-amber-800 font-mono">₹{priceVal}</div>
+                      </button>
+                    );
+                  })}
+              </div>
+            )}
           </div>
 
           {/* KOT Items List with Kitchen Station Badges & Manager PIN Trash */}
@@ -825,6 +870,36 @@ export default function RestaurantKotModal({ isOpen, onClose, onApplyKot, invent
           </div>
         </div>
       )}
+
+      {/* Embedded AI Digital Menu Scanner & Photo Editor inside KOT */}
+      <DigitalMenuManagerModal
+        isOpen={showDigitalMenu}
+        onClose={() => setShowDigitalMenu(false)}
+        inventory={inventory}
+        onMenuUpdated={onMenuUpdated}
+        onSendToKot={(kotData) => {
+          const incoming = (kotData?.items || []).map((it, idx) => ({
+            id: Date.now() + idx,
+            ...it
+          }));
+          if (incoming.length > 0) {
+            setKotItems((prev) => [...prev, ...incoming]);
+            setTablesList((prev) =>
+              prev.map((t) =>
+                t.id === selectedTable.id
+                  ? {
+                      ...t,
+                      status: "cooking",
+                      runningTotal: totalKotAmount + incoming.reduce((s, x) => s + (x.total || 0), 0),
+                      orderStartedAt: t.orderStartedAt || Date.now()
+                    }
+                  : t
+              )
+            );
+          }
+          setShowDigitalMenu(false);
+        }}
+      />
     </div>
   );
 }

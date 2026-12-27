@@ -303,6 +303,35 @@ export default function BillDetailPage({ bill: propBill, onBack }) {
         </div>
       </div>
 
+      {/* 📷 Attached Bill Photos / Receipts */}
+      {(() => {
+        const imgs = Array.from(new Set([
+          ...(Array.isArray(bill.billImageUrls) ? bill.billImageUrls : []),
+          bill.billImageUrl,
+          bill.handoverPhotoUrl,
+        ].filter(Boolean)));
+        if (imgs.length === 0) return null;
+        return (
+          <div className="mb-8 p-4 bg-indigo-50/50 border border-indigo-200 rounded-xl print:hidden">
+            <h3 className="text-sm font-bold text-indigo-950 mb-3">📷 बिल / पर्ची की फोटो ({imgs.length})</h3>
+            <div className="flex flex-wrap gap-3">
+              {imgs.map((src, idx) => (
+                <a
+                  key={idx}
+                  href={src}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="block border-2 border-indigo-200 rounded-xl overflow-hidden shadow-xs hover:shadow-md transition"
+                  title="फुल साइज में देखें"
+                >
+                  <img src={src} alt={`Bill Slip ${idx + 1}`} className="w-28 h-28 object-cover" />
+                </a>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Dynamic UPI QR Code Section */}
       {bill.paymentQrCode && (
         <div className="flex justify-end mb-8">

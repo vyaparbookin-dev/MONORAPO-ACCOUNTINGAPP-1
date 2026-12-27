@@ -68,7 +68,21 @@ const fetchAllSupabasePages = async (buildQueryFn, maxTotal = null, pageSize = 1
 // MAPPERS: Supabase SQL Rows -> JSON Models
 // ==========================================
 
-export const mapSupabaseSalesToBill = (row) => ({
+export const mapSupabaseSalesToBill = (row) => {
+  const parsedImgs = (() => {
+    if (!row.bill_image_url) return [];
+    if (Array.isArray(row.bill_image_url)) return row.bill_image_url.filter(Boolean);
+    const s = String(row.bill_image_url).trim();
+    if (s.startsWith("[")) {
+      try {
+        const p = JSON.parse(s);
+        if (Array.isArray(p)) return p.filter(Boolean);
+      } catch (e) {}
+    }
+    return s ? [s] : [];
+  })();
+
+  return {
   _id: row.id,
   id: row.id,
   companyId: row.company_id,
@@ -94,21 +108,13 @@ export const mapSupabaseSalesToBill = (row) => ({
   paymentMethod: row.payment_method || "cash",
   status: row.status || "complete",
   notes: row.notes || "",
-  billImageUrl: row.bill_image_url || null,
-  billImageUrls: (() => {
-    if (!row.bill_image_url) return [];
-    try {
-      if (row.bill_image_url.startsWith("[")) {
-        const p = JSON.parse(row.bill_image_url);
-        if (Array.isArray(p)) return p;
-      }
-    } catch (e) {}
-    return [row.bill_image_url];
-  })(),
+  billImageUrl: parsedImgs[0] || null,
+  billImageUrls: parsedImgs,
   isDeleted: Boolean(row.is_deleted),
   createdAt: row.created_at,
   updatedAt: row.updated_at
-});
+  };
+};
 
 export const mapSupabasePartyToParty = (row) => {
   const rawNotes = String(row.notes || "");
@@ -160,13 +166,23 @@ export const mapSupabasePartyTxToTx = (row) => ({
   credit: Number(row.credit || 0),
   amount: Number(row.debit || row.credit || 0),
   type: row.type || "manual",
-  billImageUrl: row.bill_image_url || null,
+  billImageUrl: (() => {
+    if (!row.bill_image_url) return null;
+    const s = String(row.bill_image_url).trim();
+    if (s.startsWith("[")) {
+      try {
+        const p = JSON.parse(s);
+        if (Array.isArray(p)) return p.filter(Boolean)[0] || null;
+      } catch (e) {}
+    }
+    return s || null;
+  })(),
   billImageUrls: (() => {
     if (!row.bill_image_url) return [];
     try {
       if (row.bill_image_url.startsWith("[")) {
         const p = JSON.parse(row.bill_image_url);
-        if (Array.isArray(p)) return p;
+        if (Array.isArray(p)) return p.filter(Boolean);
       }
     } catch (e) {}
     return [row.bill_image_url];
@@ -310,13 +326,23 @@ export const mapSupabasePurchaseToPurchase = (row) => ({
   paymentStatus: row.payment_status || "paid",
   paymentMethod: row.payment_method || "cash",
   supplierName: row.supplier_name || "सप्लायर",
-  billImageUrl: row.bill_image_url || null,
+  billImageUrl: (() => {
+    if (!row.bill_image_url) return null;
+    const s = String(row.bill_image_url).trim();
+    if (s.startsWith("[")) {
+      try {
+        const p = JSON.parse(s);
+        if (Array.isArray(p)) return p.filter(Boolean)[0] || null;
+      } catch (e) {}
+    }
+    return s || null;
+  })(),
   billImageUrls: (() => {
     if (!row.bill_image_url) return [];
     try {
       if (row.bill_image_url.startsWith("[")) {
         const p = JSON.parse(row.bill_image_url);
-        if (Array.isArray(p)) return p;
+        if (Array.isArray(p)) return p.filter(Boolean);
       }
     } catch (e) {}
     return [row.bill_image_url];

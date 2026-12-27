@@ -64,6 +64,7 @@ const quotationSchema = new mongoose.Schema({
   totalTax: { type: Number, default: 0 },
   totalAmount: { type: Number, required: true },
   comparisonOptions: { type: Array, default: [] },
+  quotationImages: { type: [String], default: [] }, // 📸 पर्ची / संदर्भ फोटो जिनसे कोटेशन बना
   notes: { type: String, default: '' },
   status: {
     type: String,

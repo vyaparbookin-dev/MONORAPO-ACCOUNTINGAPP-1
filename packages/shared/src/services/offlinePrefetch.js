@@ -121,12 +121,13 @@ export async function preloadAllCompanyData({ companyId, force = false } = {}) {
         }
       }
 
-      // Batch 2: Secondary ledgers & reports (Purchases, Salaries, Attendance, Quotations, Banks, Savings, DayBook, P&L)
+      // Batch 2: Secondary ledgers & reports (Purchases, Salaries, Attendance, Quotations, Leads, Banks, Savings, DayBook, P&L)
       const [
         purchRes,
         salRes,
         attRes,
         quotRes,
+        leadRes,
         bankRes,
         savRes,
         daybookRes,
@@ -138,6 +139,7 @@ export async function preloadAllCompanyData({ companyId, force = false } = {}) {
         api.get('/api/salary'),
         api.get('/api/attendance'),
         api.get('/api/quotations'),
+        api.get('/api/leads'),
         api.get('/api/bank-accounts'),
         api.get('/api/savings'),
         api.get('/api/daybook?period=all&limit=500'),
@@ -152,6 +154,15 @@ export async function preloadAllCompanyData({ companyId, force = false } = {}) {
       if (storageHooks && quotRes.status === 'fulfilled' && !quotRes.value?._isOfflineCached) {
         const qList = extractArray(quotRes.value, ['quotations', 'data']);
         if (storageHooks.saveQuotations) storageHooks.saveQuotations(cid, qList);
+      }
+
+      if (storageHooks && leadRes.status === 'fulfilled' && !leadRes.value?._isOfflineCached) {
+        const lList = extractArray(leadRes.value, ['leads', 'data']);
+        if (storageHooks.mergeLeads) {
+          storageHooks.mergeLeads(cid, lList);
+        } else if (storageHooks.saveLeads) {
+          storageHooks.saveLeads(cid, lList);
+        }
       }
 
       if (storageHooks && purchRes.status === 'fulfilled' && !purchRes.value?._isOfflineCached) {
@@ -178,7 +189,7 @@ export async function preloadAllCompanyData({ companyId, force = false } = {}) {
         prefetchedAt: new Date().toISOString(),
         cachedCount: [
           companyRes, partyRes, billRes, invRes, expRes, staffRes, pagarRes,
-          purchRes, salRes, attRes, quotRes, bankRes, savRes, daybookRes, plRes, bsRes, perfRes
+          purchRes, salRes, attRes, quotRes, leadRes, bankRes, savRes, daybookRes, plRes, bsRes, perfRes
         ].filter((r) => r.status === 'fulfilled').length
       };
     } catch (err) {

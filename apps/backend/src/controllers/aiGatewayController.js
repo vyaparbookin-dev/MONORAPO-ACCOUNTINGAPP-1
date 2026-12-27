@@ -4,8 +4,93 @@ import Product from '../model/product.js';
 import Party from '../model/party.js';
 import Bill from '../model/bill.js';
 import Quotation from '../model/quotation.js';
+import Lead from '../modules/crm/models/lead.js';
 import mongoose from 'mongoose';
 import { syncPartyToSupabase } from '../services/supabaseSyncService.js';
+
+const computeSuggestedCallTimestamp = (addedDate, explicitFollowUpDate, preferredSlot = 'evening') => {
+  const slotHoursUtc = {
+    morning: { h: 4, m: 30 },   // ~10:00 AM IST
+    afternoon: { h: 8, m: 0 },  // ~01:30 PM IST
+    evening: { h: 12, m: 0 },   // ~05:30 PM IST
+    anytime: { h: 11, m: 30 },  // ~05:00 PM IST
+  };
+  const slot = slotHoursUtc[String(preferredSlot || 'evening').toLowerCase()] || slotHoursUtc.evening;
+
+  if (explicitFollowUpDate) {
+    const d = new Date(explicitFollowUpDate);
+    if (!Number.isNaN(d.getTime())) {
+      d.setUTCHours(slot.h, slot.m, 0, 0);
+      return d.toISOString();
+    }
+  }
+  const base = addedDate ? new Date(addedDate) : new Date();
+  const nextDay = Number.isNaN(base.getTime()) ? new Date() : base;
+  nextDay.setUTCDate(nextDay.getUTCDate() + 1);
+  nextDay.setUTCHours(slot.h, slot.m, 0, 0);
+  return nextDay.toISOString();
+};
+
+const formatCrmLeadForAI = (lead) => {
+  const phone = normalizePhone(lead.mobileNumber || lead.phone || '');
+  const addedAt = lead.entryDate || lead.createdAt || new Date();
+  const entryDateStr = new Date(addedAt).toLocaleDateString('hi-IN');
+  const expectedStr = lead.expectedDate ? new Date(lead.expectedDate).toLocaleDateString('hi-IN') : '';
+  const hasExplicitFollowUpDate = Boolean(lead.followUpDate);
+  const suggestedCallAfter = computeSuggestedCallTimestamp(addedAt, lead.followUpDate, lead.aiPreferredSlot);
+  const statusLower = String(lead.status || 'new').toLowerCase();
+  const isClosedStatus = statusLower === 'converted' || statusLower === 'unqualified';
+  const aiEnabled = lead.aiCallingEnabled !== false;
+  const aiPaused = String(lead.aiCallStatus || '').toUpperCase() === 'PAUSED';
+  const isCallable = Boolean(aiEnabled && !aiPaused && !isClosedStatus && phone.length >= 10);
+
+  const demandText = lead.demandDetails || lead.notes || '';
+  const aiContext =
+    `यह CRM ग्राहक डिमांड लीड हैं (${lead.name || 'ग्राहक'}${lead.city ? ', शहर: ' + lead.city : ''})। ` +
+    `इन्होंने ${entryDateStr} को यह डिमांड/चर्चा की थी: ${demandText || 'सामान के बारे में पूछताछ'}। ` +
+    `${lead.quotationNumber ? `संबंधित कोटेशन #${lead.quotationNumber}। ` : ''}` +
+    `${expectedStr ? `ग्राहक को सामान ${expectedStr} तक चाहिए। ` : ''}` +
+    `${hasExplicitFollowUpDate ? `निर्धारित फ़ॉलो-अप दिनांक: ${new Date(lead.followUpDate).toLocaleDateString('hi-IN')}। ` : 'फ़ॉलो-अप डेट खाली है — अगले दिन/शाम AI फ़ॉलो-अप कॉल के लिए कतार में। '}` +
+    `इनसे विनम्रता से पूछें कि क्या हम सामान/कोटेशन फाइनल करके भेज दें या कोई रेट व मदद चाहिए?`;
+
+  return {
+    id: lead._id,
+    leadId: lead._id,
+    sourceType: 'crm_lead',
+    quotationId: lead.quotationId?._id || lead.quotationId || null,
+    quotationNumber: lead.quotationNumber || lead.quotationId?.quotationNumber || '',
+    partyId: lead.partyId || null,
+    name: lead.name || 'ग्राहक',
+    phone: lead.mobileNumber || '',
+    normalizedPhone: phone,
+    alternatePhone: '',
+    city: lead.city || '',
+    address: lead.city || '',
+    partyType: 'CrmLead',
+    contactCategory: 'crm_lead',
+    profession: '',
+    currentBalance: 0,
+    totalAmount: Number(lead.quotationId?.totalAmount || 0),
+    demandDetails: demandText,
+    notes: lead.notes || demandText,
+    source: lead.source || 'Phone Call',
+    leadStatus: statusLower,
+    addedDate: addedAt,
+    entryDate: addedAt,
+    expectedDate: lead.expectedDate || null,
+    followUpDate: lead.followUpDate || null,
+    nextFollowUpDate: lead.followUpDate || suggestedCallAfter,
+    hasExplicitFollowUpDate,
+    followUpRule: hasExplicitFollowUpDate ? 'EXPLICIT_FOLLOWUP_DATE' : 'AUTO_NEXT_DAY_NO_FOLLOWUP_DATE',
+    suggestedCallAfter,
+    aiPreferredSlot: lead.aiPreferredSlot || 'evening',
+    aiCallingEnabled: aiEnabled,
+    aiReadyForCall: isCallable,
+    callStatus: lead.aiCallStatus || 'PENDING',
+    lastCalledAt: lead.lastCalledAt || null,
+    aiContextSummary: aiContext,
+  };
+};
 
 // Helper to normalize Indian phone numbers to 10 digits
 export const normalizePhone = (raw) => {
@@ -222,6 +307,107 @@ export const getDebtorCallingQueue = async (req, res) => {
   }
 };
 
+export const getCrmLeadsCallingQueue = async (req, res) => {
+  try {
+    const companyId = req.query.companyId;
+    const limit = Math.min(Number(req.query.limit || 200), 500);
+    const dueOnly = String(req.query.dueOnly || '').toLowerCase() === 'true';
+
+    const leadQuery = {
+      isDeleted: { $ne: true },
+      aiCallingEnabled: { $ne: false },
+      status: { $nin: ['converted', 'unqualified'] },
+      aiCallStatus: { $ne: 'PAUSED' },
+      mobileNumber: { $exists: true, $ne: '' },
+    };
+
+    if (companyId && mongoose.Types.ObjectId.isValid(companyId)) {
+      leadQuery.companyId = companyId;
+    }
+
+    if (dueOnly) {
+      const endOfToday = new Date();
+      endOfToday.setHours(23, 59, 59, 999);
+      leadQuery.$or = [
+        { followUpDate: { $exists: false } },
+        { followUpDate: null },
+        { followUpDate: { $lte: endOfToday } },
+      ];
+    }
+
+    const crmLeads = await Lead.find(leadQuery)
+      .populate('quotationId', 'quotationNumber totalAmount status')
+      .sort({ entryDate: -1, createdAt: -1 })
+      .limit(limit)
+      .lean();
+
+    const formattedCrm = crmLeads
+      .map(formatCrmLeadForAI)
+      .filter((item) => item.aiReadyForCall);
+
+    const quotationQuery = {
+      isDeleted: { $ne: true },
+      status: { $in: ['pending', 'draft', 'sent'] },
+      customerPhone: { $exists: true, $ne: '' },
+    };
+    if (companyId && mongoose.Types.ObjectId.isValid(companyId)) {
+      quotationQuery.companyId = companyId;
+    }
+    const openQuotations = await Quotation.find(quotationQuery)
+      .sort({ createdAt: -1 })
+      .limit(limit)
+      .lean();
+
+    const formattedQuotations = openQuotations
+      .filter((q) => normalizePhone(q.customerPhone).length >= 10)
+      .map((q) => {
+        const itemSummary = Array.isArray(q.items)
+          ? q.items.map((i) => `${i.name || 'आइटम'} (${i.quantity || 1} ${i.unit || 'नग'})`).join(', ')
+          : '';
+        const dateStr = q.date ? new Date(q.date).toLocaleDateString('hi-IN') : '';
+        return {
+          id: q._id,
+          quotationId: q._id,
+          sourceType: 'quotation',
+          quotationNumber: q.quotationNumber,
+          partyId: q.partyId || null,
+          name: q.customerName || 'ग्राहक',
+          phone: q.customerPhone || '',
+          normalizedPhone: normalizePhone(q.customerPhone || ''),
+          city: '',
+          address: q.customerAddress || '',
+          partyType: 'QuotationLead',
+          demandDetails: itemSummary,
+          totalAmount: q.totalAmount || 0,
+          addedDate: q.date || q.createdAt,
+          expectedDate: q.expectedPurchaseDate || null,
+          followUpDate: q.followUpDate || null,
+          hasExplicitFollowUpDate: Boolean(q.followUpDate),
+          followUpRule: q.followUpDate ? 'EXPLICIT_FOLLOWUP_DATE' : 'AUTO_NEXT_DAY_NO_FOLLOWUP_DATE',
+          suggestedCallAfter: computeSuggestedCallTimestamp(q.date || q.createdAt, q.followUpDate, 'evening'),
+          aiCallingEnabled: true,
+          aiReadyForCall: true,
+          callStatus: q.aiCallStatus || q.followUpStatus || 'pending',
+          lastCalledAt: (q.followUpLogs && q.followUpLogs.length > 0) ? q.followUpLogs[q.followUpLogs.length - 1].calledAt : null,
+          notes: q.notes || q.followUpNotes || '',
+          items: itemSummary,
+          aiContextSummary: `यह कोटेशन लीड हैं (${q.customerName || 'ग्राहक'})। इन्होंने ${dateStr ? dateStr + ' को ' : ''}₹${(q.totalAmount || 0).toLocaleString('en-IN')} का कोटेशन लिया था (${itemSummary || 'सामान'})।`,
+        };
+      });
+
+    const combined = [...formattedCrm, ...formattedQuotations];
+    res.status(200).json({
+      success: true,
+      count: combined.length,
+      crmLeadCount: formattedCrm.length,
+      quotationCount: formattedQuotations.length,
+      queue: combined,
+    });
+  } catch (error) {
+    res.status(500).json({ success: false, error: error.message });
+  }
+};
+
 // ==========================================
 // 4. POST-CALL LOG & PROMISE-TO-PAY UPDATE
 // ==========================================
@@ -232,6 +418,7 @@ export const logAICallResult = async (req, res) => {
       partyId, 
       quotationId,
       quotationNumber,
+      leadId,
       phone, 
       callOutcome, // "promised", "paid", "wrong_number", "did_not_pick", "busy", "do_not_call", "converted", "interested", "needs_discount", "lost"
       followUpDays, 
@@ -263,8 +450,25 @@ export const logAICallResult = async (req, res) => {
       quotation = await Quotation.findOne({ quotationNumber });
     }
 
-    if (!party && !quotation) {
-      return res.status(404).json({ success: false, message: 'Party or Quotation not found.' });
+    // Handle CRM Lead follow-up logging if leadId provided or matched by phone
+    let lead = null;
+    if (leadId && mongoose.Types.ObjectId.isValid(leadId)) {
+      lead = await Lead.findById(leadId);
+    } else if (!party && !quotation && phone) {
+      const clean = normalizePhone(phone);
+      if (clean) {
+        lead = await Lead.findOne({
+          isDeleted: { $ne: true },
+          $or: [
+            { mobileNumber: clean },
+            { mobileNumber: { $regex: new RegExp(clean + "$") } }
+          ]
+        }).sort({ createdAt: -1 });
+      }
+    }
+
+    if (!party && !quotation && !lead) {
+      return res.status(404).json({ success: false, message: 'Party, Quotation, or CRM Lead not found.' });
     }
 
     // Calculate computed follow up date
@@ -324,9 +528,41 @@ export const logAICallResult = async (req, res) => {
       await quotation.save();
     }
 
+    // Update CRM Lead if present
+    if (lead) {
+      lead.aiCallStatus = 'COMPLETED';
+      lead.lastCalledAt = new Date();
+      lead.aiCallSummary = notes || callOutcome || 'DealCloseAI Follow-up completed';
+      if (computedFollowUp) lead.followUpDate = computedFollowUp;
+      if (notes) lead.notes = (lead.notes ? `${lead.notes} | ` : '') + notes;
+      if (callOutcome) {
+        const coLower = String(callOutcome).toLowerCase();
+        if (coLower.includes('convert') || coLower.includes('sale') || coLower.includes('confirm')) {
+          lead.status = 'converted';
+        } else if (coLower.includes('interest') || coLower.includes('qualif')) {
+          lead.status = 'qualified';
+        } else if (coLower.includes('lost') || coLower.includes('unqual') || coLower.includes('do_not_call')) {
+          lead.status = 'unqualified';
+          if (coLower.includes('do_not_call')) lead.aiCallingEnabled = false;
+        } else {
+          lead.status = 'contacted';
+        }
+      }
+      if (!Array.isArray(lead.callLogs)) lead.callLogs = [];
+      lead.callLogs.push({
+        calledAt: new Date(),
+        calledBy: 'DealCloseAI',
+        callType: 'AI_VOICE',
+        summary: notes || '',
+        customerResponse: callOutcome || '',
+        nextFollowUpDate: lead.followUpDate
+      });
+      await lead.save();
+    }
+
     res.status(200).json({
       success: true,
-      message: `✅ AI कॉल परिणाम दर्ज हुआ: ${party?.name || quotation?.customerName} (स्थिति: ${callOutcome}, अगली तारीख: ${computedFollowUp ? computedFollowUp.toISOString().split('T')[0] : 'None'})`,
+      message: `✅ AI कॉल परिणाम दर्ज हुआ: ${party?.name || quotation?.customerName || lead?.name} (स्थिति: ${callOutcome}, अगली तारीख: ${computedFollowUp ? computedFollowUp.toISOString().split('T')[0] : 'None'})`,
       party: party ? {
         id: party._id,
         name: party.name,
@@ -342,6 +578,13 @@ export const logAICallResult = async (req, res) => {
         followUpStatus: quotation.followUpStatus,
         followUpDate: quotation.followUpDate,
         aiCallStatus: quotation.aiCallStatus
+      } : null,
+      lead: lead ? {
+        id: lead._id,
+        name: lead.name,
+        status: lead.status,
+        followUpDate: lead.followUpDate,
+        aiCallStatus: lead.aiCallStatus
       } : null
     });
   } catch (error) {
@@ -372,8 +615,49 @@ export const getContactsDirectory = async (req, res) => {
     // Dynamic Filter by Contact / Campaign Type
     const t = String(type).toLowerCase().trim();
 
-    // 🎯 SPECIAL HANDLER: QUOTATIONS & LEADS CAMPAIGN
-    if (t === "quotations" || t === "quotation" || t === "leads") {
+    // 🎯 SPECIAL HANDLER: CRM DEMAND LEADS & QUOTATIONS CAMPAIGN
+    if (t === "quotations" || t === "quotation" || t === "leads" || t === "crm" || t === "demands") {
+      const callableOnly = String(req.query.callableOnly || '').toLowerCase() === 'true';
+      const leadQuery = { isDeleted: { $ne: true } };
+      if (companyId && mongoose.Types.ObjectId.isValid(companyId)) {
+        leadQuery.companyId = companyId;
+      }
+      if (callableOnly) {
+        leadQuery.aiCallingEnabled = { $ne: false };
+        leadQuery.mobileNumber = { $exists: true, $ne: '' };
+        leadQuery.status = { $nin: ['converted', 'unqualified'] };
+      }
+      if (search && search.trim()) {
+        const regex = new RegExp(search.trim(), 'i');
+        leadQuery.$or = [
+          { name: regex },
+          { mobileNumber: regex },
+          { city: regex },
+          { demandDetails: regex },
+          { quotationNumber: regex },
+        ];
+      }
+
+      const crmLeads = await Lead.find(leadQuery)
+        .populate('quotationId', 'quotationNumber totalAmount status')
+        .sort({ entryDate: -1, createdAt: -1 })
+        .limit(Number(limit))
+        .lean();
+      const formattedCrmLeads = crmLeads
+        .map(formatCrmLeadForAI)
+        .filter((item) => (!callableOnly ? true : item.aiReadyForCall));
+
+      if (t === "crm" || t === "demands") {
+        return res.status(200).json({
+          success: true,
+          campaignType: 'crm_leads',
+          total: formattedCrmLeads.length,
+          count: formattedCrmLeads.length,
+          page: Number(page),
+          contacts: formattedCrmLeads
+        });
+      }
+
       const quotationQuery = {
         isDeleted: { $ne: true },
         status: { $in: ['pending', 'draft', 'sent'] }
@@ -390,7 +674,6 @@ export const getContactsDirectory = async (req, res) => {
         ];
       }
 
-      const totalCount = await Quotation.countDocuments(quotationQuery);
       const quotations = await Quotation.find(quotationQuery)
         .sort({ createdAt: -1 })
         .skip((Number(page) - 1) * Number(limit))
@@ -402,10 +685,13 @@ export const getContactsDirectory = async (req, res) => {
           ? q.items.map(i => `${i.name || 'आइटम'} (${i.quantity || 1} ${i.unit || 'नग'})`).join(', ')
           : '';
         const dateStr = q.date ? new Date(q.date).toLocaleDateString('hi-IN') : '';
+        const hasExplicitFollowUpDate = Boolean(q.followUpDate);
+        const suggestedCallAfter = computeSuggestedCallTimestamp(q.date || q.createdAt, q.followUpDate, 'evening');
 
         return {
           id: q._id,
           quotationId: q._id,
+          sourceType: 'quotation',
           quotationNumber: q.quotationNumber,
           partyId: q.partyId || null,
           name: q.customerName || 'ग्राहक',
@@ -419,22 +705,37 @@ export const getContactsDirectory = async (req, res) => {
           totalAmount: q.totalAmount || 0,
           balanceType: `कोटेशन राशि: ₹${(q.totalAmount || 0).toLocaleString('en-IN')}`,
           callStatus: q.aiCallStatus || q.followUpStatus || 'pending',
-          nextFollowUpDate: q.followUpDate || q.expectedPurchaseDate || null,
+          addedDate: q.date || q.createdAt,
+          expectedDate: q.expectedPurchaseDate || null,
+          followUpDate: q.followUpDate || null,
+          nextFollowUpDate: q.followUpDate || q.expectedPurchaseDate || suggestedCallAfter,
+          hasExplicitFollowUpDate,
+          followUpRule: hasExplicitFollowUpDate ? 'EXPLICIT_FOLLOWUP_DATE' : 'AUTO_NEXT_DAY_NO_FOLLOWUP_DATE',
+          suggestedCallAfter,
+          aiCallingEnabled: true,
+          aiReadyForCall: Boolean(normalizePhone(q.customerPhone || '').length >= 10),
           promisedAmount: 0,
           lastCalledAt: (q.followUpLogs && q.followUpLogs.length > 0) ? q.followUpLogs[q.followUpLogs.length - 1].calledAt : null,
+          demandDetails: itemSummary,
           notes: q.notes || q.followUpNotes || '',
           items: itemSummary,
           aiContextSummary: `यह कोटेशन लीड हैं (${q.customerName || 'ग्राहक'})। इन्होंने ${dateStr ? dateStr + ' को ' : ''}₹${(q.totalAmount || 0).toLocaleString('en-IN')} का कोटेशन लिया था (${itemSummary || 'सामान'})। इनसे पूछना है कि काम कब से शुरू हो रहा है, क्या कोई सहायता चाहिए, और क्या हम माल पैक करके भेज दें?`
         };
       });
 
+      const mergedContacts = (t === "leads")
+        ? [...formattedCrmLeads, ...formattedQuotes]
+        : formattedQuotes;
+
       return res.status(200).json({
         success: true,
-        campaignType: 'quotations',
-        total: totalCount,
-        count: formattedQuotes.length,
+        campaignType: t === "leads" ? 'leads_and_quotations' : 'quotations',
+        total: mergedContacts.length,
+        crmLeadCount: t === "leads" ? formattedCrmLeads.length : 0,
+        quotationCount: formattedQuotes.length,
+        count: mergedContacts.length,
         page: Number(page),
-        contacts: formattedQuotes
+        contacts: mergedContacts
       });
     }
 

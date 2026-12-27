@@ -49,6 +49,15 @@ export function resolveCompanyUuid(doc, fallbackCompanyId = null) {
 /**
  * Dual-write / Upsert a Sales Bill to Supabase
  */
+const serializeBillImageValue = (primary, list) => {
+  const arr = [];
+  if (Array.isArray(list)) arr.push(...list);
+  if (primary) arr.unshift(primary);
+  const unique = Array.from(new Set(arr.map((u) => String(u || "").trim()).filter(Boolean)));
+  if (unique.length === 0) return null;
+  return unique.length === 1 ? unique[0] : JSON.stringify(unique);
+};
+
 export const syncBillToSupabase = async (bill) => {
   if (!supabase || !bill || !bill.billNumber) return;
 
@@ -82,7 +91,7 @@ export const syncBillToSupabase = async (bill) => {
       payment_method: bill.paymentMode || bill.paymentMethod || "cash",
       notes: bill.notes || "",
       status: bill.status || "complete",
-      bill_image_url: bill.billImageUrl || (Array.isArray(bill.billImageUrls) && bill.billImageUrls[0]) || null,
+      bill_image_url: serializeBillImageValue(bill.billImageUrl || bill.handoverPhotoUrl, bill.billImageUrls),
       is_deleted: Boolean(bill.isDeleted),
       created_at: bill.createdAt ? new Date(bill.createdAt).toISOString() : new Date().toISOString(),
       updated_at: new Date().toISOString()
@@ -125,28 +134,32 @@ export const syncBillDeleteToSupabase = async (billNumber, billId) => {
 /**
  * Sync bill photo attachment to Supabase (Sales and Purchases)
  */
-export const syncBillPhotoToSupabase = async (billNumberOrId, imageUrl) => {
+export const syncBillPhotoToSupabase = async (billNumberOrId, imageUrlOrList) => {
   if (!supabase || !billNumberOrId) return;
   try {
     const raw = String(billNumberOrId).trim();
     const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw);
+    const serialized = Array.isArray(imageUrlOrList)
+      ? serializeBillImageValue(null, imageUrlOrList)
+      : (imageUrlOrList || null);
+    if (!serialized) return;
 
     if (isUuid) {
-      await supabase.from("sales").update({ bill_image_url: imageUrl }).eq("id", raw);
-      await supabase.from("purchases").update({ bill_image_url: imageUrl }).eq("id", raw);
+      await supabase.from("sales").update({ bill_image_url: serialized }).eq("id", raw);
+      await supabase.from("purchases").update({ bill_image_url: serialized }).eq("id", raw);
     } else {
       try {
         const uId = mongoIdToUuid(raw);
         if (uId) {
-          await supabase.from("sales").update({ bill_image_url: imageUrl }).eq("id", uId);
-          await supabase.from("purchases").update({ bill_image_url: imageUrl }).eq("id", uId);
+          await supabase.from("sales").update({ bill_image_url: serialized }).eq("id", uId);
+          await supabase.from("purchases").update({ bill_image_url: serialized }).eq("id", uId);
         }
       } catch (e) {}
     }
 
     // Also update by bill_number / purchase_number / invoice_number
-    await supabase.from("sales").update({ bill_image_url: imageUrl }).eq("bill_number", raw);
-    await supabase.from("purchases").update({ bill_image_url: imageUrl }).eq("purchase_number", raw);
+    await supabase.from("sales").update({ bill_image_url: serialized }).eq("bill_number", raw);
+    await supabase.from("purchases").update({ bill_image_url: serialized }).eq("purchase_number", raw);
   } catch (err) {
     console.warn("[Supabase Sync] Bill photo sync note:", err.message);
   }
@@ -191,7 +204,21 @@ export const syncPartyToSupabase = async (party, fallbackCompanyId = null) => {
       updated_at: new Date().toISOString()
     };
     const { error } = await supabase.from("parties").upsert(partyPayload, { onConflict: "id" });
-    if (error) console.warn("[Supabase Sync] Party sync error:", error.message);
+    if (error) {
+      const msg = String(error.message || "");
+      if (error.code === "23505" || msg.includes("parties_company_id_name_party_type_key")) {
+        const { id: _ignoreId, ...updateFields } = partyPayload;
+        const { error: uErr } = await supabase
+          .from("parties")
+          .update(updateFields)
+          .eq("company_id", coUuid)
+          .eq("name", party.name)
+          .eq("party_type", partyPayload.party_type);
+        if (uErr) console.warn("[Supabase Sync] Party conflict fallback error:", uErr.message);
+      } else {
+        console.warn("[Supabase Sync] Party sync error:", msg);
+      }
+    }
   } catch (err) {
     console.warn("[Supabase Sync] Party sync note:", err.message);
   }
@@ -363,17 +390,22 @@ export const syncExpenseToSupabase = async (expense) => {
 
     const coUuid = resolveCompanyUuid(expense);
     if (!coUuid) return;
+    const safeIso = (val) => {
+      if (!val) return new Date().toISOString();
+      const d = new Date(val);
+      return Number.isNaN(d.getTime()) ? new Date().toISOString() : d.toISOString();
+    };
     const payload = {
       id: eUuid,
       company_id: coUuid,
       title: expense.title || "खर्च",
       amount: Number(expense.amount || 0),
       category: expense.category || "General",
-      date: expense.date ? new Date(expense.date).toISOString() : new Date().toISOString(),
+      date: safeIso(expense.date),
       description: encodedDescription,
       status: expense.status || "approved",
       is_deleted: Boolean(expense.isDeleted),
-      created_at: expense.createdAt ? new Date(expense.createdAt).toISOString() : new Date().toISOString(),
+      created_at: safeIso(expense.createdAt),
       updated_at: new Date().toISOString()
     };
     const { error } = await supabase.from("expenses").upsert(payload, { onConflict: "id" });

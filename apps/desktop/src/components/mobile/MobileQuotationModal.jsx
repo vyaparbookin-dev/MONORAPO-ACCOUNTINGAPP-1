@@ -26,7 +26,8 @@ import {
   Layers,
   Tag,
   Building,
-  UserPlus
+  UserPlus,
+  ArrowRightLeft
 } from "lucide-react";
 import api from "../../services/api";
 import {
@@ -51,7 +52,9 @@ export default function MobileQuotationModal({
   inventoryItems = [],
   parties = [],
   onConvertToBill,
-  currentCompany
+  currentCompany,
+  onSwitchToCrm,
+  initialLeadPrefill = null
 }) {
   if (!isOpen) return null;
 
@@ -93,6 +96,9 @@ export default function MobileQuotationModal({
   const [followUpDate, setFollowUpDate] = useState("");
   const [quotationDate, setQuotationDate] = useState(() => new Date().toISOString().split("T")[0]);
   const [notes, setNotes] = useState("1. यह कोटेशन 15 दिनों तक मान्य है।\n2. जीएसटी नियमानुसार लागू है।");
+  const [quotationImages, setQuotationImages] = useState([]);
+  const [uploadingQuoPhoto, setUploadingQuoPhoto] = useState(false);
+  const [previewQuoPhoto, setPreviewQuoPhoto] = useState(null);
   const [items, setItems] = useState([]);
   const [saving, setSaving] = useState(false);
 
@@ -112,6 +118,24 @@ export default function MobileQuotationModal({
 
   const companyName = currentCompany?.name || "मेरी दुकान / व्यापार";
   const companyPhone = currentCompany?.phone || currentCompany?.mobileNumber || "";
+
+  useEffect(() => {
+    if (!initialLeadPrefill) return;
+    setEditingQuotationId(null);
+    setCustomerMode(initialLeadPrefill.partyId ? "existing" : "new");
+    setSelectedPartyId(initialLeadPrefill.partyId || "");
+    setCustomerName(initialLeadPrefill.name || initialLeadPrefill.customerName || "");
+    setCustomerPhone(initialLeadPrefill.mobileNumber || initialLeadPrefill.customerPhone || "");
+    setCustomerAddress(initialLeadPrefill.city || initialLeadPrefill.customerAddress || "");
+    setExpectedPurchaseDate(initialLeadPrefill.expectedDate ? String(initialLeadPrefill.expectedDate).slice(0, 10) : "");
+    setFollowUpDate(initialLeadPrefill.followUpDate ? String(initialLeadPrefill.followUpDate).slice(0, 10) : "");
+    setQuotationDate(new Date().toISOString().split("T")[0]);
+    if (initialLeadPrefill.demandDetails || initialLeadPrefill.notes) {
+      setNotes(`ग्राहक डिमांड: ${initialLeadPrefill.demandDetails || initialLeadPrefill.notes}`);
+    }
+    setItems([]);
+    setViewMode("form");
+  }, [initialLeadPrefill]);
 
   // Load Quotations
   const fetchQuotations = async () => {
@@ -348,6 +372,7 @@ export default function MobileQuotationModal({
     setFollowUpDate("");
     setQuotationDate(new Date().toISOString().split("T")[0]);
     setNotes("1. यह कोटेशन 15 दिनों तक मान्य है।\n2. जीएसटी नियमानुसार लागू है।");
+    setQuotationImages([]);
     setItems([]);
     setActiveRateTier("A");
     setSelectedCategory("");
@@ -465,6 +490,7 @@ export default function MobileQuotationModal({
     setFollowUpDate(quotation.followUpDate ? quotation.followUpDate.split("T")[0] : "");
     setQuotationDate(quotation.date ? quotation.date.split("T")[0] : new Date().toISOString().split("T")[0]);
     setNotes(quotation.notes || "");
+    setQuotationImages(Array.isArray(quotation.quotationImages) ? quotation.quotationImages.filter(Boolean) : []);
     setActiveRateTier(quotation.rateTier || "A");
 
     const enrichedItems = (quotation.items || []).map((it, idx) => {
@@ -774,6 +800,26 @@ export default function MobileQuotationModal({
     return items.reduce((s, it) => s + (Number(it.total) || Number(it.quantity || 0) * Number(it.rate || 0)), 0);
   }, [items]);
 
+  const handleAttachQuotationPhotos = async (filesInput) => {
+    const files = Array.from(filesInput || []).slice(0, 4);
+    if (!files.length) return;
+    setUploadingQuoPhoto(true);
+    try {
+      for (const f of files) {
+        const comp = await compressImageFile(f, 1200, 0.78, true);
+        if (!comp) continue;
+        let savedUrl = comp;
+        try {
+          const up = await api.post("/api/upload/bill-image", { fileData: comp, fileName: f.name || "quo_slip.jpg", targetType: "quotation" });
+          if (up?.url || up?.data?.url) savedUrl = up?.url || up?.data?.url;
+        } catch (err) {}
+        setQuotationImages((prev) => Array.from(new Set([...(prev || []), savedUrl])).slice(0, 6));
+      }
+    } finally {
+      setUploadingQuoPhoto(false);
+    }
+  };
+
   // 🤖 Camera / Multi-Page Slip OCR Scanner for Quotation (Compresses & scans 1, 2, 3+ pages reliably!)
   const handleOcrFileSelect = async (e) => {
     const files = Array.from(e.target.files || []);
@@ -800,6 +846,11 @@ export default function MobileQuotationModal({
 
       const openAiKey = (localStorage.getItem("OPENAI_API_KEY") || "").trim();
       const geminiKey = (localStorage.getItem("GEMINI_API_KEY") || "").trim();
+
+      // Auto-attach scanned slip image(s) so owner can view original slip later
+      if (base64Images.length > 0) {
+        setQuotationImages((prev) => Array.from(new Set([...(prev || []), ...base64Images])).slice(0, 6));
+      }
 
       let parsedItems = [];
       let detectedPartyName = "";
@@ -968,6 +1019,7 @@ export default function MobileQuotationModal({
         rateTier: activeRateTier,
         date: quotationDate,
         notes: notes.trim(),
+        quotationImages: Array.isArray(quotationImages) ? quotationImages.filter(Boolean).slice(0, 6) : [],
         items: items.map((it) => ({
           productId: it.productId || undefined,
           sku: it.sku || "",
@@ -1212,6 +1264,16 @@ export default function MobileQuotationModal({
           </div>
 
           <div className="flex items-center gap-2">
+            {typeof onSwitchToCrm === "function" && (
+              <button
+                type="button"
+                onClick={() => onSwitchToCrm()}
+                className="px-2.5 py-1.5 bg-white/15 hover:bg-white/25 text-white font-black text-[11px] rounded-xl border border-white/25 transition active:scale-95 flex items-center gap-1 cursor-pointer"
+                title="ग्राहक डिमांड / CRM में स्विच करें"
+              >
+                <ArrowRightLeft size={12} /> 📞 CRM
+              </button>
+            )}
             {viewMode === "list" ? (
               <button
                 onClick={handleOpenCreate}
@@ -1388,6 +1450,20 @@ export default function MobileQuotationModal({
                         <div className="min-w-0">
                           <h4 className="text-xs font-black text-slate-900 truncate">👤 {cName}</h4>
                           {cPhone && <p className="text-[11px] text-slate-500 font-medium mt-0.5">📱 {cPhone}</p>}
+                          {Array.isArray(quo.quotationImages) && quo.quotationImages.length > 0 && (
+                            <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
+                              {quo.quotationImages.slice(0, 4).map((imgUrl, idx) => (
+                                <img
+                                  key={idx}
+                                  src={imgUrl}
+                                  alt={`पर्ची ${idx + 1}`}
+                                  onClick={() => setPreviewQuoPhoto(imgUrl)}
+                                  className="w-10 h-10 rounded-lg object-cover border border-indigo-200 cursor-pointer hover:opacity-90"
+                                />
+                              ))}
+                              <span className="text-[10px] font-bold text-indigo-700">📸 {quo.quotationImages.length} पर्ची</span>
+                            </div>
+                          )}
                         </div>
                         <div className="text-right shrink-0">
                           <span className="text-base font-black text-slate-900">
@@ -1719,10 +1795,33 @@ export default function MobileQuotationModal({
                   </div>
                 </div>
 
+                {/* Optional City / Address & Added Date */}
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-500 block mb-0.5">शहर / पता (Optional)</label>
+                    <input
+                      type="text"
+                      value={customerAddress}
+                      onChange={(e) => setCustomerAddress(e.target.value)}
+                      placeholder="जैसे: रायपुर / मोहल्ला"
+                      className="w-full p-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 font-medium outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-bold text-slate-500 block mb-0.5">कोटेशन दिनांक (Added)</label>
+                    <input
+                      type="date"
+                      value={quotationDate}
+                      onChange={(e) => setQuotationDate(e.target.value)}
+                      className="w-full p-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 font-bold outline-none"
+                    />
+                  </div>
+                </div>
+
                 {/* 📅 Expected Purchase Date & Follow-up Date */}
                 <div className="grid grid-cols-2 gap-2 bg-slate-50 p-2.5 rounded-xl border border-slate-100">
                   <div>
-                    <label className="text-[10px] font-bold text-blue-900 block mb-0.5">📅 संभावित खरीद दिनांक</label>
+                    <label className="text-[10px] font-bold text-blue-900 block mb-0.5">📅 संभावित खरीद (कब चाहिए)</label>
                     <input
                       type="date"
                       value={expectedPurchaseDate}
@@ -1739,6 +1838,76 @@ export default function MobileQuotationModal({
                       className="w-full p-1.5 bg-white border border-amber-200 rounded-lg text-xs font-bold text-slate-800 outline-none"
                     />
                   </div>
+                </div>
+
+                <div>
+                  <label className="text-[10px] font-bold text-slate-500 block mb-0.5">ग्राहक डिमांड / विशेष नोट्स (Optional)</label>
+                  <textarea
+                    rows={2}
+                    value={notes}
+                    onChange={(e) => setNotes(e.target.value)}
+                    placeholder="ग्राहक की डिमांड या शर्तें लिखें..."
+                    className="w-full p-2 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-900 font-medium outline-none"
+                  />
+                </div>
+
+                {/* 📸 Quotation Source Slip / Reference Image Save & View */}
+                <div className="p-2.5 bg-indigo-50/50 border border-indigo-200 rounded-xl space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-black text-indigo-950">
+                      📸 पर्ची / कागज़ फोटो सेव करें ({quotationImages.length}/6 — केवल आपके देखने हेतु)
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <label className="px-2 py-1 bg-indigo-600 text-white rounded-lg text-[10px] font-black cursor-pointer flex items-center gap-1">
+                        <Camera size={11} /> कैमरा
+                        <input
+                          type="file"
+                          accept="image/*"
+                          capture="environment"
+                          className="hidden"
+                          onChange={(e) => {
+                            handleAttachQuotationPhotos(e.target.files);
+                            e.target.value = "";
+                          }}
+                        />
+                      </label>
+                      <label className="px-2 py-1 bg-white border border-indigo-300 text-indigo-800 rounded-lg text-[10px] font-black cursor-pointer flex items-center gap-1">
+                        <Upload size={11} /> गैलरी
+                        <input
+                          type="file"
+                          multiple
+                          accept="image/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            handleAttachQuotationPhotos(e.target.files);
+                            e.target.value = "";
+                          }}
+                        />
+                      </label>
+                    </div>
+                  </div>
+                  {uploadingQuoPhoto && <p className="text-[10px] font-bold text-indigo-700">फोटो कॉम्प्रेस/अपलोड हो रही है...</p>}
+                  {quotationImages.length > 0 && (
+                    <div className="flex flex-wrap gap-2">
+                      {quotationImages.map((imgUrl, idx) => (
+                        <div key={idx} className="relative">
+                          <img
+                            src={imgUrl}
+                            alt={`Quotation Slip ${idx + 1}`}
+                            onClick={() => setPreviewQuoPhoto(imgUrl)}
+                            className="w-14 h-14 rounded-lg object-cover border border-indigo-300 cursor-pointer"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setQuotationImages((prev) => prev.filter((_, i) => i !== idx))}
+                            className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-rose-600 text-white text-[9px] font-black flex items-center justify-center"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -2368,6 +2537,23 @@ export default function MobileQuotationModal({
           </div>
         )}
       </div>
+
+      {previewQuoPhoto && (
+        <div
+          className="fixed inset-0 z-[70] bg-black/85 flex items-center justify-center p-4"
+          onClick={() => setPreviewQuoPhoto(null)}
+        >
+          <div className="relative max-w-lg w-full bg-white rounded-2xl p-3" onClick={(e) => e.stopPropagation()}>
+            <div className="flex justify-between items-center pb-2 mb-2 border-b">
+              <span className="text-xs font-black text-slate-800">📸 कोटेशन पर्ची / संदर्भ फोटो</span>
+              <button type="button" onClick={() => setPreviewQuoPhoto(null)} className="p-1 text-slate-500 hover:text-slate-900">
+                <X size={18} />
+              </button>
+            </div>
+            <img src={previewQuoPhoto} alt="Quotation Reference" className="w-full max-h-[75vh] object-contain rounded-xl bg-slate-900" />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

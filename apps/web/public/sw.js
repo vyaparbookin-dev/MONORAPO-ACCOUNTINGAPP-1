@@ -26,7 +26,10 @@ self.addEventListener('install', (event) => {
       );
     })
   );
-  self.skipWaiting();
+  // Only skipWaiting immediately on very first install; never force-reload an active user mid-session
+  if (!self.registration || !self.registration.active) {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('activate', (event) => {

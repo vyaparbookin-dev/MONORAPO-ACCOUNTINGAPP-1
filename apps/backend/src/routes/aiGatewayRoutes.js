@@ -7,6 +7,7 @@ import {
   getCustomerHistoryByPhone,
   checkCallEligibility,
   getDebtorCallingQueue,
+  getCrmLeadsCallingQueue,
   logAICallResult,
   getContactsDirectory,
   createTradeContact,
@@ -27,6 +28,8 @@ router.get('/products/stock', getProductStock);
 router.get('/customer/balance', checkCallEligibility);
 router.get('/customer/call-eligibility', checkCallEligibility);
 router.get('/calling/debtor-queue', getDebtorCallingQueue);
+router.get('/calling/leads-queue', getCrmLeadsCallingQueue);
+router.get('/calling/crm-queue', getCrmLeadsCallingQueue);
 router.post('/calling/call-log', logAICallResult);
 
 // 📇 3. Unified All-in-One Contacts & Calling Directory (Customers, Debtors, Suppliers, Tradesmen)

@@ -35,10 +35,21 @@ export function deduplicateBills(bills = []) {
     return isNaN(d.getTime()) ? "" : d.toISOString().slice(0, 10);
   };
 
-  const seenIds = new Set();
-  const seenBillNumbers = new Set();
+  const seenIds = new Map();
+  const seenBillNumbers = new Map();
   // Note: signature-based dedup replaced by isDuplicateContent fuzzy match below
   const result = [];
+
+  const absorbBillPhotos = (target, donor) => {
+    if (!target || !donor) return;
+    const tList = Array.isArray(target.billImageUrls) ? target.billImageUrls : (target.billImageUrl ? [target.billImageUrl] : []);
+    const dList = Array.isArray(donor.billImageUrls) ? donor.billImageUrls : (donor.billImageUrl ? [donor.billImageUrl] : []);
+    const merged = Array.from(new Set([...tList, ...dList, donor.handoverPhotoUrl].filter(Boolean)));
+    if (merged.length > 0) {
+      target.billImageUrls = merged;
+      if (!target.billImageUrl) target.billImageUrl = merged[0];
+    }
+  };
 
   for (const bill of sorted) {
     if (!bill || typeof bill !== "object") continue;
@@ -51,18 +62,21 @@ export function deduplicateBills(bills = []) {
     const custName = String(bill.customerName || bill.partyName || bill.customer || "").trim().toLowerCase();
     const itemCount = Array.isArray(bill.items) ? bill.items.length : 0;
 
-    // 1. Check if bill number already claimed by an authoritative record
+    // 1. Check if bill number already claimed by an authoritative record (preserve photos!)
     if (billNum && seenBillNumbers.has(billNum.toLowerCase())) {
+      absorbBillPhotos(seenBillNumbers.get(billNum.toLowerCase()), bill);
       continue;
     }
 
     // 2. Check if primary MongoDB _id already claimed
     if (id && seenIds.has(id)) {
+      absorbBillPhotos(seenIds.get(id), bill);
       continue;
     }
 
     // 3. Check if localId matches an existing billNumber or id
     if (localId && (seenBillNumbers.has(localId.toLowerCase()) || seenIds.has(localId))) {
+      absorbBillPhotos(seenBillNumbers.get(localId.toLowerCase()) || seenIds.get(localId), bill);
       continue;
     }
 
@@ -143,6 +157,8 @@ export function deduplicateBills(bills = []) {
     });
 
     if (amtVal > 0 && isDuplicateContent) {
+      const donor = result.find((existing) => Number(existing.amount ?? existing.finalAmount ?? 0) === amtVal);
+      if (donor) absorbBillPhotos(donor, bill);
       continue;
     }
 
@@ -170,10 +186,10 @@ export function deduplicateBills(bills = []) {
       date: bill.date && bill.date !== "Today" && bill.date !== "आज" ? bill.date : (dateKey || "Today")
     };
 
-    if (id) seenIds.add(id);
-    if (localId) seenIds.add(localId);
-    if (billNum) seenBillNumbers.add(billNum.toLowerCase());
-    if (fallbackNum) seenBillNumbers.add(fallbackNum.toLowerCase());
+    if (id) seenIds.set(id, normalizedBill);
+    if (localId) seenIds.set(localId, normalizedBill);
+    if (billNum) seenBillNumbers.set(billNum.toLowerCase(), normalizedBill);
+    if (fallbackNum) seenBillNumbers.set(fallbackNum.toLowerCase(), normalizedBill);
     // seenSignatures no longer used — dedup now uses isDuplicateContent fuzzy match above
 
     result.push(normalizedBill);

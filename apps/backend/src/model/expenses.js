@@ -18,7 +18,20 @@ const expenseSchema = new mongoose.Schema({
     default: 'operating' 
   },
   
-  paymentMethod: { type: String, enum: ['cash', 'upi', 'bank', 'cheque'], default: 'cash' },
+  paymentMethod: {
+    type: String,
+    lowercase: true,
+    trim: true,
+    set: (v) => {
+      const s = String(v || "cash").trim().toLowerCase();
+      if (s.includes("upi")) return "upi";
+      if (s.includes("bank")) return "bank";
+      if (s.includes("cheq") || s === "chq") return "cheque";
+      return "cash";
+    },
+    enum: ['cash', 'upi', 'bank', 'cheque'],
+    default: 'cash'
+  },
   bankAccountId: { type: mongoose.Schema.Types.ObjectId, ref: "BankAccount" },
   staffId: { type: mongoose.Schema.Types.ObjectId, ref: "Staff" },
   staffTransactionId: { type: mongoose.Schema.Types.ObjectId, ref: "StaffTransaction" },

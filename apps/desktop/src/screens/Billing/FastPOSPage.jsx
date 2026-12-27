@@ -37,6 +37,8 @@ import {
 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import RestaurantKotModal from "../../components/modals/RestaurantKotModal";
+import DigitalMenuManagerModal from "../../components/modals/DigitalMenuManagerModal";
+import { compressImageFile } from "../../utils/photoStorage";
 import UdharOtpVerificationModal from "../../components/modals/UdharOtpVerificationModal";
 import { scoreAndFilterCatalogProducts, getSearchHighlightParts } from "@repo/shared";
 import CreditLimitHubModal from "../../components/modals/CreditLimitHubModal";
@@ -127,6 +129,10 @@ export default function FastPOSPage() {
 
   // Modals State
   const [showKotModal, setShowKotModal] = useState(false);
+  const [showDigitalMenuModal, setShowDigitalMenuModal] = useState(false);
+  const [digitalMenuTab, setDigitalMenuTab] = useState("menu");
+  const tilePhotoInputRef = useRef(null);
+  const pendingTileDishRef = useRef(null);
   const [showHappyHourModal, setShowHappyHourModal] = useState(false);
   const [showEmergencyHandoverModal, setShowEmergencyHandoverModal] = useState(false);
   const [showKitchenKdsModal, setShowKitchenKdsModal] = useState(false);
@@ -740,6 +746,102 @@ export default function FastPOSPage() {
     return products.find((p) => String(p.name || "").trim().toLowerCase() === clean) || null;
   };
 
+  const handleTileDishPhotoChange = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    const dish = pendingTileDishRef.current;
+    if (!file || !dish) return;
+    try {
+      let dataUrl = "";
+      try {
+        dataUrl = await compressImageFile(file, 1400, 0.82, true);
+      } catch (_) {}
+      if (!dataUrl) {
+        dataUrl = await new Promise((resolve, reject) => {
+          const r = new FileReader();
+          r.onload = () => resolve(r.result);
+          r.onerror = reject;
+          r.readAsDataURL(file);
+        });
+      }
+      const res = await api.post("/api/restaurant/upload-dish-photo", {
+        productId: dish._id || dish.id,
+        itemName: dish.name,
+        sku: dish.sku,
+        fileData: dataUrl,
+        fileName: file.name
+      });
+      const newImg = res?.data?.imageUrl || dataUrl;
+      setProducts((prev) =>
+        prev.map((p) => ((p._id || p.id) === (dish._id || dish.id) ? { ...p, image: newImg, imageUrl: newImg } : p))
+      );
+    } catch (err) {
+      alert(err?.response?.data?.message || "डिश फोटो अपडेट करने में त्रुटि आई।");
+    }
+  };
+
+  const handleSendCartToKitchenKot = () => {
+    if (cart.length === 0) return alert("Kitchen KOT भेजने के लिए कार्ट में आइटम जोड़ें!");
+    const detectStation = (itemName = "") => {
+      const lower = itemName.toLowerCase();
+      if (/(naan|roti|kulcha|paratha|tandoor)/.test(lower)) return { id: "TANDOOR", name: "🫓 Tandoor" };
+      if (/(coffee|shake|mojito|drink|soda|tea|beverage|lassi|juice)/.test(lower)) return { id: "BAR_BEVERAGES", name: "🍹 Bar & Drinks" };
+      if (/(pizza|burger|fries|sandwich|pasta|momos|roll)/.test(lower)) return { id: "FAST_FOOD", name: "🍕 Fast Food" };
+      if (/(jamun|ice cream|rabdi|halwa|dessert|brownie)/.test(lower)) return { id: "DESSERTS", name: "🍨 Desserts" };
+      return { id: "MAIN_KITCHEN", name: "🍳 Main Kitchen" };
+    };
+    const kotId = `KOT-${Date.now().toString().slice(-4)}`;
+    const kotItemsPayload = cart.map((c) => {
+      const st = detectStation(c.name);
+      return {
+        productId: c.productId || "",
+        gstRate: Number(c.gstRate ?? 5),
+        name: c.name,
+        category: c.category || "Restaurant",
+        station: st.id,
+        stationName: st.name,
+        quantity: c.quantity,
+        rate: c.rate,
+        total: Math.round(c.rate * c.quantity),
+        unit: c.unit || "plt",
+        notes: c.cookingInstructions || ""
+      };
+    });
+    const newKotOrder = {
+      id: kotId,
+      table: selectedTable || "Table 1 (Dine-in)",
+      capacity: 4,
+      waiter: customerName && customerName !== "काउंटर नकद ग्राहक" ? customerName : "Counter",
+      placedAt: new Date(),
+      prepTimeMinutes: 1,
+      status: "COOKING",
+      amount: kotItemsPayload.reduce((s, it) => s + it.total, 0),
+      items: kotItemsPayload.map((it) => ({
+        productId: it.productId,
+        name: it.name,
+        qty: it.quantity,
+        rate: it.rate,
+        station: it.stationName
+      }))
+    };
+    setActiveFloorOrders((prev) => [newKotOrder, ...prev]);
+
+    try {
+      const coScope = localStorage.getItem("companyId") || "default";
+      const tblKey = `vb_restaurant_tables_v2_${coScope}`;
+      const ordKey = `vb_restaurant_table_orders_v2_${coScope}`;
+      const existingTables = JSON.parse(localStorage.getItem(tblKey) || "[]");
+      const matchedTbl = Array.isArray(existingTables) ? existingTables.find((t) => t.name === newKotOrder.table) : null;
+      const tblId = matchedTbl?.id || "T1";
+      const existingOrdersMap = JSON.parse(localStorage.getItem(ordKey) || "{}");
+      const prevItems = Array.isArray(existingOrdersMap[tblId]) ? existingOrdersMap[tblId] : [];
+      const merged = [...prevItems, ...kotItemsPayload.map((it, idx) => ({ id: Date.now() + idx, ...it }))];
+      localStorage.setItem(ordKey, JSON.stringify({ ...existingOrdersMap, [tblId]: merged }));
+    } catch (_) {}
+
+    alert(`🍳 Kitchen KOT (${kotId}) सीधे किचन KDS और ${newKotOrder.table} पर भेज दिया गया है!`);
+  };
+
   const handleApplyKot = (kotData) => {
     setCart((prev) => [
       ...prev,
@@ -876,14 +978,26 @@ export default function FastPOSPage() {
             </button>
           )}
 
-          {/* Table KOT Button (Restaurant only) */}
+          {/* Table KOT & AI Digital Menu Buttons (Restaurant only) */}
           {business.isRestaurant && (
-            <button
-              onClick={() => setShowKotModal(true)}
-              className="px-2.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-black rounded-xl shadow-sm transition flex items-center gap-1"
-            >
-              <Utensils size={13} /> 🍽️ Table KOT
-            </button>
+            <>
+              <button
+                onClick={() => setShowKotModal(true)}
+                className="px-2.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white text-xs font-black rounded-xl shadow-sm transition flex items-center gap-1"
+              >
+                <Utensils size={13} /> 🍽️ Table KOT
+              </button>
+              <button
+                onClick={() => {
+                  setDigitalMenuTab("scan");
+                  setShowDigitalMenuModal(true);
+                }}
+                className="px-2.5 py-1.5 bg-gradient-to-r from-purple-600 to-pink-600 hover:from-purple-700 hover:to-pink-700 text-white text-xs font-black rounded-xl shadow-sm transition flex items-center gap-1"
+                title="मेनू कार्ड फोटो से डिजिटल मेनू बनाएं या डिश फोटो बदलें"
+              >
+                <Camera size={13} /> 📸 AI डिजिटल मेनू
+              </button>
+            </>
           )}
 
           {/* Tiles vs List Switcher */}
@@ -1099,14 +1213,28 @@ export default function FastPOSPage() {
                       }`}
                     >
                       <div className="w-full h-20 rounded-xl bg-slate-100 overflow-hidden mb-1.5 flex items-center justify-center border border-slate-100 relative">
-                        {p.image ? (
+                        {p.image || p.imageUrl ? (
                           <img
-                            src={p.image}
+                            src={p.image || p.imageUrl}
                             alt={p.name}
                             className="w-full h-full object-cover group-hover:scale-105 transition"
                           />
                         ) : (
                           <ImageIcon className="w-8 h-8 text-slate-300" />
+                        )}
+                        {business.isRestaurant && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              pendingTileDishRef.current = p;
+                              tilePhotoInputRef.current?.click();
+                            }}
+                            className="absolute top-1 left-1 p-1 rounded-lg bg-black/60 hover:bg-black text-white opacity-85 hover:opacity-100 transition"
+                            title="गैलरी से डिश फोटो बदलें"
+                          >
+                            <Camera size={11} />
+                          </button>
                         )}
                         {inCartItem && (
                           <span className="absolute top-1 right-1 bg-amber-600 text-white text-[10px] font-black w-5 h-5 rounded-full flex items-center justify-center shadow">
@@ -1117,7 +1245,7 @@ export default function FastPOSPage() {
 
                       <div>
                         <div className="flex items-center gap-1">
-                          <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0"></span>
+                          <span className={`w-2 h-2 rounded-full shrink-0 ${(p.isVeg === false || p.customFields?.isVeg === "false") ? "bg-rose-600" : "bg-emerald-500"}`}></span>
                           <h4 className="text-xs font-bold text-slate-800 line-clamp-1 leading-snug">{renderPosHighlight(p.name, searchFilter || barcode)}</h4>
                         </div>
                         <p className="text-[10px] text-slate-400 font-medium pl-3">{renderPosHighlight(p.category || "Restaurant", searchFilter || barcode)}</p>
@@ -1590,6 +1718,22 @@ export default function FastPOSPage() {
             )}
 
             <div className="flex gap-2">
+              {business.isRestaurant && (
+                <button
+                  type="button"
+                  onClick={handleSendCartToKitchenKot}
+                  disabled={cart.length === 0}
+                  className={`px-3 py-2.5 rounded-xl font-black text-xs transition flex items-center justify-center gap-1 shrink-0 ${
+                    cart.length > 0
+                      ? "bg-orange-500 hover:bg-orange-400 text-slate-950 shadow-md cursor-pointer active:scale-95"
+                      : "bg-slate-800 text-slate-600 cursor-not-allowed"
+                  }`}
+                  title="सीधे Kitchen KOT & KDS में भेजें"
+                >
+                  <ChefHat size={15} />
+                  <span>KOT</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleHoldCurrentBill}
@@ -2100,12 +2244,32 @@ export default function FastPOSPage() {
         </div>
       )}
 
+      {/* Hidden Dish Tile Photo Uploader */}
+      <input
+        ref={tilePhotoInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={handleTileDishPhotoChange}
+      />
+
+      {/* 📸 AI DIGITAL RESTAURANT MENU & PHOTO MANAGER MODAL */}
+      <DigitalMenuManagerModal
+        isOpen={showDigitalMenuModal}
+        onClose={() => setShowDigitalMenuModal(false)}
+        inventory={products}
+        initialTab={digitalMenuTab}
+        onMenuUpdated={() => fetchProducts()}
+        onSendToKot={handleApplyKot}
+      />
+
       {/* 🍽️ RESTAURANT KOT & TABLE SEATER MODAL */}
       <RestaurantKotModal
         isOpen={showKotModal}
         onClose={() => setShowKotModal(false)}
         onApplyKot={handleApplyKot}
         inventory={products}
+        onMenuUpdated={() => fetchProducts()}
       />
 
       {/* 🛡️ LEGAL UDHAR OTP & HANDOVER VERIFICATION MODAL */}

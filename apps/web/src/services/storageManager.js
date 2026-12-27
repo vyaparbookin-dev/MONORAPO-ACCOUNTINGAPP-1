@@ -184,7 +184,7 @@ class StorageManager {
 
     const job = (async () => {
       const result = {};
-      const entities = ["parties", "bills", "products", "expenses", "bankAccounts", "staff", "purchases", "quotations", "pagarbook", "partyTxs"];
+      const entities = ["parties", "bills", "products", "expenses", "bankAccounts", "staff", "purchases", "quotations", "leads", "pagarbook", "partyTxs"];
       const records = await Promise.all(
         entities.map(async (entity) => {
           const primaryKey = this.getKey(entity, cidKey);
@@ -1226,13 +1226,44 @@ class StorageManager {
       .map(e => this.normalizeExpense(e))
       .filter(e => e && !this._isExpenseDeleted(e, deletedSet));
 
-    // Preserve only unsynced offline creations not yet reflected on live server and not deleted
+    // Guard against transient empty server responses wiping out local expenses
+    if (normServer.length === 0 && localList.length > 0 && !options?.allowEmptyReset) {
+      return this.saveExpenses(cid, localList);
+    }
+
+    const pendingQueueIds = new Set();
+    try {
+      const q = readLocalJson(["vb_offline_sync_queue", "sync_queue"], []);
+      if (Array.isArray(q)) {
+        q.forEach(act => {
+          if (!act) return;
+          [act.entityId, act.localId, act?.payload?._id, act?.payload?.id, act?.data?._id, act?.data?.id]
+            .map(v => String(v || "").trim())
+            .filter(Boolean)
+            .forEach(v => pendingQueueIds.add(v));
+        });
+      }
+    } catch (e) {}
+
+    // Preserve any unsynced/queued offline creations not yet reflected on live server and not deleted
     const unsyncedLocal = localList.filter(item => {
       if (!item || this._isExpenseDeleted(item, deletedSet)) return false;
-      const idStr = String(item._id || item.id || "");
-      const isOfflineItem = Boolean(item.isOfflineCreated || idStr.startsWith("exp_") || idStr.startsWith("temp_"));
-      if (!isOfflineItem) return false;
-      const onServer = normServer.some(s => (s._id || s.id) === idStr || (s.offlineLocalId && s.offlineLocalId === idStr));
+      const idStr = String(item._id || item.id || "").trim();
+      const offStr = String(item.offlineLocalId || "").trim();
+      const isPending = Boolean(
+        item.isOfflineCreated ||
+        item.synced === false ||
+        idStr.startsWith("exp_") ||
+        idStr.startsWith("temp_") ||
+        pendingQueueIds.has(idStr) ||
+        (offStr && pendingQueueIds.has(offStr))
+      );
+      if (!isPending) return false;
+      const onServer = normServer.some(s => {
+        const sid = String(s._id || s.id || "").trim();
+        const sOff = String(s.offlineLocalId || "").trim();
+        return (idStr && (sid === idStr || sOff === idStr)) || (offStr && (sid === offStr || sOff === offStr));
+      });
       return !onServer;
     });
 
@@ -1338,6 +1369,66 @@ class StorageManager {
     const serialized = JSON.stringify(quotationsList);
     this.persistCacheSnapshot(primaryKey, quotationsList, serialized);
     return quotationsList;
+  }
+
+  // ==========================================
+  // 5B. CRM LEADS & CUSTOMER DEMANDS REPOSITORY (Offline-First)
+  // ==========================================
+
+  getLeads(companyId) {
+    if (typeof localStorage === "undefined") return [];
+    const cid = String(companyId || localStorage.getItem("companyId") || "default").trim();
+    const primaryKey = this.getKey("leads", cid);
+    const mem = this.memoryCache.get(primaryKey);
+    try {
+      const stored = localStorage.getItem(primaryKey) || localStorage.getItem(`vb_local_leads_${cid}`);
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    } catch (e) {}
+    if (mem && Array.isArray(mem.data)) return mem.data;
+    return [];
+  }
+
+  saveLeads(companyId, leadsList = []) {
+    if (typeof localStorage === "undefined" || !Array.isArray(leadsList)) return [];
+    const cid = String(companyId || localStorage.getItem("companyId") || "default").trim();
+    const primaryKey = this.getKey("leads", cid);
+    const clean = leadsList.filter((l) => l && !l.isDeleted);
+    const serialized = JSON.stringify(clean);
+    this.persistCacheSnapshot(primaryKey, clean, serialized);
+    return clean;
+  }
+
+  mergeLeads(companyId, serverLeads = [], deletedIds = []) {
+    const cid = String(companyId || localStorage.getItem("companyId") || "default").trim();
+    const existing = this.getLeads(cid);
+    const delSet = new Set((deletedIds || []).map((id) => String(id).trim()));
+    try {
+      const globalDel = JSON.parse(localStorage.getItem("vb_deleted_entry_ids") || "[]");
+      if (Array.isArray(globalDel)) globalDel.forEach((id) => delSet.add(String(id).trim()));
+    } catch (e) {}
+
+    const map = new Map();
+    const addLead = (item) => {
+      if (!item || item.isDeleted) return;
+      const id = String(item._id || item.id || item.clientTempId || "").trim();
+      if (!id || delSet.has(id)) return;
+      map.set(id, item);
+    };
+
+    // Keep unsynced local leads first, then overlay live server leads
+    (existing || []).forEach((l) => {
+      const id = String(l?._id || l?.id || "");
+      if (id.startsWith("lead_local_") || l?._offline) addLead(l);
+    });
+    (serverLeads || []).forEach(addLead);
+
+    const merged = Array.from(map.values()).sort(
+      (a, b) => new Date(b.entryDate || b.createdAt || 0) - new Date(a.entryDate || a.createdAt || 0)
+    );
+    return this.saveLeads(cid, merged);
   }
 
   getPurchases(companyId) {

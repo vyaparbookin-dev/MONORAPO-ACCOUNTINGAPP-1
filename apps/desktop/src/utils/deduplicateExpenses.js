@@ -13,7 +13,8 @@ export function deduplicateExpenses(items = []) {
   if (!Array.isArray(items)) return [];
 
   const seenIds = new Set();
-  const seenFingerprints = new Set();
+  const seenOfflineIds = new Set();
+  const seenItemsByFp = new Map();
   const result = [];
 
   // Sort so that real server records (ObjectId or UUID) come before temporary local ones (exp_ or temp_)
@@ -28,8 +29,9 @@ export function deduplicateExpenses(items = []) {
   });
 
   for (const item of sorted) {
-    if (!item) continue;
-    const id = String(item._id || item.id || '');
+    if (!item || typeof item !== 'object') continue;
+    const id = String(item._id || item.id || '').trim();
+    const offlineId = String(item.offlineLocalId || '').trim();
     const isTemp = id.startsWith('exp_') || id.startsWith('temp_') || id.startsWith('mock_') || !id;
 
     const dateStr = toExpenseLocalDateKey(item.date || item.createdAt);
@@ -41,43 +43,41 @@ export function deduplicateExpenses(items = []) {
     // Fingerprint represents business identity of the transaction
     const fp = [titleNorm, amtNorm, dateStr, flowNorm, typeNorm].join("|");
 
-    // 1. If we have already seen this exact ID, skip
-    if (id && seenIds.has(id)) {
+    // 1. If we have already seen this exact ID or linked offlineLocalId, skip
+    if (id && (seenIds.has(id) || seenOfflineIds.has(id))) {
+      continue;
+    }
+    if (offlineId && (seenIds.has(offlineId) || seenOfflineIds.has(offlineId))) {
       continue;
     }
 
-    // 2. If this is a temporary/optimistic item and a server item with the same fingerprint already exists, skip!
-    if (isTemp && seenFingerprints.has(fp)) {
-      continue;
-    }
-
-    // 3. Double-click prevention: if two server items have the exact same fingerprint and were created within 15 seconds of each other
-    if (seenFingerprints.has(fp)) {
-      const existing = result.find(r => {
-        const rTitle = String(r.title || '').trim().toLowerCase();
-        const rAmt = Number(r.amount || 0).toFixed(2);
-        const rDate = toExpenseLocalDateKey(r.date || r.createdAt);
-        return rTitle === titleNorm && rAmt === amtNorm && rDate === dateStr;
+    // 2. Prevent only true accidental double-submits (within 20s) so legitimate repeat expenses on the same day are never dropped
+    const existingList = seenItemsByFp.get(fp);
+    if (existingList && existingList.length > 0) {
+      const timeA = new Date(item.createdAt || item.date || 0).getTime() || 0;
+      const isAccidentalDup = existingList.some((existing) => {
+        const timeB = new Date(existing.createdAt || existing.date || 0).getTime() || 0;
+        return timeA > 0 && timeB > 0 && Math.abs(timeA - timeB) < 20000;
       });
-
-      if (existing) {
-        const timeA = new Date(item.createdAt || item.date || 0).getTime();
-        const timeB = new Date(existing.createdAt || existing.date || 0).getTime();
-        if (Math.abs(timeA - timeB) < 15000 && timeA > 0 && timeB > 0) {
-          continue;
-        }
+      if (isAccidentalDup) {
+        continue;
       }
     }
 
     if (id) seenIds.add(id);
-    seenFingerprints.add(fp);
+    if (offlineId) seenOfflineIds.add(offlineId);
+    if (!existingList) {
+      seenItemsByFp.set(fp, [item]);
+    } else {
+      existingList.push(item);
+    }
     result.push(item);
   }
 
   // Return sorted by date/createdAt descending (newest first)
   return result.sort((a, b) => {
-    const da = new Date(a.date || a.createdAt || 0).getTime();
-    const db = new Date(b.date || b.createdAt || 0).getTime();
+    const da = new Date(a?.date || a?.createdAt || 0).getTime() || 0;
+    const db = new Date(b?.date || b?.createdAt || 0).getTime() || 0;
     return db - da;
   });
 }

@@ -9,15 +9,42 @@ import { supabase } from "../config/supabase.js";
 import { syncExpenseToSupabase, syncStaffToSupabase, syncStaffTxToSupabase, awaitDualWrite, mongoIdToUuid } from "../services/supabaseSyncService.js";
 import { getExpensesFromSupabase, getExpenseByIdFromSupabase, mapSupabaseExpenseToExpense } from "../services/supabaseReadService.js";
 
+const normalizeExpensePaymentMethod = (raw) => {
+  const s = String(raw || "cash").trim().toLowerCase();
+  if (s.includes("upi")) return "upi";
+  if (s.includes("bank")) return "bank";
+  if (s.includes("cheq") || s === "chq") return "cheque";
+  return "cash";
+};
+
+const resolveMongoCompanyId = async (companyId) => {
+  const coIdStr = String(companyId || "").trim();
+  if (!coIdStr) return null;
+  if (mongoose.Types.ObjectId.isValid(coIdStr)) {
+    return new mongoose.Types.ObjectId(coIdStr);
+  }
+  try {
+    const allCompanies = await Company.find({}, { _id: 1 }).lean();
+    for (const c of allCompanies) {
+      if (mongoIdToUuid(c._id) === coIdStr) {
+        return c._id;
+      }
+    }
+  } catch (e) {}
+  return companyId;
+};
+
 export const addExpense = async (req, res) => {
   try {
     if (!req.companyId) {
       return res.status(400).json({ success: false, message: "Company ID is missing" });
     }
-    const expanceData = { ...req.body, companyId: req.companyId };
+    const resolvedCompanyId = await resolveMongoCompanyId(req.companyId);
+    const expanceData = { ...req.body, companyId: resolvedCompanyId };
     if (expanceData._id && !mongoose.Types.ObjectId.isValid(String(expanceData._id))) {
       delete expanceData._id;
     }
+    expanceData.paymentMethod = normalizeExpensePaymentMethod(req.body.paymentMethod || req.body.paymentMode);
 
     // Strict separation: Operating / Business expenses MUST NEVER carry a familyMember string (prevents Ghar Kharch misclassification)
     if (!expanceData.expenseType || expanceData.expenseType === 'operating' || expanceData.expenseType === 'business') {
@@ -29,7 +56,7 @@ export const addExpense = async (req, res) => {
     }
 
     // Auto-deduct from Bank / UPI Account if paymentMethod is 'upi' or 'bank'
-    const pMethod = String(req.body.paymentMethod || 'cash').toLowerCase();
+    const pMethod = expanceData.paymentMethod;
     const amountNum = Number(req.body.amount) || 0;
 
     let targetBank = null;
@@ -201,6 +228,9 @@ export const updateExpense = async (req, res) => {
     }
 
     const updateData = { ...req.body, companyId: req.companyId };
+    if (updateData.paymentMethod !== undefined || updateData.paymentMode !== undefined) {
+      updateData.paymentMethod = normalizeExpensePaymentMethod(updateData.paymentMethod || updateData.paymentMode);
+    }
 
     // Strict separation: Operating expenses MUST NEVER carry a familyMember
     if (!updateData.expenseType || updateData.expenseType === 'operating' || updateData.expenseType === 'business') {
@@ -503,7 +533,8 @@ export const listExpenses = async (req, res) => {
     }
 
     const page = parseInt(req.query.page) || 1;
-    const limit = (req.query.limit === 'all' || parseInt(req.query.limit) >= 500) ? (parseInt(req.query.limit) || 1000) : (parseInt(req.query.limit) || 200);
+    const isAllLimit = String(req.query.limit || '').toLowerCase() === 'all';
+    const limit = isAllLimit ? 10000 : ((parseInt(req.query.limit) >= 500) ? parseInt(req.query.limit) : (parseInt(req.query.limit) || 200));
     const skip = (page - 1) * limit;
 
     const coIdStr = String(req.companyId || "");
@@ -579,7 +610,7 @@ export const listExpenses = async (req, res) => {
         category: req.query.category && req.query.category !== 'all' ? req.query.category : undefined,
         startDate: req.query.startDate,
         endDate: req.query.endDate,
-        limit: req.query.limit === 'all' ? 1000 : (parseInt(req.query.limit) || 500)
+        limit: String(req.query.limit || '').toLowerCase() === 'all' ? 10000 : (parseInt(req.query.limit) || 500)
       });
 
       if (sbExpenses && sbExpenses.length > 0) {

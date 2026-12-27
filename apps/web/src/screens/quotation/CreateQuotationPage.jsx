@@ -135,6 +135,7 @@ export default function CreateQuotationPage() {
     followUpDate: '',
     items: [],
     notes: DEFAULT_NOTES,
+    quotationImages: [],
     subTotal: 0,
     totalTax: 0,
     totalAmount: 0,
@@ -339,6 +340,7 @@ export default function CreateQuotationPage() {
               followUpDate: q.followUpDate ? new Date(q.followUpDate).toISOString().split('T')[0] : '',
               items: enrichedItems,
               notes: q.notes || '',
+              quotationImages: Array.isArray(q.quotationImages) ? q.quotationImages.filter(Boolean) : [],
               subTotal: Number(q.subTotal || 0),
               totalTax: Number(q.totalTax || 0),
               totalAmount: Number(q.totalAmount || 0),
@@ -1210,6 +1212,14 @@ export default function CreateQuotationPage() {
 
       const openAiKey = (localStorage.getItem('OPENAI_API_KEY') || '').trim();
       const geminiKey = (localStorage.getItem('GEMINI_API_KEY') || '').trim();
+
+      // Auto-attach scanned slip photo(s) so original paper slip stays saved for viewing
+      if (base64Images.length > 0) {
+        setFormData((prev) => ({
+          ...prev,
+          quotationImages: Array.from(new Set([...(prev.quotationImages || []), ...base64Images])).slice(0, 6),
+        }));
+      }
 
       let parsedItems = [];
       let detectedPartyName = '';
@@ -3253,6 +3263,57 @@ export default function CreateQuotationPage() {
               placeholder="उदा. 15 दिन वैधता, 50% अग्रिम भुगतान..."
               className="w-full px-3 py-2 border border-slate-300 rounded-xl text-xs font-medium focus:ring-2 focus:ring-blue-500 outline-none bg-slate-50 text-slate-800"
             />
+            <div className="p-3 bg-indigo-50/50 border border-indigo-200 rounded-xl space-y-2 mt-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold text-indigo-950">
+                  📸 पर्ची / कागज़ फोटो सेव करें ({(formData.quotationImages || []).length}/6 — केवल आंतरिक देखने हेतु)
+                </span>
+                <label className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-[11px] font-bold cursor-pointer">
+                  + फोटो जोड़ें
+                  <input
+                    type="file"
+                    multiple
+                    accept="image/*"
+                    className="hidden"
+                    onChange={async (e) => {
+                      const files = Array.from(e.target.files || []);
+                      for (const f of files.slice(0, 4)) {
+                        const comp = await compressImageFile(f, 1200, 0.78, true);
+                        if (!comp) continue;
+                        let url = comp;
+                        try {
+                          const up = await api.post('/api/upload/bill-image', { fileData: comp, fileName: f.name || 'quo_slip.jpg', targetType: 'quotation' });
+                          if (up?.url || up?.data?.url) url = up?.url || up?.data?.url;
+                        } catch (err) {}
+                        setFormData((prev) => ({
+                          ...prev,
+                          quotationImages: Array.from(new Set([...(prev.quotationImages || []), url])).slice(0, 6),
+                        }));
+                      }
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+              </div>
+              {Array.isArray(formData.quotationImages) && formData.quotationImages.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {formData.quotationImages.map((imgUrl, idx) => (
+                    <div key={idx} className="relative">
+                      <a href={imgUrl} target="_blank" rel="noopener noreferrer">
+                        <img src={imgUrl} alt={`Slip ${idx + 1}`} className="w-16 h-16 rounded-lg object-cover border border-indigo-300" />
+                      </a>
+                      <button
+                        type="button"
+                        onClick={() => setFormData((prev) => ({ ...prev, quotationImages: (prev.quotationImages || []).filter((_, i) => i !== idx) }))}
+                        className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-rose-600 text-white text-[9px] font-black flex items-center justify-center"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
 
           {/* Amount Calculation Box */}

@@ -116,8 +116,6 @@ export default function WealthTrackerExportModal({
   companyName = "VyaparBook",
   defaultType = "all"
 }) {
-  if (!isOpen) return null;
-
   const now = new Date();
   const currentMonthStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
 
@@ -167,7 +165,8 @@ export default function WealthTrackerExportModal({
 
   // Filter expenses
   const filteredList = useMemo(() => {
-    return (expenses || []).filter((exp) => {
+    return (Array.isArray(expenses) ? expenses : []).filter((exp) => {
+      if (!exp || typeof exp !== "object") return false;
       // 1. Date filter
       const itemDateStr = formatToYYYYMMDD(exp.date || exp.createdAt || exp.rawDate);
       if (startDate && itemDateStr < startDate) return false;
@@ -349,6 +348,8 @@ export default function WealthTrackerExportModal({
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
   };
+
+  if (!isOpen) return null;
 
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in">

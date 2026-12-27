@@ -95,12 +95,12 @@
             })
             .catch(err => console.log('SW Registration note:', err));
 
-          // Reload once when new Service Worker takes over so users never see stale JS/CSS
+          // Only reload if the user explicitly clicked the Update/Refresh button
           let refreshing = false;
           navigator.serviceWorker.addEventListener('controllerchange', () => {
-            if (!refreshing) {
+            if (window.__vbUserRequestedSwReload && !refreshing) {
               refreshing = true;
-              console.log('⚡ New Service Worker activated, refreshing app...');
+              console.log('⚡ User-confirmed Service Worker activated, refreshing app...');
               window.location.reload();
             }
           });

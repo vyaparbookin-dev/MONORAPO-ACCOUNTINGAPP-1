@@ -38,6 +38,11 @@ const saveQueue = async (queue) => {
         await window.electron.db.saveSyncQueue(safeQueue);
       } catch (ipcErr) {}
     }
+    if (typeof window !== 'undefined') {
+      try {
+        window.dispatchEvent(new CustomEvent('vb-sync-queue-changed', { detail: { count: safeQueue.length } }));
+      } catch (evErr) {}
+    }
   } catch (e) {
     console.error("Failed to save sync queue", e);
   }

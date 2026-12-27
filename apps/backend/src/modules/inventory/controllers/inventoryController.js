@@ -8,6 +8,7 @@ import Category from "../models/category.js";
 import SubCategory from "../models/subCategory.js";
 import Brand from "../models/brand.js";
 import Unit from "../models/unit.js";
+import RestaurantMenuItem from "../../restaurant/models/restaurantMenuItem.js";
 import { supabase } from "../../../config/supabase.js";
 import { getProductsFromSupabase, getProductByIdFromSupabase } from "../../../services/supabaseReadService.js";
 import { syncProductToSupabase, syncProductsBatchToSupabase, syncProductDeleteToSupabase, mongoIdToUuid, awaitDualWrite } from "../../../services/supabaseSyncService.js";
@@ -681,7 +682,48 @@ export const listProducts = async (req, res) => {
             return res.json({ success: true, products: mongoProducts, source: "mongo-complete" });
           }
         }
-        return res.json({ success: true, products: sbProducts, source: "supabase" });
+        // Hydrate dish/product images and restaurant metadata from MongoDB so Supabase reads preserve photos
+        try {
+          const [mongoImages, menuItems] = await Promise.all([
+            Product.find({
+              companyId: req.companyId,
+              isActive: true,
+              $or: [
+                { image: { $exists: true, $nin: ["", null] } },
+                { customFields: { $exists: true } }
+              ]
+            }).select("_id name image customFields").lean(),
+            RestaurantMenuItem.find({ companyId: req.companyId }).select("productId name imageUrl isVeg kitchenStation servingType").lean()
+          ]);
+          const byId = new Map();
+          const byName = new Map();
+          mongoImages.forEach((m) => {
+            byId.set(String(m._id), m);
+            if (m.name) byName.set(String(m.name).trim().toLowerCase(), m);
+          });
+          const menuByProdId = new Map();
+          const menuByName = new Map();
+          menuItems.forEach((mi) => {
+            if (mi.productId) menuByProdId.set(String(mi.productId), mi);
+            if (mi.name) menuByName.set(String(mi.name).trim().toLowerCase(), mi);
+          });
+
+          const hydrated = sbProducts.map((p) => {
+            const pNameKey = String(p.name || "").trim().toLowerCase();
+            const mMatch = byId.get(String(p._id || p.id)) || byName.get(pNameKey);
+            const rMatch = menuByProdId.get(String(p._id || p.id)) || menuByName.get(pNameKey);
+            const resolvedImg = p.image || mMatch?.image || rMatch?.imageUrl || "";
+            return {
+              ...p,
+              ...(resolvedImg ? { image: resolvedImg, imageUrl: resolvedImg } : {}),
+              ...(rMatch ? { isVeg: rMatch.isVeg, kitchenStation: rMatch.kitchenStation, servingType: rMatch.servingType } : {}),
+              ...(mMatch?.customFields ? { customFields: mMatch.customFields } : {})
+            };
+          });
+          return res.json({ success: true, products: hydrated, source: "supabase" });
+        } catch (_) {
+          return res.json({ success: true, products: sbProducts, source: "supabase" });
+        }
       }
     } catch (sbErr) {
       console.warn("[Inventory Controller] listProducts fallback to Mongo:", sbErr.message);

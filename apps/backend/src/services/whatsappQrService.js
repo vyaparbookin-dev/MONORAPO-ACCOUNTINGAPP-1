@@ -1,5 +1,22 @@
 import makeWASocket, { useMultiFileAuthState, DisconnectReason, Browsers, fetchLatestWaWebVersion, fetchLatestBaileysVersion } from "@whiskeysockets/baileys";
 
+// Rate-limit noisy internal libsignal Bad MAC / closed-session stack dumps without hiding app errors
+if (typeof globalThis !== "undefined" && !globalThis.__vbSignalLogPatched) {
+  globalThis.__vbSignalLogPatched = true;
+  let lastBadMacWarnAt = 0;
+  const origErr = console.error.bind(console);
+  console.error = (...args) => {
+    const first = args[0] ? String(args[0]) : "";
+    if (first.includes("Session error:Error: Bad MAC") || first.includes("Bad MAC")) {
+      const now = Date.now();
+      if (now - lastBadMacWarnAt < 60000) return;
+      lastBadMacWarnAt = now;
+      return origErr("⚠️ [WhatsApp Signal] Stale peer session Bad MAC (throttled to 1/min)");
+    }
+    return origErr(...args);
+  };
+}
+
 let cachedWaWebVersion = null;
 let cachedWaWebVersionAt = 0;
 
@@ -535,6 +552,7 @@ export async function initWhatsAppSession(companyId, channel = 'billing', forceN
       emitOwnEvents: false,
       browser: Browsers.macOS("Chrome"),
       syncFullHistory: false,
+      shouldSyncHistoryMessage: () => false,
       markOnlineOnConnect: false
     });
 

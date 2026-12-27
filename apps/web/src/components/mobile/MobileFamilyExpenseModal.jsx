@@ -49,8 +49,6 @@ const FAMILY_CATEGORIES = [
 ];
 
 export default function MobileFamilyExpenseModal({ isOpen, onClose, onOpenSavings }) {
-  if (!isOpen) return null;
-
   const { selectedCompany } = useCompany() || {};
   const [period, setPeriod] = useState("all");
   const [startDate, setStartDate] = useState("");
@@ -74,8 +72,9 @@ export default function MobileFamilyExpenseModal({ isOpen, onClose, onOpenSaving
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
+    if (!isOpen) return;
     fetchExpenses();
-  }, [startDate, endDate]);
+  }, [isOpen, startDate, endDate]);
 
   const [selectedMonthStr, setSelectedMonthStr] = useState("all");
 
@@ -108,7 +107,8 @@ export default function MobileFamilyExpenseModal({ isOpen, onClose, onOpenSaving
       return;
     }
     setPeriod("month");
-    const [y, m] = ym.split("-").map(Number);
+    const [y, m] = String(ym || "").split("-").map(Number);
+    if (!Number.isFinite(y) || !Number.isFinite(m) || m < 1 || m > 12) return;
     const daysInM = new Date(y, m, 0).getDate();
     setStartDate(`${ym}-01`);
     setEndDate(`${ym}-${String(daysInM).padStart(2, "0")}`);
@@ -196,6 +196,7 @@ export default function MobileFamilyExpenseModal({ isOpen, onClose, onOpenSaving
       }
       const toFamilyList = (arr) =>
         (Array.isArray(arr) ? arr : [])
+          .filter((e) => e && typeof e === "object")
           .filter(isFamilyExpense)
           .filter((e) => isDateInRange(e.date || e.createdAt))
           .map(e => ({ ...e, resolvedMember: getMemberName(e) }));
@@ -256,7 +257,7 @@ export default function MobileFamilyExpenseModal({ isOpen, onClose, onOpenSaving
       category: formData.category,
       familyMember: memberToSave,
       paymentMode: formData.paymentMode,
-      paymentMethod: formData.paymentMode,
+      paymentMethod: formData.paymentMode === "BANK_UPI" ? "upi" : "cash",
       date: formData.date || new Date().toISOString().split("T")[0],
       isOfflineCreated: true,
       synced: false,
@@ -464,6 +465,8 @@ export default function MobileFamilyExpenseModal({ isOpen, onClose, onOpenSaving
 
     window.open(`https://api.whatsapp.com/send?text=${encodeURIComponent(msg)}`, "_blank");
   };
+
+  if (!isOpen) return null;
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-100 flex flex-col overflow-hidden animate-in fade-in">

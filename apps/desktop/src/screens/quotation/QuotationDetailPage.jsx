@@ -263,11 +263,23 @@ export default function QuotationDetailPage() {
 
       {/* Totals & Notes */}
       <div className="mt-6 pt-4 border-t border-slate-200 flex flex-col sm:flex-row justify-between items-start gap-4">
-        <div className="text-xs text-slate-600 space-y-1 w-full sm:w-1/2">
+        <div className="text-xs text-slate-600 space-y-2 w-full sm:w-1/2">
           {quotation.notes && (
             <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
               <p className="font-bold text-slate-900 mb-1">📝 शर्तें व नोट्स:</p>
               <p className="whitespace-pre-line leading-relaxed">{quotation.notes}</p>
+            </div>
+          )}
+          {Array.isArray(quotation.quotationImages) && quotation.quotationImages.length > 0 && (
+            <div className="bg-indigo-50/50 p-3 rounded-xl border border-indigo-200 print:hidden">
+              <p className="font-bold text-indigo-950 mb-2">📸 पर्ची / संदर्भ फोटो ({quotation.quotationImages.length}):</p>
+              <div className="flex flex-wrap gap-2">
+                {quotation.quotationImages.map((src, i) => (
+                  <a key={i} href={src} target="_blank" rel="noopener noreferrer">
+                    <img src={src} alt={`Quotation Slip ${i + 1}`} className="w-20 h-20 object-cover rounded-lg border border-indigo-300 hover:opacity-90" />
+                  </a>
+                ))}
+              </div>
             </div>
           )}
         </div>

@@ -86,7 +86,9 @@ public class MainActivity extends AppCompatActivity {
         initWebView();
 
         swipeRefresh.setColorSchemeResources(R.color.primary);
-        swipeRefresh.setOnRefreshListener(() -> webView.reload());
+        // Disable pull-to-refresh gesture so scrolling inside WebView modals never triggers unexpected page reload
+        swipeRefresh.setEnabled(false);
+        swipeRefresh.setOnRefreshListener(() -> swipeRefresh.setRefreshing(false));
 
         // Handle hardware back press cleanly
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {

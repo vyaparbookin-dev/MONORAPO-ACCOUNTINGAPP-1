@@ -109,35 +109,37 @@ export const uploadBillPhoto = async (req, res) => {
         }
       }
 
-      // Sync with Supabase (Sales and Purchases) - Await to ensure persistence before statement refetch
       const allUrls = updatedRecord?.billImageUrls && updatedRecord.billImageUrls.length > 0 
         ? updatedRecord.billImageUrls 
         : [imageUrl];
+      const serializedUrls = allUrls.length > 1 ? JSON.stringify(allUrls) : (allUrls[0] || imageUrl);
 
       const refToSync = updatedRecord?.billNumber || updatedRecord?.invoiceNumber || updatedRecord?.purchaseNumber || cleanId;
-      // Non-blocking parallel sync to Supabase so upload returns instantly (< 1s) to client
       if (supabase) {
         const syncUpdates = [
-          syncBillPhotoToSupabase(refToSync, imageUrl),
-          supabase.from("sales").update({ bill_image_url: imageUrl }).eq("bill_number", cleanId),
-          supabase.from("purchases").update({ bill_image_url: imageUrl }).eq("purchase_number", cleanId)
+          syncBillPhotoToSupabase(refToSync, allUrls),
+          supabase.from("sales").update({ bill_image_url: serializedUrls }).eq("bill_number", cleanId),
+          supabase.from("purchases").update({ bill_image_url: serializedUrls }).eq("purchase_number", cleanId)
         ];
         if (isUuid) {
           syncUpdates.push(
-            supabase.from("sales").update({ bill_image_url: imageUrl }).eq("id", cleanId),
-            supabase.from("purchases").update({ bill_image_url: imageUrl }).eq("id", cleanId)
+            supabase.from("sales").update({ bill_image_url: serializedUrls }).eq("id", cleanId),
+            supabase.from("purchases").update({ bill_image_url: serializedUrls }).eq("id", cleanId)
           );
         }
         if (refToSync && refToSync !== cleanId) {
           syncUpdates.push(
-            supabase.from("sales").update({ bill_image_url: imageUrl }).eq("bill_number", refToSync),
-            supabase.from("purchases").update({ bill_image_url: imageUrl }).eq("purchase_number", refToSync)
+            supabase.from("sales").update({ bill_image_url: serializedUrls }).eq("bill_number", refToSync),
+            supabase.from("purchases").update({ bill_image_url: serializedUrls }).eq("purchase_number", refToSync)
           );
         }
         if (targetId && targetId !== cleanId && targetId !== refToSync) {
-          syncUpdates.push(syncBillPhotoToSupabase(targetId, imageUrl));
+          syncUpdates.push(syncBillPhotoToSupabase(targetId, allUrls));
         }
-        Promise.allSettled(syncUpdates).catch(e => console.warn("[uploadBillPhoto] Supabase async sync note:", e.message));
+        await Promise.race([
+          Promise.allSettled(syncUpdates),
+          new Promise((resolve) => setTimeout(resolve, 2500))
+        ]).catch(() => {});
       }
 
       if (updatedRecord && (targetType === "party_tx" || updatedRecord.partyId)) {
