@@ -580,12 +580,14 @@ function MobileVyaparAppContent() {
   const [isManualSyncing, setIsManualSyncing] = useState(false);
   const [syncFailedCount, setSyncFailedCount] = useState(0);
   const isSyncQueueRunningRef = useRef(false);
+  const needsResyncAfterRunRef = useRef(false);
 
   const enqueueOfflineSync = (action) => {
     try {
       const list = readLocalJson(["vb_offline_sync_queue", "sync_queue"], []);
       let updatedList = Array.isArray(list) ? [...list] : [];
       const targetLocalId = String(action?.entityId || action?.localId || "");
+      const qid = action?._qid || `q_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
       // If deleting an expense that was created offline and hasn't synced yet, cancel its pending CREATE/PUT
       if ((action?.type === 'DELETE_EXPENSE' || (action?.method === 'DELETE' && action?.entity === 'expense')) && targetLocalId) {
@@ -597,7 +599,7 @@ function MobileVyaparAppContent() {
           if (item.type === 'CREATE_EXPENSE' || item.method === 'POST') hadPendingCreate = true;
           return false;
         });
-        if (hadPendingCreate || targetLocalId.startsWith('exp_') || targetLocalId.startsWith('temp_')) {
+        if (hadPendingCreate) {
           writeLocalJson(["vb_offline_sync_queue", "sync_queue"], updatedList);
           setSyncQueueCount(updatedList.length);
           return { cancelledOfflineCreate: true };
@@ -614,6 +616,7 @@ function MobileVyaparAppContent() {
           };
           writeLocalJson(["vb_offline_sync_queue", "sync_queue"], updatedList);
           setSyncQueueCount(updatedList.length);
+          if (isSyncQueueRunningRef.current) needsResyncAfterRunRef.current = true;
           return;
         }
       }
@@ -631,13 +634,15 @@ function MobileVyaparAppContent() {
           };
           writeLocalJson(["vb_offline_sync_queue", "sync_queue"], updatedList);
           setSyncQueueCount(updatedList.length);
+          if (isSyncQueueRunningRef.current) needsResyncAfterRunRef.current = true;
           return;
         }
         updatedList = updatedList.filter(item => !(item && String(item.entityId || item.localId || '') === targetLocalId && (item.type === 'UPDATE_EXPENSE' || (item.method === 'PUT' && item.entity === 'expense'))));
       }
-      updatedList.push({ ...action, timestamp: Date.now() });
+      updatedList.push({ ...action, _qid: qid, timestamp: Date.now() });
       writeLocalJson(["vb_offline_sync_queue", "sync_queue"], updatedList);
       setSyncQueueCount(updatedList.length);
+      if (isSyncQueueRunningRef.current) needsResyncAfterRunRef.current = true;
     } catch (e) {
       console.error("enqueueOfflineSync error:", e);
     }
@@ -828,23 +833,27 @@ function MobileVyaparAppContent() {
     let failedThisRun = 0;
     try {
       const stored = readLocalJson(["vb_offline_sync_queue", "sync_queue"], []);
-      const queue = Array.isArray(stored) ? stored : [];
-      if (queue.length > 0) {
-        const remaining = [];
+      const rawQueue = Array.isArray(stored) ? stored : [];
+      if (rawQueue.length > 0) {
+        const queue = rawQueue.map((act, idx) => (act && typeof act === "object" ? { ...act, _qid: act._qid || `q_${Date.now()}_${idx}` } : act));
+        writeLocalJson(["vb_offline_sync_queue", "sync_queue"], queue);
+        const handledQids = new Set();
+        const retryByQid = new Map();
         const remappedPartyIds = {};
         let currentStoredTxs = [];
         try { currentStoredTxs = JSON.parse(localStorage.getItem("vb_local_party_txs") || "[]"); } catch (e) {}
         let touchedTxs = false;
 
-        const deletedIdsForSync = storageManager._getDeletedIdsSet();
         const currentCoIdForSync = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "default").trim();
         for (const action of queue) {
           if (!action || typeof action !== "object") continue;
+          handledQids.add(action._qid);
           try {
+            const deletedIdsForSync = storageManager._getDeletedIdsSet();
             const actionMethod = String(action.method || (String(action.type || '').startsWith('CREATE_') ? 'POST' : '')).toUpperCase();
             const actionEntityId = String(action.entityId || action.localId || '').trim().toLowerCase();
             if (actionMethod !== 'DELETE' && actionEntityId && deletedIdsForSync.has(actionEntityId)) {
-              // Skip creates/edits for items deleted offline
+              // Skip creates/edits for items deleted offline or mid-sync
               continue;
             }
             if (action.type === 'CREATE_BILL') {
@@ -886,12 +895,20 @@ function MobileVyaparAppContent() {
               const expRes = await api.post("/api/expenses", expBody);
               const srvExp = expRes?.expense || expRes?.data?.expense;
               if (srvExp && (srvExp._id || srvExp.id)) {
-                const updatedExps = storageManager.addOrUpdateLocalExpense(
-                  currentCoIdForSync,
-                  { ...srvExp, offlineLocalId: localExpId || srvExp.offlineLocalId || "", isOfflineCreated: false, synced: true },
-                  localExpId
-                );
-                setGharKharchList(updatedExps);
+                const srvExpId = srvExp._id || srvExp.id;
+                // Critical race-condition guard: if user deleted this temp expense while POST was in-flight,
+                // immediately soft-delete the newly created server doc instead of letting it resurrect!
+                if (storageManager._isExpenseDeleted({ _id: srvExpId, id: srvExpId, offlineLocalId: localExpId })) {
+                  storageManager._markDeletedIds([srvExpId, localExpId]);
+                  await api.delete(`/api/expenses/${srvExpId}`).catch(() => {});
+                } else {
+                  const updatedExps = storageManager.addOrUpdateLocalExpense(
+                    currentCoIdForSync,
+                    { ...srvExp, offlineLocalId: localExpId || srvExp.offlineLocalId || "", isOfflineCreated: false, hasLocalEdits: false, synced: true },
+                    localExpId
+                  );
+                  setGharKharchList(updatedExps);
+                }
               }
               syncedThisRun++;
             } else if (action.type === 'UPDATE_EXPENSE') {
@@ -923,7 +940,7 @@ function MobileVyaparAppContent() {
               syncedThisRun++;
             } else if (action.type === 'DELETE_EXPENSE') {
               const delId = action.entityId || action.localId;
-              if (delId && !String(delId).startsWith('exp_') && !String(delId).startsWith('temp_')) {
+              if (delId) {
                 await api.delete(action.url || `/api/expenses/${delId}`).catch(() => api.delete(`/api/expense/${delId}`));
               }
               syncedThisRun++;
@@ -959,7 +976,7 @@ function MobileVyaparAppContent() {
             } else {
               // Drop empty/corrupted queue objects that have neither type nor url
               if (!action.type) continue;
-              remaining.push(action);
+              retryByQid.set(action._qid, action);
             }
           } catch (syncErr) {
             const st = Number(syncErr?.status || syncErr?.response?.status || 0);
@@ -968,7 +985,7 @@ function MobileVyaparAppContent() {
             if (!isPermanent4xx) {
               failedThisRun++;
               console.warn("Sync queue item defer:", syncErr);
-              remaining.push({ ...action, _syncAttempts: prevAttempts + 1, _lastSyncError: String(syncErr?.message || st || "error") });
+              retryByQid.set(action._qid, { ...action, _syncAttempts: prevAttempts + 1, _lastSyncError: String(syncErr?.message || st || "error") });
             } else {
               console.warn(`Dropping permanent ${st} sync item:`, syncErr?.message || syncErr);
             }
@@ -980,8 +997,38 @@ function MobileVyaparAppContent() {
             setAllPartyTransactions(currentStoredTxs);
           } catch (e) {}
         }
-        writeLocalJson(["vb_offline_sync_queue", "sync_queue"], remaining);
-        setSyncQueueCount(remaining.length);
+        // Re-read LIVE queue from storage so any adds/deletes performed mid-run are NEVER overwritten
+        const latestLiveQueue = readLocalJson(["vb_offline_sync_queue", "sync_queue"], []);
+        const freshDeletedSet = storageManager._getDeletedIdsSet();
+        const nextRemaining = [];
+        const pushedRetryQids = new Set();
+        for (const liveAct of (Array.isArray(latestLiveQueue) ? latestLiveQueue : [])) {
+          if (!liveAct || typeof liveAct !== "object") continue;
+          const qid = liveAct._qid;
+          const aid = String(liveAct.entityId || liveAct.localId || "").trim().toLowerCase();
+          const m = String(liveAct.method || (String(liveAct.type || "").startsWith("CREATE_") ? "POST" : "")).toUpperCase();
+          if (m !== "DELETE" && aid && freshDeletedSet.has(aid)) continue;
+          if (qid && handledQids.has(qid)) {
+            if (retryByQid.has(qid)) {
+              nextRemaining.push(retryByQid.get(qid));
+              pushedRetryQids.add(qid);
+            }
+          } else {
+            // Item added/updated concurrently during this sync pass — keep it!
+            nextRemaining.push(liveAct);
+          }
+        }
+        retryByQid.forEach((actVal, qid) => {
+          if (!pushedRetryQids.has(qid)) {
+            const aid = String(actVal.entityId || actVal.localId || "").trim().toLowerCase();
+            const m = String(actVal.method || (String(actVal.type || "").startsWith("CREATE_") ? "POST" : "")).toUpperCase();
+            if (!(m !== "DELETE" && aid && freshDeletedSet.has(aid))) {
+              nextRemaining.push(actVal);
+            }
+          }
+        });
+        writeLocalJson(["vb_offline_sync_queue", "sync_queue"], nextRemaining);
+        setSyncQueueCount(nextRemaining.length);
         setSyncFailedCount(failedThisRun);
       } else {
         setSyncFailedCount(0);
@@ -1011,6 +1058,10 @@ function MobileVyaparAppContent() {
       isSyncQueueRunningRef.current = false;
       if (typeof window !== 'undefined') window.__vbSyncQueueLock = false;
       if (isManual) setIsManualSyncing(false);
+      if (needsResyncAfterRunRef.current && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+        needsResyncAfterRunRef.current = false;
+        setTimeout(() => { processOfflineSyncQueue(false); }, 60);
+      }
     }
   };
 
@@ -3665,7 +3716,7 @@ function MobileVyaparAppContent() {
         updatedAt: new Date().toISOString()
       };
 
-      // Instantly persist in storageManager (IDB + scoped localStorage) so offline adds/edits survive cleanly
+      // 1. Instantly persist in storageManager (IDB + scoped localStorage) — 0ms Local-First!
       try {
         const cleanList = storageManager.addOrUpdateLocalExpense(currentCoId, newExpenseRecord, tempId);
         setGharKharchList(cleanList);
@@ -3673,116 +3724,32 @@ function MobileVyaparAppContent() {
         console.warn("Local expense store err:", err);
       }
 
-      let syncedWithServer = false;
+      // 2. Always enqueue into persistent sync queue immediately (zero network blocking!)
       if (editingGharKharchItem) {
         const expId = editingGharKharchItem._id || editingGharKharchItem.id;
-        let putRes = null;
-        let offlineEdit = typeof navigator !== "undefined" && navigator.onLine === false;
-        if (!offlineEdit) {
-          try {
-            putRes = await api.put(`/api/expenses/${expId}`, payload).catch(() => api.put(`/api/expense/${expId}`, payload));
-          } catch (putErr) {
-            offlineEdit = true;
-            putRes = null;
-          }
-        }
-        const serverExpense = putRes?.expense || putRes?.data?.expense;
-        if (serverExpense && !storageManager._isExpenseDeleted({ _id: expId, id: expId })) {
-          syncedWithServer = true;
-          try {
-            const purgeIds = new Set(
-              [expId, newExpenseRecord.offlineLocalId, serverExpense._id, serverExpense.id]
-                .map(x => String(x || "").trim())
-                .filter(Boolean)
-            );
-            const q = readLocalJson(["vb_offline_sync_queue", "sync_queue"], []);
-            if (Array.isArray(q) && q.length > 0) {
-              const cleanedQ = q.filter(act => {
-                if (!act) return false;
-                const aid = String(act.entityId || act.localId || "").trim();
-                const isExpAct = act.entity === 'expense' || act.type === 'CREATE_EXPENSE' || act.type === 'UPDATE_EXPENSE' || String(act.url || '').includes('/expense');
-                return !(isExpAct && aid && purgeIds.has(aid));
-              });
-              if (cleanedQ.length !== q.length) {
-                writeLocalJson(["vb_offline_sync_queue", "sync_queue"], cleanedQ);
-                setSyncQueueCount(cleanedQ.length);
-              }
-            }
-          } catch (qCleanErr) {}
-          const cleanList = storageManager.addOrUpdateLocalExpense(
-            currentCoId,
-            {
-              ...serverExpense,
-              offlineLocalId: serverExpense.offlineLocalId || newExpenseRecord.offlineLocalId || "",
-              isOfflineCreated: false,
-              hasLocalEdits: false,
-              synced: true
-            },
-            expId
-          );
-          setGharKharchList(cleanList);
-        } else if (offlineEdit) {
-          const cleanPendingList = storageManager.addOrUpdateLocalExpense(
-            currentCoId,
-            { ...newExpenseRecord, hasLocalEdits: true, synced: false },
-            expId
-          );
-          setGharKharchList(cleanPendingList);
-          enqueueOfflineSync({
-            type: 'UPDATE_EXPENSE',
-            entity: 'expense',
-            entityId: expId,
-            localId: expId,
-            method: 'PUT',
-            url: `/api/expenses/${expId}`,
-            payload,
-            data: payload
-          });
-        }
-        alert(`✅ ${finalMember} का खर्च (₹${gharKharchAmount}) सफलता से अपडेट हो गया!`);
+        enqueueOfflineSync({
+          type: 'UPDATE_EXPENSE',
+          entity: 'expense',
+          entityId: expId,
+          localId: expId,
+          method: 'PUT',
+          url: `/api/expenses/${expId}`,
+          payload,
+          data: payload
+        });
       } else {
-        let createRes = null;
-        let saveOfflineQueued = typeof navigator !== "undefined" && navigator.onLine === false;
-        if (!saveOfflineQueued) {
-          try {
-            createRes = await api.post("/api/expenses", payload);
-          } catch (postErr) {
-            saveOfflineQueued = true;
-          }
-        }
-        const serverExpense = createRes?.expense || createRes?.data?.expense;
-        if (serverExpense && (serverExpense._id || serverExpense.id)) {
-          syncedWithServer = true;
-          // Ensure it wasn't deleted by user right before server responded
-          if (!storageManager._isExpenseDeleted({ _id: tempId, id: tempId, offlineLocalId: tempId })) {
-            const cleanList = storageManager.addOrUpdateLocalExpense(
-              currentCoId,
-              { ...serverExpense, offlineLocalId: tempId, isOfflineCreated: false, synced: true },
-              tempId
-            );
-            setGharKharchList(cleanList);
-          }
-        } else {
-          enqueueOfflineSync({
-            type: 'CREATE_EXPENSE',
-            entity: 'expense',
-            entityId: tempId,
-            localId: tempId,
-            method: 'POST',
-            url: '/api/expenses',
-            payload,
-            data: payload
-          });
-        }
-      const matchedStaff = Array.isArray(activeStaffList) ? activeStaffList.find(s => s && s._id === selectedStaffId) : null;
-        const successMsg = gharKharchType === 'drawings'
-          ? `🏡 ${finalMember} के लिए ${finalCategory} (₹${gharKharchAmount}) सफलतापूर्वक दर्ज हो गया!`
-          : (matchedStaff
-              ? `🏢 दुकान खर्च ₹${gharKharchAmount} दर्ज हुआ और ${matchedStaff.name} के PagarBook में एडवांस स्वतः दर्ज हो गया!`
-              : `🏢 दुकान खर्च ₹${gharKharchAmount} दर्ज हो गया!`);
-        alert(successMsg);
+        enqueueOfflineSync({
+          type: 'CREATE_EXPENSE',
+          entity: 'expense',
+          entityId: tempId,
+          localId: tempId,
+          method: 'POST',
+          url: '/api/expenses',
+          payload,
+          data: payload
+        });
       }
-      
+
       // Auto-save member to list if custom
       if (finalMember && !savedFamilyMembers.includes(finalMember)) {
         const updated = [...savedFamilyMembers, finalMember];
@@ -3790,6 +3757,17 @@ function MobileVyaparAppContent() {
         try { localStorage.setItem("saved_family_members", JSON.stringify(updated)); } catch (e) {}
       }
 
+      const wasEditing = Boolean(editingGharKharchItem);
+      const matchedStaff = Array.isArray(activeStaffList) ? activeStaffList.find(s => s && s._id === selectedStaffId) : null;
+      const successMsg = wasEditing
+        ? `✅ ${finalMember} का खर्च (₹${gharKharchAmount}) तुरंत सेव हो गया!`
+        : (gharKharchType === 'drawings'
+            ? `🏡 ${finalMember} के लिए ${finalCategory} (₹${gharKharchAmount}) तुरंत सेव हो गया!`
+            : (matchedStaff
+                ? `🏢 दुकान खर्च ₹${gharKharchAmount} तुरंत सेव हुआ (${matchedStaff.name} एडवांस)!`
+                : `🏢 दुकान खर्च ₹${gharKharchAmount} तुरंत सेव हो गया!`));
+
+      // 3. Close modal immediately without waiting for network
       setEditingGharKharchItem(null);
       setSelectedStaffId("");
       setGharKharchTitle("");
@@ -3799,11 +3777,17 @@ function MobileVyaparAppContent() {
       setCustomGharKharchCategory("");
       setGharKharchCategory("राशन/किराना");
       handleToggleGharKharchEntry(false);
-      if (syncedWithServer) {
-        await invalidateOfflineApiCache("/expenses").catch(() => {});
-        fetchGharKharchData(true);
-      }
-      fetchPagarBookData(pagarBookMonth, pagarBookYear);
+      savingGharKharchRef.current = false;
+      setSavingGharKharch(false);
+      alert(successMsg);
+
+      // 4. Flush sync queue in background when online (non-blocking)
+      setTimeout(() => {
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          processOfflineSyncQueue(false);
+        }
+        fetchPagarBookData(pagarBookMonth, pagarBookYear);
+      }, 0);
     } catch (err) {
       console.error(err);
       alert("एंट्री सेव/अपडेट करने में त्रुटि आई।");
@@ -3914,33 +3898,24 @@ function MobileVyaparAppContent() {
       const { remaining, cancelledQueuedCreate } = storageManager.deleteExpense(currentCoId, id, targetItem);
       setGharKharchList(remaining);
 
-      // 2. Delete on backend (even if id is exp_/temp_, backend matches any already-synced offlineLocalId twin)
+      // 2. Always enqueue/flush DELETE in background (non-blocking) unless a strictly un-started offline create was cancelled
       const serverDeleteId = (targetItem && (targetItem._id || targetItem.id)) ? (targetItem._id || targetItem.id) : id;
-      const isLocalOnlyId = String(serverDeleteId || "").startsWith("exp_") || String(serverDeleteId || "").startsWith("temp_") || String(serverDeleteId || "").startsWith("mock_");
       if (!cancelledQueuedCreate) {
-        const isCurrentlyOffline = typeof navigator !== "undefined" && navigator.onLine === false;
-        let needQueueDelete = isCurrentlyOffline && !isLocalOnlyId;
-        if (!isCurrentlyOffline) {
-          try {
-            await api.delete(`/api/expenses/${serverDeleteId}`).catch(() => api.delete(`/api/expense/${serverDeleteId}`));
-          } catch (delErr) {
-            const st = Number(delErr?.status || delErr?.response?.status || 0);
-            if (!isLocalOnlyId && (!st || st >= 500 || delErr?.isNetworkFailure || delErr?.isOfflineError)) {
-              needQueueDelete = true;
-            }
+        enqueueOfflineSync({
+          type: 'DELETE_EXPENSE',
+          entity: 'expense',
+          entityId: serverDeleteId,
+          localId: serverDeleteId,
+          method: 'DELETE',
+          url: `/api/expenses/${serverDeleteId}`
+        });
+        setTimeout(() => {
+          if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+            processOfflineSyncQueue(false);
           }
-        }
-        if (needQueueDelete) {
-          enqueueOfflineSync({
-            type: 'DELETE_EXPENSE',
-            entity: 'expense',
-            entityId: serverDeleteId,
-            method: 'DELETE',
-            url: `/api/expenses/${serverDeleteId}`
-          });
-        }
+        }, 0);
       }
-      alert("✅ खर्च सफलतापूर्वक हमेशा के लिए डिलीट हो गया!");
+      alert("✅ खर्च तुरंत डिलीट हो गया!");
     } catch (err) {
       console.error(err);
       alert("डिलीट करने में त्रुटि आई।");
@@ -7591,50 +7566,23 @@ function MobileVyaparAppContent() {
       const isoDate = toSafeIsoDate(partyTxDate || getLocalYmd());
       const txDate = new Date(isoDate);
 
-      let serverTx = null;
-      try {
-        const res = await api.post("/api/payment/entry", {
-          partyId,
-          amount: amt,
-          type,
-          date: isoDate,
-          paymentMethod: partyTxPaymentMode || 'CASH',
-          bankAccountId: partyTxBankAccountId || undefined,
-          bookNo: (partyTxBookNo || "").trim(),
-          pageNo: (partyTxPageNo || "").trim(),
-          notes
-        });
-        if (res?.data?.bankAccount) {
-          const updatedB = res.data.bankAccount;
-          setBankAccounts(prev => {
-            const list = (prev || []).map(b => ((b._id || b.id) === (updatedB._id || updatedB.id) ? updatedB : b));
-            try { localStorage.setItem("vb_local_bank_accounts", JSON.stringify(list)); } catch (e) {}
-            return list;
-          });
-        }
-        serverTx = res?.data?.transaction;
-      } catch (apiErr) {
-        console.warn("[handleSavePartyTx] Server payment sync note:", apiErr.message || apiErr);
-      }
-
-      const actualTxId = serverTx?._id || `tx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      if (!serverTx) {
-        enqueueOfflineSync({
-          type: 'PAYMENT_ENTRY',
-          payload: {
-            partyId,
-            amount: amt,
-            type,
-            date: isoDate,
-            paymentMethod: partyTxPaymentMode || 'CASH',
-            bankAccountId: partyTxBankAccountId || undefined,
-            bookNo: (partyTxBookNo || "").trim(),
-            pageNo: (partyTxPageNo || "").trim(),
-            notes
-          },
-          localId: actualTxId
-        });
-      }
+      const actualTxId = `tx_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const txPayload = {
+        partyId,
+        amount: amt,
+        type,
+        date: isoDate,
+        paymentMethod: partyTxPaymentMode || 'CASH',
+        bankAccountId: partyTxBankAccountId || undefined,
+        bookNo: (partyTxBookNo || "").trim(),
+        pageNo: (partyTxPageNo || "").trim(),
+        notes
+      };
+      enqueueOfflineSync({
+        type: 'PAYMENT_ENTRY',
+        payload: txPayload,
+        localId: actualTxId
+      });
 
       // 'paid' increases outstanding (+amt, You'll Get), 'received' decreases outstanding (-amt)
       const diff = type === 'paid' ? amt : -amt;
@@ -7658,7 +7606,7 @@ function MobileVyaparAppContent() {
         return updated;
       });
 
-      // Also record local transaction so ledger updates instantly even offline
+      // Also record local transaction so ledger updates instantly (0ms)
       const newTxDoc = {
         _id: actualTxId,
         id: actualTxId,
@@ -7677,8 +7625,8 @@ function MobileVyaparAppContent() {
         paymentMethod: partyTxPaymentMode || 'CASH',
         billImageUrl: partyTxImages[0] || "",
         billImageUrls: partyTxImages,
-        isSynced: Boolean(serverTx?._id),
-        isOfflineCreated: !serverTx
+        isSynced: false,
+        isOfflineCreated: true
       };
       setAllPartyTransactions(prev => [newTxDoc, ...(prev || [])]);
       try {
@@ -7686,7 +7634,7 @@ function MobileVyaparAppContent() {
         localStorage.setItem("vb_local_party_txs", JSON.stringify([newTxDoc, ...storedTxs]));
       } catch (e) {}
 
-      // Persist attached photos/PDFs to IndexedDB & server
+      // Persist attached photos/PDFs to IndexedDB & upload in background
       if (partyTxImages.length > 0) {
         persistPhotoToLocalCache(actualTxId, partyTxImages);
         for (const img of partyTxImages) {
@@ -7705,14 +7653,20 @@ function MobileVyaparAppContent() {
       setPartyTxImages([]);
       setPartyTxDate(getLocalYmd());
       setShowPartyTxForm(false);
-      fetchPartyStatement(partyId);
-      
+      setSavingPartyTx(false);
+
       if (type === 'received') {
         speakUpiPayment(amt, "व्यापार");
       }
 
       const formattedDate = formatSafeDate(isoDate);
-      alert(`✅ ₹${amt.toLocaleString('en-IN')} का भुगतान (${type === 'paid' ? 'मैंने दिए / किस्त' : 'मुझे मिले / किस्त'}) दिनांक ${formattedDate} को दर्ज हुआ!`);
+      alert(`✅ ₹${amt.toLocaleString('en-IN')} का भुगतान (${type === 'paid' ? 'मैंने दिए / किस्त' : 'मुझे मिले / किस्त'}) दिनांक ${formattedDate} को तुरंत दर्ज हुआ!`);
+
+      setTimeout(() => {
+        if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          processOfflineSyncQueue(false);
+        }
+      }, 0);
     } catch (err) {
       console.error("Party transaction error:", err);
       alert("लेन-देन दर्ज करने में त्रुटि आई।");

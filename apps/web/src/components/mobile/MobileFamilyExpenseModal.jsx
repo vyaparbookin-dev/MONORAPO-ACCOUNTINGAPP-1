@@ -265,64 +265,74 @@ export default function MobileFamilyExpenseModal({ isOpen, onClose, onOpenSaving
       createdAt: new Date().toISOString()
     };
 
-    setSaving(true);
+    // 1. Save immediately in unified storageManager (IDB + scoped LS) — 0ms instant UI
+    storageManager.addOrUpdateLocalExpense(coId, newExp, tempId);
+    setExpenses(prev => deduplicateExpenses([newExp, ...(prev || [])]));
+
     try {
-      // 1. Save immediately in unified storageManager (IDB + scoped LS)
-      storageManager.addOrUpdateLocalExpense(coId, newExp, tempId);
+      window.dispatchEvent(new CustomEvent("vb-expense-updated", { detail: newExp }));
+    } catch (evErr) {}
 
-      // 2. Try server POST or enqueue for background sync when offline
-      let serverSaved = null;
-      let offlineQueued = typeof navigator !== "undefined" && navigator.onLine === false;
-      if (!offlineQueued) {
-        try {
-          const postRes = await api.post("/api/expenses", newExp);
-          serverSaved = postRes?.expense || postRes?.data?.expense;
-        } catch (err) {
-          offlineQueued = true;
-          console.warn("Server POST offline, queuing locally:", err);
-        }
-      }
+    setIsAddOpen(false);
+    setFormData({
+      amount: "",
+      familyMember: "खुद (Self)",
+      customMember: "",
+      category: "राशन व किराना (Grocery)",
+      paymentMode: "CASH_DRAWER",
+      description: "",
+      date: toExpenseLocalDateKey(new Date())
+    });
+    setSaving(false);
 
-      if (serverSaved && (serverSaved._id || serverSaved.id) && !storageManager._isExpenseDeleted({ _id: tempId, id: tempId, offlineLocalId: tempId })) {
-        storageManager.addOrUpdateLocalExpense(
-          coId,
-          { ...serverSaved, offlineLocalId: tempId, isOfflineCreated: false, synced: true },
-          tempId
-        );
-      } else if (offlineQueued) {
-        await syncQueue.enqueue({
-          type: "CREATE_EXPENSE",
-          entity: "expense",
-          entityId: tempId,
-          localId: tempId,
-          method: "POST",
-          url: "/api/expenses",
-          payload: newExp,
-          data: newExp,
-          forceQueue: true
-        });
-      }
-
+    // 2. Background sync / queue (never blocks modal close)
+    (async () => {
       try {
-        window.dispatchEvent(new CustomEvent("vb-expense-updated", { detail: serverSaved || newExp }));
-      } catch (evErr) {}
+        let serverSaved = null;
+        let offlineQueued = typeof navigator !== "undefined" && navigator.onLine === false;
+        if (!offlineQueued) {
+          try {
+            const postRes = await api.post("/api/expenses", newExp);
+            serverSaved = postRes?.expense || postRes?.data?.expense;
+          } catch (err) {
+            offlineQueued = true;
+            console.warn("Server POST offline, queuing locally:", err);
+          }
+        }
 
-      setIsAddOpen(false);
-      setFormData({
-        amount: "",
-        familyMember: "खुद (Self)",
-        customMember: "",
-        category: "राशन व किराना (Grocery)",
-        paymentMode: "CASH_DRAWER",
-        description: "",
-        date: toExpenseLocalDateKey(new Date())
-      });
-      fetchExpenses();
-    } catch (err) {
-      alert("खर्च सहेजने में त्रुटि: " + (err.message || err));
-    } finally {
-      setSaving(false);
-    }
+        if (serverSaved && (serverSaved._id || serverSaved.id)) {
+          const srvId = serverSaved._id || serverSaved.id;
+          if (storageManager._isExpenseDeleted({ _id: srvId, id: srvId, offlineLocalId: tempId })) {
+            storageManager._markDeletedIds([srvId, tempId]);
+            await api.delete(`/api/expenses/${srvId}`).catch(() => {});
+          } else {
+            const updatedList = storageManager.addOrUpdateLocalExpense(
+              coId,
+              { ...serverSaved, offlineLocalId: tempId, isOfflineCreated: false, hasLocalEdits: false, synced: true },
+              tempId
+            );
+            setExpenses(toFamilyList(updatedList));
+            try {
+              window.dispatchEvent(new CustomEvent("vb-expense-synced", { detail: { localId: tempId, serverExpense: serverSaved } }));
+            } catch (evErr) {}
+          }
+        } else if (offlineQueued) {
+          await syncQueue.enqueue({
+            type: "CREATE_EXPENSE",
+            entity: "expense",
+            entityId: tempId,
+            localId: tempId,
+            method: "POST",
+            url: "/api/expenses",
+            payload: newExp,
+            data: newExp,
+            forceQueue: true
+          });
+        }
+      } catch (bgErr) {
+        console.warn("Background family expense sync note:", bgErr?.message || bgErr);
+      }
+    })();
   };
 
   const handleDeleteExpense = async (id) => {

@@ -54,7 +54,9 @@ export const readLocalJson = (keys, fallback = []) => {
     }
 
     // Also do a resilient fallback sweep across any matching localStorage keys if none found yet
-    if (collected.length === 0) {
+    // (Never sweep unrelated company sync queues!)
+    const isSyncQueueLookup = candidates.some(c => String(c || '').includes('sync_queue'));
+    if (collected.length === 0 && !isSyncQueueLookup) {
       try {
         for (let i = 0; i < localStorage.length; i++) {
           const lk = localStorage.key(i);

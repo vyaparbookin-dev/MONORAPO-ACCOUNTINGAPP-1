@@ -39,6 +39,7 @@ class StorageManager {
     this.memoryCache = new Map();
     this._idbPromise = null;
     this._hydrateInFlight = new Map();
+    this._deletedIdsMemSet = new Set();
     this.purgeBloatedLocalStorage();
     if (typeof window !== "undefined") {
       setTimeout(() => {
@@ -184,6 +185,15 @@ class StorageManager {
 
     const job = (async () => {
       const result = {};
+      try {
+        const idbDel = await this.idbGet("vb_deleted_entry_ids");
+        if (Array.isArray(idbDel?.data)) {
+          idbDel.data.forEach(x => {
+            const s = String(x || "").trim().toLowerCase();
+            if (s) this._deletedIdsMemSet.add(s);
+          });
+        }
+      } catch (e) {}
       const entities = ["parties", "bills", "products", "expenses", "bankAccounts", "staff", "purchases", "quotations", "leads", "pagarbook", "partyTxs"];
       const records = await Promise.all(
         entities.map(async (entity) => {
@@ -964,29 +974,50 @@ class StorageManager {
   // ==========================================
 
   _getDeletedIdsSet() {
-    if (typeof localStorage === "undefined") return new Set();
-    try {
-      const arr = JSON.parse(localStorage.getItem("vb_deleted_entry_ids") || "[]");
-      if (Array.isArray(arr)) {
-        const generic = new Set(["pay", "rec", "pur", "pay-entry", "rec-entry", "opening", "bill", "null", "undefined", "undefined_undefined", "nan", "0", ""]);
-        return new Set(arr.map(x => String(x || "").trim().toLowerCase()).filter(s => s && !generic.has(s)));
-      }
-    } catch (e) {}
-    return new Set();
+    const generic = new Set(["pay", "rec", "pur", "pay-entry", "rec-entry", "opening", "bill", "null", "undefined", "undefined_undefined", "nan", "0", ""]);
+    const out = new Set();
+    if (this._deletedIdsMemSet && this._deletedIdsMemSet.size > 0) {
+      this._deletedIdsMemSet.forEach(s => {
+        if (s && !generic.has(s)) out.add(s);
+      });
+    }
+    if (typeof localStorage !== "undefined") {
+      try {
+        const arr = JSON.parse(localStorage.getItem("vb_deleted_entry_ids") || "[]");
+        if (Array.isArray(arr)) {
+          arr.forEach(x => {
+            const s = String(x || "").trim().toLowerCase();
+            if (s && !generic.has(s)) {
+              out.add(s);
+              if (this._deletedIdsMemSet) this._deletedIdsMemSet.add(s);
+            }
+          });
+        }
+      } catch (e) {}
+    }
+    return out;
   }
 
   _markDeletedIds(ids = []) {
-    if (typeof localStorage === "undefined") return;
+    const toAdd = (Array.isArray(ids) ? ids : [ids])
+      .map(x => String(x || "").trim().toLowerCase())
+      .filter(Boolean);
+    if (toAdd.length === 0) return;
+    if (!this._deletedIdsMemSet) this._deletedIdsMemSet = new Set();
+    toAdd.forEach(s => this._deletedIdsMemSet.add(s));
     try {
-      const existing = JSON.parse(localStorage.getItem("vb_deleted_entry_ids") || "[]");
-      const base = Array.isArray(existing) ? existing : [];
-      const toAdd = (Array.isArray(ids) ? ids : [ids])
-        .map(x => String(x || "").trim())
-        .filter(Boolean);
-      if (toAdd.length === 0) return;
-      const merged = Array.from(new Set([...base, ...toAdd]));
-      const capped = merged.length > 800 ? merged.slice(merged.length - 800) : merged;
-      localStorage.setItem("vb_deleted_entry_ids", JSON.stringify(capped));
+      const base = (typeof localStorage !== "undefined")
+        ? JSON.parse(localStorage.getItem("vb_deleted_entry_ids") || "[]")
+        : [];
+      const merged = Array.from(new Set([
+        ...(Array.isArray(base) ? base.map(x => String(x || "").trim().toLowerCase()).filter(Boolean) : []),
+        ...Array.from(this._deletedIdsMemSet)
+      ]));
+      const capped = merged.length > 1500 ? merged.slice(merged.length - 1500) : merged;
+      this.idbSet("vb_deleted_entry_ids", capped, Date.now());
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem("vb_deleted_entry_ids", JSON.stringify(capped));
+      }
     } catch (e) {}
   }
 

@@ -847,14 +847,26 @@ export const deleteExpense = async (req, res) => {
   try {
     const id = String(req.params.id || "").trim();
     const resolvedCoId = await resolveMongoCompanyId(req.companyId);
-    const validCoIds = Array.from(new Set([resolvedCoId, req.companyId].filter(Boolean)));
+    const validCoIds = [];
+    if (resolvedCoId && mongoose.Types.ObjectId.isValid(String(resolvedCoId))) {
+      validCoIds.push(new mongoose.Types.ObjectId(String(resolvedCoId)));
+    }
+    if (req.companyId && mongoose.Types.ObjectId.isValid(String(req.companyId))) {
+      const reqOid = new mongoose.Types.ObjectId(String(req.companyId));
+      if (!validCoIds.some(v => String(v) === String(reqOid))) {
+        validCoIds.push(reqOid);
+      }
+    }
+    const coFilter = validCoIds.length > 0
+      ? { companyId: { $in: validCoIds } }
+      : { companyId: resolvedCoId || req.companyId };
     const coUuid = mongoIdToUuid(resolvedCoId || req.companyId);
 
     let oldExpense = null;
 
     if (id && (id.startsWith('exp_') || id.startsWith('temp_') || id.startsWith('mock_'))) {
       // Offline temp ID: soft-delete any MongoDB & Supabase docs already synced with this offlineLocalId
-      const syncedDocs = await Expense.find({ companyId: { $in: validCoIds }, offlineLocalId: id });
+      const syncedDocs = await Expense.find({ ...coFilter, offlineLocalId: id });
       for (const doc of syncedDocs) {
         if (!oldExpense && !doc.isDeleted) oldExpense = doc;
         await Expense.updateOne({ _id: doc._id }, { $set: { isDeleted: true } });
@@ -864,7 +876,7 @@ export const deleteExpense = async (req, res) => {
         return res.json({ success: true, message: "Offline expense deleted locally", offline: true });
       }
     } else if (id && id.match(/^[0-9a-fA-F]{24}$/)) {
-      const foundDoc = await Expense.findOne({ _id: id, companyId: { $in: validCoIds } });
+      const foundDoc = await Expense.findOne({ _id: id, ...coFilter });
       if (foundDoc) {
         const wasAlreadyDeleted = Boolean(foundDoc.isDeleted);
         if (!wasAlreadyDeleted) oldExpense = foundDoc;
@@ -872,7 +884,7 @@ export const deleteExpense = async (req, res) => {
         await awaitDualWrite(syncExpenseToSupabase({ ...(foundDoc.toObject ? foundDoc.toObject() : foundDoc), isDeleted: true }), "deleteExpense");
         // Also soft-delete any duplicate MongoDB doc sharing the exact same offlineLocalId
         if (foundDoc.offlineLocalId) {
-          const twinDocs = await Expense.find({ companyId: { $in: validCoIds }, offlineLocalId: foundDoc.offlineLocalId, _id: { $ne: foundDoc._id } });
+          const twinDocs = await Expense.find({ ...coFilter, offlineLocalId: foundDoc.offlineLocalId, _id: { $ne: foundDoc._id } });
           for (const twin of twinDocs) {
             await Expense.updateOne({ _id: twin._id }, { $set: { isDeleted: true } });
             await awaitDualWrite(syncExpenseToSupabase({ ...(twin.toObject ? twin.toObject() : twin), isDeleted: true }), "deleteExpenseTwin");
@@ -883,7 +895,11 @@ export const deleteExpense = async (req, res) => {
         }
       } else if (supabase) {
         // Ensure Supabase row is soft-deleted even if MongoDB doc wasn't matched
-        await supabase.from("expenses").update({ is_deleted: true, updated_at: new Date().toISOString() }).eq("id", mongoIdToUuid(id)).eq("company_id", coUuid).catch(() => {});
+        try {
+          await supabase.from("expenses").update({ is_deleted: true, updated_at: new Date().toISOString() }).eq("id", mongoIdToUuid(id)).eq("company_id", coUuid);
+        } catch (sbDelErr) {
+          console.warn("[Supabase Delete] fallback note:", sbDelErr?.message || sbDelErr);
+        }
         return res.json({ success: true, message: "Expense deleted from cloud backup" });
       }
     } else if (id && id.match(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i)) {
@@ -899,7 +915,7 @@ export const deleteExpense = async (req, res) => {
       } catch (sbDelErr) {
         console.warn("[Supabase Delete] note:", sbDelErr.message);
       }
-      const candidates = await Expense.find({ companyId: { $in: validCoIds } }).lean();
+      const candidates = await Expense.find({ ...coFilter }).lean();
       const matchedDoc = candidates.find((c) => mongoIdToUuid(c._id) === id);
       if (matchedDoc) {
         if (!matchedDoc.isDeleted) oldExpense = matchedDoc;

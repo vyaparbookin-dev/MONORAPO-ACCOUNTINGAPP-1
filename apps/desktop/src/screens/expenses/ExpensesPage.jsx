@@ -262,42 +262,52 @@ const ExpensesPage = () => {
           updatedAt: new Date().toISOString()
         };
 
-        // 1. Optimistically persist via storageManager (IDB + scoped LS)
+        // 1. Optimistically persist via storageManager (IDB + scoped LS) — 0ms instant UI
         const nextList = storageManager.addOrUpdateLocalExpense(coId, updatedExpenseObj, editingId);
         setExpenses(nextList);
 
-        // 2. Send update to backend via PUT even for exp_/temp_ when online; queue UPDATE_EXPENSE only when offline/network error
-        let savedExp = null;
-        let offlineEdit = typeof navigator !== "undefined" && navigator.onLine === false;
-        if (!offlineEdit) {
-          try {
-            const putRes = await api.put(`/api/expenses/${editingId}`, apiPayload).catch(() => api.put(`/api/expense/${editingId}`, apiPayload));
-            savedExp = putRes?.expense || putRes?.data?.expense;
-          } catch (putErr) {
-            offlineEdit = true;
-          }
-        }
-        if (savedExp && !storageManager._isExpenseDeleted({ _id: editingId, id: editingId })) {
-          const syncedList = storageManager.addOrUpdateLocalExpense(
-            coId,
-            { ...savedExp, offlineLocalId: stableOfflineId, isOfflineCreated: false, hasLocalEdits: false, synced: true },
-            editingId
-          );
-          setExpenses(syncedList);
-        } else if (offlineEdit) {
-          await syncQueue.enqueue({
-            type: "UPDATE_EXPENSE",
-            entity: "expense",
-            entityId: editingId,
-            localId: editingId,
-            method: "PUT",
-            url: `/api/expenses/${editingId}`,
-            payload: apiPayload,
-            data: apiPayload,
-            forceQueue: true
-          });
-        }
+        const targetEditId = editingId;
+        resetForm();
         alert("✅ खर्च सफलतापूर्वक अपडेट हो गया!");
+
+        // 2. Sync update to backend in background (queue on offline/network error)
+        (async () => {
+          try {
+            let savedExp = null;
+            let offlineEdit = typeof navigator !== "undefined" && navigator.onLine === false;
+            if (!offlineEdit) {
+              try {
+                const putRes = await api.put(`/api/expenses/${targetEditId}`, apiPayload).catch(() => api.put(`/api/expense/${targetEditId}`, apiPayload));
+                savedExp = putRes?.expense || putRes?.data?.expense;
+              } catch (putErr) {
+                offlineEdit = true;
+              }
+            }
+            if (savedExp && !storageManager._isExpenseDeleted({ _id: targetEditId, id: targetEditId, offlineLocalId: stableOfflineId })) {
+              const syncedList = storageManager.addOrUpdateLocalExpense(
+                coId,
+                { ...savedExp, offlineLocalId: stableOfflineId, isOfflineCreated: false, hasLocalEdits: false, synced: true },
+                targetEditId
+              );
+              setExpenses(syncedList);
+            } else if (offlineEdit) {
+              await syncQueue.enqueue({
+                type: "UPDATE_EXPENSE",
+                entity: "expense",
+                entityId: targetEditId,
+                localId: targetEditId,
+                method: "PUT",
+                url: `/api/expenses/${targetEditId}`,
+                payload: apiPayload,
+                data: apiPayload,
+                forceQueue: true
+              });
+            }
+          } catch (bgErr) {
+            console.warn("Background expense update note:", bgErr?.message || bgErr);
+          }
+        })();
+        return;
       } else {
         const coId = localStorage.getItem("companyId") || "default";
         const tempId = `exp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
@@ -311,53 +321,66 @@ const ExpensesPage = () => {
           createdAt: new Date().toISOString()
         };
 
-        // Optimistically persist immediately
+        // 1. Optimistically persist immediately — 0ms instant UI
         const cleanImmediate = storageManager.addOrUpdateLocalExpense(coId, localExp, tempId);
         setExpenses(cleanImmediate);
 
-        let serverExp = null;
-        let queuedOffline = typeof navigator !== "undefined" && navigator.onLine === false;
-        if (!queuedOffline) {
-          try {
-            const createRes = await api.post("/api/expenses", { ...payload, offlineLocalId: tempId });
-            serverExp = createRes?.expense || createRes?.data?.expense;
-          } catch (postErr) {
-            queuedOffline = true;
-            console.warn("Backend expense save failed, queuing offline:", postErr.message);
-          }
-        }
-
-        if (serverExp && (serverExp._id || serverExp.id)) {
-          if (!storageManager._isExpenseDeleted({ _id: tempId, id: tempId, offlineLocalId: tempId })) {
-            const syncedList = storageManager.addOrUpdateLocalExpense(
-              coId,
-              { ...serverExp, offlineLocalId: tempId, isOfflineCreated: false, synced: true },
-              tempId
-            );
-            setExpenses(syncedList);
-          }
-        } else if (queuedOffline) {
-          await syncQueue.enqueue({
-            type: "CREATE_EXPENSE",
-            entity: "expense",
-            entityId: tempId,
-            localId: tempId,
-            method: "POST",
-            url: "/api/expenses",
-            payload,
-            data: payload,
-            forceQueue: true
-          });
-        }
-
+        resetForm();
         if (payload.expenseType === 'drawings') {
-          alert(`🏡 ${payload.familyMember || 'घर'} का खर्च ₹${payload.amount} सुरक्षित दर्ज हो गया!`);
+          alert(`🏡 ${payload.familyMember || 'घर'} का खर्च ₹${payload.amount} तुरंत दर्ज हो गया!`);
         } else if (payload.staffId) {
           const stObj = staffList.find(s => s._id === payload.staffId);
-          alert(`👥 स्टाफ ${stObj ? stObj.name : ''} को एडवांस ₹${payload.amount} दर्ज हुआ और PagarBook में ऑटो-एडजस्ट हो गया! ✅`);
+          alert(`👥 स्टाफ ${stObj ? stObj.name : ''} को एडवांस ₹${payload.amount} तुरंत दर्ज हुआ!`);
         } else {
-          alert(`🏢 दुकान खर्च ₹${payload.amount} सुरक्षित दर्ज हो गया! ✅`);
+          alert(`🏢 दुकान खर्च ₹${payload.amount} तुरंत दर्ज हो गया! ✅`);
         }
+
+        // 2. Sync create to backend in background (queue on offline/network error)
+        (async () => {
+          try {
+            let serverExp = null;
+            let queuedOffline = typeof navigator !== "undefined" && navigator.onLine === false;
+            if (!queuedOffline) {
+              try {
+                const createRes = await api.post("/api/expenses", { ...payload, offlineLocalId: tempId });
+                serverExp = createRes?.expense || createRes?.data?.expense;
+              } catch (postErr) {
+                queuedOffline = true;
+                console.warn("Backend expense save failed, queuing offline:", postErr.message);
+              }
+            }
+
+            if (serverExp && (serverExp._id || serverExp.id)) {
+              const srvId = serverExp._id || serverExp.id;
+              if (storageManager._isExpenseDeleted({ _id: srvId, id: srvId, offlineLocalId: tempId })) {
+                storageManager._markDeletedIds([srvId, tempId]);
+                await api.delete(`/api/expenses/${srvId}`).catch(() => {});
+              } else {
+                const syncedList = storageManager.addOrUpdateLocalExpense(
+                  coId,
+                  { ...serverExp, offlineLocalId: tempId, isOfflineCreated: false, hasLocalEdits: false, synced: true },
+                  tempId
+                );
+                setExpenses(syncedList);
+              }
+            } else if (queuedOffline) {
+              await syncQueue.enqueue({
+                type: "CREATE_EXPENSE",
+                entity: "expense",
+                entityId: tempId,
+                localId: tempId,
+                method: "POST",
+                url: "/api/expenses",
+                payload,
+                data: payload,
+                forceQueue: true
+              });
+            }
+          } catch (bgErr) {
+            console.warn("Background expense create note:", bgErr?.message || bgErr);
+          }
+        })();
+        return;
       }
       resetForm();
     } catch (err) {
