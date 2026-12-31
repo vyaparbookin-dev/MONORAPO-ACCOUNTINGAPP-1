@@ -427,8 +427,8 @@ export const updateExpense = async (req, res) => {
       }
     }
 
-    // 3. Fallback: If neither MongoDB nor Supabase had it (e.g. offline-created entry being edited/saved)
-    if (!expense && !sbUpdated) {
+    // 3. Fallback: Only create in MongoDB for offline-created IDs not yet persisted in MongoDB or Supabase
+    if (!expense && !sbUpdated && !isMongoId && !isUuid) {
       try {
         expense = await Expense.create({
           ...updateData,
@@ -438,6 +438,8 @@ export const updateExpense = async (req, res) => {
       } catch (crErr) {
         console.warn("[updateExpense] Mongo fallback create note:", crErr.message);
       }
+    } else if (!expense && !sbUpdated && (isMongoId || isUuid)) {
+      return res.status(404).json({ success: false, error: "Expense not found for update" });
     }
 
     // Dual-write sync to Supabase if we have a mongo doc
@@ -719,7 +721,7 @@ export const listExpenses = async (req, res) => {
         category: req.query.category && req.query.category !== 'all' ? req.query.category : undefined,
         startDate: req.query.startDate,
         endDate: req.query.endDate,
-        limit: String(req.query.limit || '').toLowerCase() === 'all' ? 10000 : (parseInt(req.query.limit) || 500)
+        limit: isAllLimit ? "all" : (parseInt(req.query.limit) || 500)
       });
 
       if (sbExpenses && sbExpenses.length > 0) {

@@ -620,6 +620,21 @@ function MobileVyaparAppContent() {
       if (action?.type === 'CREATE_EXPENSE' && targetLocalId) {
         updatedList = updatedList.filter(item => !(item && String(item.entityId || item.localId || '') === targetLocalId && (item.type === 'CREATE_EXPENSE' || item.method === 'POST')));
       }
+      if ((action?.type === 'UPDATE_EXPENSE' || (action?.method === 'PUT' && action?.entity === 'expense')) && targetLocalId) {
+        const pendingCreateIdx = updatedList.findIndex(item => item && String(item.entityId || item.localId || '') === targetLocalId && (item.type === 'CREATE_EXPENSE' || item.method === 'POST'));
+        if (pendingCreateIdx > -1) {
+          updatedList[pendingCreateIdx] = {
+            ...updatedList[pendingCreateIdx],
+            payload: { ...(updatedList[pendingCreateIdx].payload || {}), ...(action.payload || action.data || {}) },
+            data: { ...(updatedList[pendingCreateIdx].data || {}), ...(action.data || action.payload || {}) },
+            timestamp: Date.now()
+          };
+          writeLocalJson(["vb_offline_sync_queue", "sync_queue"], updatedList);
+          setSyncQueueCount(updatedList.length);
+          return;
+        }
+        updatedList = updatedList.filter(item => !(item && String(item.entityId || item.localId || '') === targetLocalId && (item.type === 'UPDATE_EXPENSE' || (item.method === 'PUT' && item.entity === 'expense'))));
+      }
       updatedList.push({ ...action, timestamp: Date.now() });
       writeLocalJson(["vb_offline_sync_queue", "sync_queue"], updatedList);
       setSyncQueueCount(updatedList.length);
@@ -3674,6 +3689,26 @@ function MobileVyaparAppContent() {
         const serverExpense = putRes?.expense || putRes?.data?.expense;
         if (serverExpense && !storageManager._isExpenseDeleted({ _id: expId, id: expId })) {
           syncedWithServer = true;
+          try {
+            const purgeIds = new Set(
+              [expId, newExpenseRecord.offlineLocalId, serverExpense._id, serverExpense.id]
+                .map(x => String(x || "").trim())
+                .filter(Boolean)
+            );
+            const q = readLocalJson(["vb_offline_sync_queue", "sync_queue"], []);
+            if (Array.isArray(q) && q.length > 0) {
+              const cleanedQ = q.filter(act => {
+                if (!act) return false;
+                const aid = String(act.entityId || act.localId || "").trim();
+                const isExpAct = act.entity === 'expense' || act.type === 'CREATE_EXPENSE' || act.type === 'UPDATE_EXPENSE' || String(act.url || '').includes('/expense');
+                return !(isExpAct && aid && purgeIds.has(aid));
+              });
+              if (cleanedQ.length !== q.length) {
+                writeLocalJson(["vb_offline_sync_queue", "sync_queue"], cleanedQ);
+                setSyncQueueCount(cleanedQ.length);
+              }
+            }
+          } catch (qCleanErr) {}
           const cleanList = storageManager.addOrUpdateLocalExpense(
             currentCoId,
             {
@@ -3765,7 +3800,7 @@ function MobileVyaparAppContent() {
       setGharKharchCategory("राशन/किराना");
       handleToggleGharKharchEntry(false);
       if (syncedWithServer) {
-        invalidateOfflineApiCache("/expenses").catch(() => {});
+        await invalidateOfflineApiCache("/expenses").catch(() => {});
         fetchGharKharchData(true);
       }
       fetchPagarBookData(pagarBookMonth, pagarBookYear);
@@ -10853,21 +10888,21 @@ function MobileVyaparAppContent() {
                             handleOpenEditGharKharch(tx.original);
                           }
                         }}
-                        className="p-3.5 bg-white border border-slate-100 hover:border-indigo-200 rounded-2xl flex justify-between items-center shadow-sm cursor-pointer transition"
+                        className="p-3.5 bg-white border border-slate-100 hover:border-indigo-200 rounded-2xl flex justify-between items-center gap-2 shadow-sm cursor-pointer transition"
                       >
-                        <div className="flex items-center gap-2.5">
-                          <div className={`w-8 h-8 rounded-xl flex items-center justify-center font-bold text-sm ${tx.typeCategory === 'sale' ? 'bg-emerald-50 text-emerald-600' : 'bg-amber-50 text-amber-600'}`}>
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                          <div className={`w-8 h-8 rounded-xl shrink-0 flex items-center justify-center font-bold text-sm ${tx.typeCategory === 'sale' ? 'bg-emerald-50 text-emerald-600' : 'bg-amber-50 text-amber-600'}`}>
                             {tx.typeCategory === 'sale' ? '🧾' : '🏡'}
                           </div>
-                          <div className="space-y-0.5">
-                            <div className="font-bold text-xs text-[#0F172A]">{tx.title}</div>
-                            <div className="text-[10px] text-slate-400">
+                          <div className="space-y-0.5 min-w-0 flex-1">
+                            <div className="font-bold text-xs text-[#0F172A] truncate">{tx.title}</div>
+                            <div className="text-[10px] text-slate-400 truncate">
                               {tx.subtitle}
                             </div>
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 shrink-0">
                           <div className="text-right">
                             <div className={`font-black text-xs ${tx.typeCategory === 'sale' ? 'text-emerald-700' : (tx.isPartyTx ? (tx.isPositive ? 'text-emerald-700' : 'text-rose-700') : 'text-amber-800')}`}>
                               {tx.isPositive ? '+' : '-'} ₹ {tx.amount.toLocaleString('en-IN')}
@@ -10968,16 +11003,28 @@ function MobileVyaparAppContent() {
                               </>
                             )}
                             {!tx.isPartyTx && tx.typeCategory !== 'sale' && (
-                              <button 
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleOpenEditGharKharch(tx.original);
-                                }}
-                                className="w-7 h-7 rounded-full bg-amber-50 hover:bg-amber-100 text-amber-600 flex items-center justify-center transition cursor-pointer"
-                                title="खर्च संपादित करें (Edit)"
-                              >
-                                <Edit2 size={13} />
-                              </button>
+                              <>
+                                <button 
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleOpenEditGharKharch(tx.original);
+                                  }}
+                                  className="w-7 h-7 rounded-full bg-amber-50 hover:bg-amber-100 text-amber-600 flex items-center justify-center transition cursor-pointer"
+                                  title="खर्च संपादित करें (Edit)"
+                                >
+                                  <Edit2 size={13} />
+                                </button>
+                                <button 
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleDeleteGharKharch(tx.original?._id || tx.original?.id || tx.original?.offlineLocalId || tx._id);
+                                  }}
+                                  className="w-7 h-7 rounded-full bg-rose-50 hover:bg-rose-100 text-rose-600 flex items-center justify-center transition cursor-pointer"
+                                  title="खर्च हमेशा के लिए हटाएं (Delete)"
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              </>
                             )}
                           </div>
                         </div>
@@ -14499,14 +14546,32 @@ function MobileVyaparAppContent() {
                 </div>
               </div>
 
-              <button
-                type="submit"
-                disabled={savingGharKharch}
-                className="w-full py-3.5 bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-700 hover:to-orange-700 text-white font-extrabold text-sm rounded-xl shadow-lg transition cursor-pointer flex items-center justify-center gap-2"
-              >
-                {savingGharKharch ? <RefreshCw size={16} className="animate-spin" /> : <CheckCircle size={16} />}
-                {savingGharKharch ? "खर्च सेव हो रहा है..." : (editingGharKharchItem ? "💾 बदलाव सेव करें (Update Expense)" : (gharKharchType === "drawings" ? "💾 घर खर्च सेव करें" : "💾 दुकान खर्च सेव करें"))}
-              </button>
+              <div className="flex gap-2">
+                {editingGharKharchItem && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const delTargetId = editingGharKharchItem._id || editingGharKharchItem.id || editingGharKharchItem.offlineLocalId;
+                      setEditingGharKharchItem(null);
+                      handleToggleGharKharchEntry(false);
+                      handleDeleteGharKharch(delTargetId);
+                    }}
+                    className="px-4 py-3.5 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-extrabold text-sm rounded-xl transition cursor-pointer flex items-center justify-center gap-1.5 shrink-0"
+                    title="इस खर्च को हमेशा के लिए डिलीट करें"
+                  >
+                    <Trash2 size={16} />
+                    <span>हटाएं</span>
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  disabled={savingGharKharch}
+                  className="flex-1 py-3.5 bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-700 hover:to-orange-700 text-white font-extrabold text-sm rounded-xl shadow-lg transition cursor-pointer flex items-center justify-center gap-2"
+                >
+                  {savingGharKharch ? <RefreshCw size={16} className="animate-spin" /> : <CheckCircle size={16} />}
+                  {savingGharKharch ? "खर्च सेव हो रहा है..." : (editingGharKharchItem ? "💾 बदलाव सेव करें (Update Expense)" : (gharKharchType === "drawings" ? "💾 घर खर्च सेव करें" : "💾 दुकान खर्च सेव करें"))}
+                </button>
+              </div>
             </form>
           </div>
         </div>
@@ -14822,10 +14887,10 @@ function MobileVyaparAppContent() {
                         const isPersonal = isPersonalExpense(exp);
                         const matchedStaff = (exp.staffId && Array.isArray(activeStaffList)) ? activeStaffList.find(s => s && s._id === exp.staffId) : null;
                         return (
-                          <div key={exp._id || exp.id || `exp_${expIdx}`} className="p-3 bg-slate-50 hover:bg-slate-100/80 rounded-2xl border border-slate-200 flex justify-between items-center transition">
-                            <div className="space-y-0.5">
+                          <div key={exp._id || exp.id || `exp_${expIdx}`} className="p-3 bg-slate-50 hover:bg-slate-100/80 rounded-2xl border border-slate-200 flex justify-between items-center gap-2 transition">
+                            <div className="space-y-0.5 min-w-0 flex-1">
                               <div className="flex items-center gap-1.5 flex-wrap">
-                                <span className="font-extrabold text-xs text-[#0F172A]">{exp.title}</span>
+                                <span className="font-extrabold text-xs text-[#0F172A] break-words">{exp.title}</span>
                                 {isPersonal ? (
                                   exp.familyMember && (
                                     <span className="px-1.5 py-0.5 bg-amber-100 text-amber-900 font-bold text-[10px] rounded-md">
@@ -14848,7 +14913,7 @@ function MobileVyaparAppContent() {
                               </div>
                             </div>
 
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex items-center gap-1.5 shrink-0">
                               <span className={`font-black text-xs mr-1 ${isPersonal ? 'text-amber-800' : 'text-indigo-800'}`}>
                                 ₹ {Number(exp.amount || 0).toLocaleString('en-IN')}
                               </span>
@@ -14857,14 +14922,14 @@ function MobileVyaparAppContent() {
                                   handleToggleGharKharchLedger(false);
                                   handleOpenEditGharKharch(exp);
                                 }}
-                                className="p-1.5 text-indigo-600 hover:bg-indigo-100/70 rounded-lg transition cursor-pointer"
+                                className="p-1.5 bg-indigo-50 text-indigo-600 hover:bg-indigo-100 rounded-lg transition cursor-pointer"
                                 title="एडिट करें (Edit Expense)"
                               >
                                 <Edit size={15} />
                               </button>
                               <button
-                                onClick={() => handleDeleteGharKharch(exp._id || exp.id)}
-                                className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition cursor-pointer"
+                                onClick={() => handleDeleteGharKharch(exp._id || exp.id || exp.offlineLocalId)}
+                                className="p-1.5 bg-rose-50 text-rose-600 hover:bg-rose-100 rounded-lg transition cursor-pointer"
                                 title="हमेशा के लिए हटाएं (Delete Expense)"
                               >
                                 <Trash2 size={15} />

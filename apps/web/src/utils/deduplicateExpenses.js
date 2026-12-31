@@ -52,14 +52,15 @@ export function deduplicateExpenses(items = []) {
       continue;
     }
 
-    // 2. Always collapse an optimistic/temp item (exp_/temp_) if its authoritative server record is already present
-    if (isTemp && seenServerFingerprints.has(fp)) {
+    // 2. Always collapse an unedited optimistic/temp item (exp_/temp_) if its authoritative server record is already present
+    if (isTemp && !item.hasLocalEdits && seenServerFingerprints.has(fp)) {
       continue;
     }
 
-    // 3. Prevent accidental double-submits (within 20s) without dropping legitimate repeat expenses later in the day
+    // 3. Only collapse accidental double-submits (within 20s) for temporary/un-synced items (exp_/temp_);
+    // NEVER drop two distinct real database records (!isTemp) with different server IDs.
     const existingList = seenItemsByFp.get(fp);
-    if (existingList && existingList.length > 0) {
+    if (isTemp && !item.hasLocalEdits && existingList && existingList.length > 0) {
       const timeA = new Date(item.createdAt || item.date || 0).getTime() || 0;
       const isAccidentalDup = existingList.some((existing) => {
         const timeB = new Date(existing.createdAt || existing.date || 0).getTime() || 0;

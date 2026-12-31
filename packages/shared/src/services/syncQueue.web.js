@@ -232,13 +232,15 @@ const processQueue = async () => {
       const res = await api({ method: request.method || 'POST', url: request.url, data: reqData });
       const createdEntity = res?.data?.party || res?.party || res?.data?.staff || res?.staff || res?.data?.expense || res?.expense || res?.data?.transaction || res?.transaction || res?.data || res;
       const serverId = createdEntity?._id || createdEntity?.id;
-      if (request.entityId && isTempOfflineId(request.entityId) && serverId) {
-        remapQueuedTempId(queue, request.entityId, serverId);
-        if ((request.entity === 'expense' || request.type === 'CREATE_EXPENSE' || String(request.url || '').includes('/expense')) && typeof window !== 'undefined') {
+      if (serverId && (request.entity === 'expense' || request.type === 'CREATE_EXPENSE' || request.type === 'UPDATE_EXPENSE' || String(request.url || '').includes('/expense'))) {
+        if (typeof window !== 'undefined') {
           try {
-            window.dispatchEvent(new CustomEvent('vb-expense-synced', { detail: { localId: request.entityId, serverExpense: createdEntity } }));
+            window.dispatchEvent(new CustomEvent('vb-expense-synced', { detail: { localId: request.entityId || request.localId || serverId, serverExpense: createdEntity } }));
           } catch (e) {}
         }
+      }
+      if (request.entityId && isTempOfflineId(request.entityId) && serverId) {
+        remapQueuedTempId(queue, request.entityId, serverId);
         // Mirror tempId -> serverId & synced flag into vb_local_party_txs to keep mobile ledger & sync idempotent
         if (typeof localStorage !== 'undefined') {
           try {
