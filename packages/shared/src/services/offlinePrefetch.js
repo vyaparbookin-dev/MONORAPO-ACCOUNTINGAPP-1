@@ -79,7 +79,7 @@ export async function preloadAllCompanyData({ companyId, force = false } = {}) {
         api.get('/api/party'),
         api.get('/api/billing?limit=500'),
         api.get('/api/inventory'),
-        api.get('/api/expenses?limit=1000'),
+        api.get('/api/expenses?limit=all'),
         api.get('/api/staff'),
         api.get(`/api/staff/pagarbook-summary?month=${month}&year=${year}`)
       ]);

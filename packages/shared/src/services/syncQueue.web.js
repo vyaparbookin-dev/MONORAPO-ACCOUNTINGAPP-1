@@ -183,12 +183,15 @@ const remapQueuedTempId = (queue, tempId, serverId) => {
 const processQueue = async () => {
   const isOnline = typeof navigator === 'undefined' || navigator.onLine;
   if (isProcessing || !isOnline) return { syncedCount: 0 };
+  if (typeof window !== 'undefined' && window.__vbSyncQueueLock) return { syncedCount: 0 };
   isProcessing = true;
+  if (typeof window !== 'undefined') window.__vbSyncQueueLock = true;
 
   let syncedCount = 0;
   let queue = await getQueue();
   if (queue.length === 0) {
     isProcessing = false;
+    if (typeof window !== 'undefined') window.__vbSyncQueueLock = false;
     return { syncedCount: 0 };
   }
 
@@ -222,7 +225,11 @@ const processQueue = async () => {
         }
       }
 
-      const res = await api({ method: request.method || 'POST', url: request.url, data: request.data || request.payload });
+      const rawReqData = request.data || request.payload;
+      const reqData = (rawReqData && typeof rawReqData === 'object' && (request.entity === 'expense' || request.type === 'CREATE_EXPENSE' || String(request.url || '').includes('/expense')))
+        ? { ...rawReqData, ...(request.localId || request.entityId ? { offlineLocalId: rawReqData.offlineLocalId || String(request.localId || request.entityId) } : {}) }
+        : rawReqData;
+      const res = await api({ method: request.method || 'POST', url: request.url, data: reqData });
       const createdEntity = res?.data?.party || res?.party || res?.data?.staff || res?.staff || res?.data?.expense || res?.expense || res?.data?.transaction || res?.transaction || res?.data || res;
       const serverId = createdEntity?._id || createdEntity?.id;
       if (request.entityId && isTempOfflineId(request.entityId) && serverId) {
@@ -270,6 +277,7 @@ const processQueue = async () => {
       queue.unshift(request); // Add it back to the front
       await saveQueue([...deferredCustomItems, ...queue]);
       isProcessing = false;
+      if (typeof window !== 'undefined') window.__vbSyncQueueLock = false;
       if (syncedCount > 0 && typeof window !== 'undefined') {
         try {
           window.dispatchEvent(new CustomEvent('vb-sync-complete', { detail: { syncedCount } }));
@@ -280,6 +288,7 @@ const processQueue = async () => {
   }
 
   isProcessing = false;
+  if (typeof window !== 'undefined') window.__vbSyncQueueLock = false;
   console.log("Sync queue processed.");
   if (syncedCount > 0 && typeof window !== 'undefined') {
     try {

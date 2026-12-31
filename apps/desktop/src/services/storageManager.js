@@ -9,7 +9,7 @@
  */
 import { deduplicateBills } from "../utils/deduplicateBills";
 import { deduplicateExpenses } from "../utils/deduplicateExpenses";
-import { registerOfflineStorageManager, readLocalJson, writeLocalJson } from "@repo/shared";
+import { registerOfflineStorageManager, readLocalJson, writeLocalJson, invalidateOfflineApiCache } from "@repo/shared";
 
 export function normalizePartyKey(p) {
   if (!p) return "";
@@ -1037,6 +1037,7 @@ class StorageManager {
       notes: e.notes || "",
       companyId: e.companyId || "",
       isOfflineCreated,
+      hasLocalEdits: Boolean(e.hasLocalEdits),
       synced: e.synced !== undefined ? Boolean(e.synced) : !isOfflineCreated,
       isDeleted: Boolean(e.isDeleted),
       createdAt: e.createdAt || new Date().toISOString(),
@@ -1146,6 +1147,9 @@ class StorageManager {
     if (!replaced) {
       next.unshift(normalized);
     }
+    try {
+      invalidateOfflineApiCache("/expenses").catch(() => {});
+    } catch (cErr) {}
     return this.saveExpenses(companyId, next);
   }
 
@@ -1171,6 +1175,9 @@ class StorageManager {
       return !candidates.some(c => idsToDelete.has(c));
     });
     const savedRemaining = this.saveExpenses(cid, remainingList);
+    try {
+      invalidateOfflineApiCache("/expenses").catch(() => {});
+    } catch (cErr) {}
 
     // 3. Purge any pending offline CREATE/PUT queue items across BOTH scoped & unscoped sync queues
     let cancelledQueuedCreate = false;
@@ -1232,34 +1239,124 @@ class StorageManager {
     }
 
     const pendingQueueIds = new Set();
+    const pendingUpdatesById = new Map();
     try {
       const q = readLocalJson(["vb_offline_sync_queue", "sync_queue"], []);
       if (Array.isArray(q)) {
         q.forEach(act => {
           if (!act) return;
-          [act.entityId, act.localId, act?.payload?._id, act?.payload?.id, act?.data?._id, act?.data?.id]
+          const actIds = [
+            act.entityId,
+            act.localId,
+            act?.payload?._id,
+            act?.payload?.id,
+            act?.payload?.offlineLocalId,
+            act?.data?._id,
+            act?.data?.id,
+            act?.data?.offlineLocalId
+          ]
             .map(v => String(v || "").trim())
-            .filter(Boolean)
-            .forEach(v => pendingQueueIds.add(v));
+            .filter(Boolean);
+          actIds.forEach(v => pendingQueueIds.add(v));
+
+          const method = String(act.method || "").toUpperCase();
+          const urlStr = String(act.url || "").toLowerCase();
+          const isExpUpdate =
+            act.type === "UPDATE_EXPENSE" ||
+            (method === "PUT" && (act.entity === "expense" || urlStr.includes("/expense")));
+          if (isExpUpdate) {
+            const patchObj = act.payload || act.data || {};
+            if (patchObj && typeof patchObj === "object") {
+              actIds.forEach(aid => {
+                const prevPatch = pendingUpdatesById.get(aid) || {};
+                pendingUpdatesById.set(aid, { ...prevPatch, ...patchObj });
+              });
+            }
+          }
         });
       }
     } catch (e) {}
 
-    // Preserve any unsynced/queued offline creations not yet reflected on live server and not deleted
+    const localById = new Map();
+    localList.forEach(item => {
+      if (!item || this._isExpenseDeleted(item, deletedSet)) return;
+      [item._id, item.id, item.offlineLocalId]
+        .map(v => String(v || "").trim())
+        .filter(Boolean)
+        .forEach(k => localById.set(k, item));
+    });
+
+    const reconciledServer = normServer.map(srv => {
+      const srvKeys = [srv._id, srv.id, srv.offlineLocalId].map(v => String(v || "").trim()).filter(Boolean);
+      let queuedPatch = null;
+      for (const k of srvKeys) {
+        if (pendingUpdatesById.has(k)) {
+          queuedPatch = pendingUpdatesById.get(k);
+          break;
+        }
+      }
+      let localMatch = null;
+      for (const k of srvKeys) {
+        if (localById.has(k)) {
+          localMatch = localById.get(k);
+          break;
+        }
+      }
+
+      if (queuedPatch) {
+        return this.normalizeExpense({
+          ...srv,
+          ...queuedPatch,
+          _id: srv._id || srv.id,
+          id: srv.id || srv._id,
+          offlineLocalId: srv.offlineLocalId || localMatch?.offlineLocalId || queuedPatch.offlineLocalId || "",
+          isOfflineCreated: false,
+          hasLocalEdits: true,
+          synced: false
+        });
+      }
+      if (localMatch && localMatch.hasLocalEdits && localMatch.synced === false) {
+        return this.normalizeExpense({
+          ...srv,
+          title: localMatch.title,
+          amount: localMatch.amount,
+          category: localMatch.category,
+          expenseType: localMatch.expenseType,
+          transactionFlow: localMatch.transactionFlow,
+          familyMember: localMatch.familyMember,
+          description: localMatch.description,
+          notes: localMatch.notes,
+          staffId: localMatch.staffId,
+          paymentMethod: localMatch.paymentMethod,
+          paymentMode: localMatch.paymentMode,
+          date: localMatch.date,
+          updatedAt: localMatch.updatedAt,
+          offlineLocalId: srv.offlineLocalId || localMatch.offlineLocalId || "",
+          isOfflineCreated: false,
+          hasLocalEdits: true,
+          synced: false
+        });
+      }
+      return srv;
+    });
+
+    // Preserve any unsynced/queued offline creations or pending local edits not yet reflected on live server and not deleted
     const unsyncedLocal = localList.filter(item => {
       if (!item || this._isExpenseDeleted(item, deletedSet)) return false;
       const idStr = String(item._id || item.id || "").trim();
       const offStr = String(item.offlineLocalId || "").trim();
       const isPending = Boolean(
         item.isOfflineCreated ||
+        item.hasLocalEdits ||
         item.synced === false ||
         idStr.startsWith("exp_") ||
         idStr.startsWith("temp_") ||
+        idStr.startsWith("mock_") ||
         pendingQueueIds.has(idStr) ||
         (offStr && pendingQueueIds.has(offStr))
       );
       if (!isPending) return false;
-      const onServer = normServer.some(s => {
+      const onServer = reconciledServer.some(s => {
         const sid = String(s._id || s.id || "").trim();
         const sOff = String(s.offlineLocalId || "").trim();
         return (idStr && (sid === idStr || sOff === idStr)) || (offStr && (sid === offStr || sOff === offStr));
@@ -1267,7 +1364,7 @@ class StorageManager {
       return !onServer;
     });
 
-    const combined = [...normServer, ...unsyncedLocal];
+    const combined = [...reconciledServer, ...unsyncedLocal];
     return this.saveExpenses(cid, combined);
   }
 

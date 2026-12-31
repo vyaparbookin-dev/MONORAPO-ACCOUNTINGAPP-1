@@ -280,6 +280,7 @@ export const mapSupabaseExpenseToExpense = (row) => {
     forMonth: meta.forMonth || null,
     staffId: meta.staffId || null,
     staffTransactionId: meta.staffTransactionId || null,
+    offlineLocalId: meta.offlineLocalId || "",
     isDeleted: Boolean(row.is_deleted),
     createdAt: row.created_at,
     updatedAt: row.updated_at

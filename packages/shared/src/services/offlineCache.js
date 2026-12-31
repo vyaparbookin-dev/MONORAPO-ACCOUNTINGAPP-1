@@ -173,6 +173,40 @@ function markOfflineCached(payload) {
   return clone;
 }
 
+export async function invalidateOfflineApiCache(urlPrefix = '') {
+  const cleanPrefix = String(urlPrefix || '').replace(/^\/api\//, '/').trim();
+  for (const key of Array.from(memoryCache.keys())) {
+    if (!cleanPrefix || key.includes(cleanPrefix)) {
+      memoryCache.delete(key);
+    }
+  }
+  try {
+    const db = await openCacheDb();
+    if (db) {
+      await new Promise((resolve) => {
+        try {
+          const tx = db.transaction(STORE_NAME, 'readwrite');
+          const store = tx.objectStore(STORE_NAME);
+          const req = store.openCursor();
+          req.onsuccess = (ev) => {
+            const cursor = ev.target.result;
+            if (!cursor) return;
+            const k = String(cursor.key || '');
+            if (!cleanPrefix || k.includes(cleanPrefix)) {
+              cursor.delete();
+            }
+            cursor.continue();
+          };
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => resolve(false);
+        } catch (e) {
+          resolve(false);
+        }
+      });
+    }
+  } catch (e) {}
+}
+
 export async function requestPersistentStorage() {
   try {
     if (typeof navigator !== 'undefined' && navigator.storage && typeof navigator.storage.persist === 'function') {

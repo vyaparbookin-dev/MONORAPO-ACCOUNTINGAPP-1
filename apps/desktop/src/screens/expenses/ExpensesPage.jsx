@@ -126,7 +126,7 @@ const ExpensesPage = () => {
       let serverList = [];
       let isLiveServer = false;
       if (typeof navigator === "undefined" || navigator.onLine !== false) {
-        const response = await api.get("/api/expenses?limit=1000").catch(() => null);
+        const response = await api.get("/api/expenses?limit=all").catch(() => null);
         const extracted = response?.recentExpenses || response?.expenses || response?.data?.recentExpenses || response?.data?.expenses || (Array.isArray(response?.data) ? response.data : (Array.isArray(response) ? response : null));
         isLiveServer = Boolean(response && !response._isOfflineCached && Array.isArray(extracted));
         if (isLiveServer) {
@@ -198,7 +198,7 @@ const ExpensesPage = () => {
       staffId: expense.staffId || "",
       description: expense.description || "",
       paymentMethod: expense.paymentMethod || "cash",
-      date: expense.date ? new Date(expense.date).toISOString().split("T")[0] : new Date().toISOString().split('T')[0],
+      date: toLocalDateStr(expense.date || new Date()),
     });
     setShowForm(true);
   };
@@ -216,7 +216,7 @@ const ExpensesPage = () => {
       staffId: "",
       description: "",
       paymentMethod: "cash",
-      date: new Date().toISOString().split("T")[0],
+      date: toLocalDateStr(),
     });
     setShowForm(false);
   };
@@ -229,8 +229,13 @@ const ExpensesPage = () => {
     }
 
     try {
+      const normalizedDate = /^\d{4}-\d{2}-\d{2}$/.test(String(formData.date || '').trim())
+        ? new Date(`${String(formData.date).trim()}T12:00:00+05:30`).toISOString()
+        : (formData.date || new Date().toISOString());
+
       const payload = {
         ...formData,
+        date: normalizedDate,
         amount: Number(formData.amount),
         familyMember: formData.expenseType === 'operating' ? '' : (formData.familyMember || 'Self'),
         staffId: (formData.expenseType === 'operating' && (formData.staffId || formData.category === 'स्टाफ सैलरी' || formData.category === 'Salary')) ? (formData.staffId || undefined) : undefined
@@ -238,46 +243,59 @@ const ExpensesPage = () => {
 
       if (editingId) {
         const coId = localStorage.getItem("companyId") || "default";
+        const existingItem = (Array.isArray(expenses) ? expenses : []).find(
+          x => String(x?._id || x?.id || "") === String(editingId)
+        );
+        const isTempId = String(editingId).startsWith("exp_") || String(editingId).startsWith("temp_") || String(editingId).startsWith("mock_");
+        const stableOfflineId = String(existingItem?.offlineLocalId || (isTempId ? editingId : "")).trim();
+        const apiPayload = {
+          ...payload,
+          ...(stableOfflineId ? { offlineLocalId: stableOfflineId } : {})
+        };
         const updatedExpenseObj = {
           _id: editingId,
           id: editingId,
-          ...payload
+          ...(stableOfflineId ? { offlineLocalId: stableOfflineId } : {}),
+          ...payload,
+          hasLocalEdits: true,
+          synced: false,
+          updatedAt: new Date().toISOString()
         };
 
         // 1. Optimistically persist via storageManager (IDB + scoped LS)
         const nextList = storageManager.addOrUpdateLocalExpense(coId, updatedExpenseObj, editingId);
         setExpenses(nextList);
 
-        // 2. Send update to backend (or queue if offline)
-        const isOfflineEdit = String(editingId).startsWith("exp_") || String(editingId).startsWith("temp_");
+        // 2. Send update to backend via PUT even for exp_/temp_ when online; queue UPDATE_EXPENSE only when offline/network error
         let savedExp = null;
-        if (!isOfflineEdit && (typeof navigator === "undefined" || navigator.onLine !== false)) {
+        let offlineEdit = typeof navigator !== "undefined" && navigator.onLine === false;
+        if (!offlineEdit) {
           try {
-            const putRes = await api.put(`/api/expenses/${editingId}`, payload).catch(() => api.put(`/api/expense/${editingId}`, payload));
+            const putRes = await api.put(`/api/expenses/${editingId}`, apiPayload).catch(() => api.put(`/api/expense/${editingId}`, apiPayload));
             savedExp = putRes?.expense || putRes?.data?.expense;
           } catch (putErr) {
-            await syncQueue.enqueue({
-              entity: "expense",
-              entityId: editingId,
-              method: "PUT",
-              url: `/api/expenses/${editingId}`,
-              data: payload,
-              forceQueue: true
-            });
+            offlineEdit = true;
           }
-        } else {
-          await syncQueue.enqueue({
-            entity: "expense",
-            entityId: editingId,
-            method: isOfflineEdit ? "POST" : "PUT",
-            url: isOfflineEdit ? "/api/expenses" : `/api/expenses/${editingId}`,
-            data: payload,
-            forceQueue: true
-          });
         }
         if (savedExp && !storageManager._isExpenseDeleted({ _id: editingId, id: editingId })) {
-          const syncedList = storageManager.addOrUpdateLocalExpense(coId, { ...savedExp, isOfflineCreated: false, synced: true }, editingId);
+          const syncedList = storageManager.addOrUpdateLocalExpense(
+            coId,
+            { ...savedExp, offlineLocalId: stableOfflineId, isOfflineCreated: false, hasLocalEdits: false, synced: true },
+            editingId
+          );
           setExpenses(syncedList);
+        } else if (offlineEdit) {
+          await syncQueue.enqueue({
+            type: "UPDATE_EXPENSE",
+            entity: "expense",
+            entityId: editingId,
+            localId: editingId,
+            method: "PUT",
+            url: `/api/expenses/${editingId}`,
+            payload: apiPayload,
+            data: apiPayload,
+            forceQueue: true
+          });
         }
         alert("✅ खर्च सफलतापूर्वक अपडेट हो गया!");
       } else {
@@ -301,7 +319,7 @@ const ExpensesPage = () => {
         let queuedOffline = typeof navigator !== "undefined" && navigator.onLine === false;
         if (!queuedOffline) {
           try {
-            const createRes = await api.post("/api/expenses", payload);
+            const createRes = await api.post("/api/expenses", { ...payload, offlineLocalId: tempId });
             serverExp = createRes?.expense || createRes?.data?.expense;
           } catch (postErr) {
             queuedOffline = true;
@@ -360,16 +378,16 @@ const ExpensesPage = () => {
         setExpenses(remaining);
 
         const serverDeleteId = (targetItem && (targetItem._id || targetItem.id)) ? (targetItem._id || targetItem.id) : id;
-        const isLocalOnlyId = String(serverDeleteId || "").startsWith("exp_") || String(serverDeleteId || "").startsWith("temp_");
-        if (!cancelledQueuedCreate && !isLocalOnlyId) {
+        const isLocalOnlyId = String(serverDeleteId || "").startsWith("exp_") || String(serverDeleteId || "").startsWith("temp_") || String(serverDeleteId || "").startsWith("mock_");
+        if (!cancelledQueuedCreate) {
           const isOffline = typeof navigator !== "undefined" && navigator.onLine === false;
-          let needQueueDelete = isOffline;
+          let needQueueDelete = isOffline && !isLocalOnlyId;
           if (!isOffline) {
             try {
               await api.delete(`/api/expenses/${serverDeleteId}`).catch(() => api.delete(`/api/expense/${serverDeleteId}`));
             } catch (delErr) {
               const st = Number(delErr?.status || delErr?.response?.status || 0);
-              if (!st || st >= 500 || delErr?.isNetworkFailure || delErr?.isOfflineError) {
+              if (!isLocalOnlyId && (!st || st >= 500 || delErr?.isNetworkFailure || delErr?.isOfflineError)) {
                 needQueueDelete = true;
               }
             }
@@ -402,35 +420,59 @@ const ExpensesPage = () => {
     try {
       const coId = localStorage.getItem("companyId") || "default";
       const expId = exp._id || exp.id;
-      const payload = {
-        ...exp,
+      const isTempExp = String(expId).startsWith("exp_") || String(expId).startsWith("temp_") || String(expId).startsWith("mock_");
+      const stableOfflineId = String(exp.offlineLocalId || (isTempExp ? expId : "")).trim();
+      const apiPayload = {
+        title: exp.title,
+        amount: Number(exp.amount || 0),
+        category: exp.category,
         expenseType: newType,
-        familyMember: newType === 'operating' ? '' : (exp.familyMember || 'Self')
+        transactionFlow: exp.transactionFlow || "given",
+        familyMember: newType === 'operating' ? '' : (exp.familyMember || 'Self'),
+        description: exp.description || '',
+        notes: exp.notes || exp.description || '',
+        paymentMethod: exp.paymentMethod || 'cash',
+        date: exp.date,
+        ...(exp.staffId ? { staffId: exp.staffId } : {}),
+        ...(stableOfflineId ? { offlineLocalId: stableOfflineId } : {})
       };
-      const nextList = storageManager.addOrUpdateLocalExpense(coId, payload, expId);
+      const localRecord = {
+        ...exp,
+        ...apiPayload,
+        hasLocalEdits: true,
+        synced: false,
+        updatedAt: new Date().toISOString()
+      };
+      const nextList = storageManager.addOrUpdateLocalExpense(coId, localRecord, expId);
       setExpenses(nextList);
 
-      const isOfflineExp = String(expId).startsWith("exp_") || String(expId).startsWith("temp_");
-      if (!isOfflineExp && (typeof navigator === "undefined" || navigator.onLine !== false)) {
+      let savedExp = null;
+      let offlineToggle = typeof navigator !== "undefined" && navigator.onLine === false;
+      if (!offlineToggle) {
         try {
-          await api.put(`/api/expenses/${expId}`, payload).catch(() => api.put(`/api/expense/${expId}`, payload));
+          const putRes = await api.put(`/api/expenses/${expId}`, apiPayload).catch(() => api.put(`/api/expense/${expId}`, apiPayload));
+          savedExp = putRes?.expense || putRes?.data?.expense;
         } catch (err) {
-          await syncQueue.enqueue({
-            entity: "expense",
-            entityId: expId,
-            method: "PUT",
-            url: `/api/expenses/${expId}`,
-            data: payload,
-            forceQueue: true
-          });
+          offlineToggle = true;
         }
-      } else {
+      }
+      if (savedExp && (savedExp._id || savedExp.id)) {
+        const syncedList = storageManager.addOrUpdateLocalExpense(
+          coId,
+          { ...savedExp, offlineLocalId: stableOfflineId, isOfflineCreated: false, hasLocalEdits: false, synced: true },
+          expId
+        );
+        setExpenses(syncedList);
+      } else if (offlineToggle) {
         await syncQueue.enqueue({
+          type: "UPDATE_EXPENSE",
           entity: "expense",
           entityId: expId,
-          method: isOfflineExp ? "POST" : "PUT",
-          url: isOfflineExp ? "/api/expenses" : `/api/expenses/${expId}`,
-          data: payload,
+          localId: expId,
+          method: "PUT",
+          url: `/api/expenses/${expId}`,
+          payload: apiPayload,
+          data: apiPayload,
           forceQueue: true
         });
       }

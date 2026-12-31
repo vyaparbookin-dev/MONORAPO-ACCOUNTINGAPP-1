@@ -14,6 +14,7 @@ export function deduplicateExpenses(items = []) {
 
   const seenIds = new Set();
   const seenOfflineIds = new Set();
+  const seenServerFingerprints = new Set();
   const seenItemsByFp = new Map();
   const result = [];
 
@@ -51,7 +52,12 @@ export function deduplicateExpenses(items = []) {
       continue;
     }
 
-    // 2. Prevent only true accidental double-submits (within 20s) so legitimate repeat expenses on the same day are never dropped
+    // 2. Always collapse an optimistic/temp item (exp_/temp_) if its authoritative server record is already present
+    if (isTemp && seenServerFingerprints.has(fp)) {
+      continue;
+    }
+
+    // 3. Prevent accidental double-submits (within 20s) without dropping legitimate repeat expenses later in the day
     const existingList = seenItemsByFp.get(fp);
     if (existingList && existingList.length > 0) {
       const timeA = new Date(item.createdAt || item.date || 0).getTime() || 0;
@@ -66,6 +72,7 @@ export function deduplicateExpenses(items = []) {
 
     if (id) seenIds.add(id);
     if (offlineId) seenOfflineIds.add(offlineId);
+    if (!isTemp) seenServerFingerprints.add(fp);
     if (!existingList) {
       seenItemsByFp.set(fp, [item]);
     } else {

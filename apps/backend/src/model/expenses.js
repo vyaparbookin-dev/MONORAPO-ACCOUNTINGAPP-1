@@ -50,6 +50,7 @@ const expenseSchema = new mongoose.Schema({
   isAutoRdExpense: { type: Boolean, default: false },
   savingsId: { type: String, default: '' },
   forMonth: { type: String, default: '' },
+  offlineLocalId: { type: String, default: '', index: true },
 
   isDeleted: { type: Boolean, default: false },
   synced: { type: Boolean, default: false },

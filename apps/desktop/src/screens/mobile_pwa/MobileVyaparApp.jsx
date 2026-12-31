@@ -67,7 +67,7 @@ import * as XLSX from "xlsx";
 import { useNavigate } from "react-router-dom";
 import { useCompany } from "../../contexts/CompanyContext";
 import api from "../../services/api";
-import { readLocalJson, writeLocalJson, isPersonalGharKharchExpense, summarizeExpenseBuckets, toExpenseLocalDateKey, syncQueue, preloadAllCompanyData } from "@repo/shared";
+import { readLocalJson, writeLocalJson, isPersonalGharKharchExpense, summarizeExpenseBuckets, toExpenseLocalDateKey, syncQueue, preloadAllCompanyData, invalidateOfflineApiCache } from "@repo/shared";
 import PagarBookHub from "../../components/PagarBookHub";
 import MobileDayBookModal from "../../components/mobile/MobileDayBookModal";
 import MobileProfitLossModal from "../../components/mobile/MobileProfitLossModal";
@@ -805,8 +805,9 @@ function MobileVyaparAppContent() {
       if (isManual) alert("📶 इंटरनेट बंद है! कृपया इंटरनेट चालू करके दोबारा कोशिश करें।");
       return;
     }
-    if (isSyncQueueRunningRef.current) return;
+    if (isSyncQueueRunningRef.current || (typeof window !== 'undefined' && window.__vbSyncQueueLock)) return;
     isSyncQueueRunningRef.current = true;
+    if (typeof window !== 'undefined') window.__vbSyncQueueLock = true;
     if (isManual) setIsManualSyncing(true);
     let syncedThisRun = 0;
     let failedThisRun = 0;
@@ -865,14 +866,14 @@ function MobileVyaparAppContent() {
               syncedThisRun++;
             } else if (action.type === 'CREATE_EXPENSE') {
               const rawExp = action.payload || action.data || {};
-              const expBody = { ...rawExp, amount: Number(rawExp.amount || 0) };
+              const localExpId = action.localId || action.entityId || rawExp.offlineLocalId || "";
+              const expBody = { ...rawExp, amount: Number(rawExp.amount || 0), ...(localExpId ? { offlineLocalId: String(localExpId) } : {}) };
               const expRes = await api.post("/api/expenses", expBody);
               const srvExp = expRes?.expense || expRes?.data?.expense;
-              const localExpId = action.localId || action.entityId;
               if (srvExp && (srvExp._id || srvExp.id)) {
                 const updatedExps = storageManager.addOrUpdateLocalExpense(
                   currentCoIdForSync,
-                  { ...srvExp, offlineLocalId: localExpId || "", isOfflineCreated: false, synced: true },
+                  { ...srvExp, offlineLocalId: localExpId || srvExp.offlineLocalId || "", isOfflineCreated: false, synced: true },
                   localExpId
                 );
                 setGharKharchList(updatedExps);
@@ -881,16 +882,25 @@ function MobileVyaparAppContent() {
             } else if (action.type === 'UPDATE_EXPENSE') {
               const updId = String(action.entityId || action.localId || '');
               const rawExp = action.payload || action.data || {};
-              const expBody = { ...rawExp, amount: Number(rawExp.amount || 0) };
-              const isTempUpd = !updId || updId.startsWith('exp_') || updId.startsWith('temp_');
-              const updRes = isTempUpd
-                ? await api.post("/api/expenses", expBody)
-                : await api.put(action.url || `/api/expenses/${updId}`, expBody).catch(() => api.put(`/api/expense/${updId}`, expBody));
+              const isTempUpd = updId.startsWith('exp_') || updId.startsWith('temp_') || updId.startsWith('mock_');
+              const expBody = {
+                ...rawExp,
+                amount: Number(rawExp.amount || 0),
+                ...(isTempUpd && !rawExp.offlineLocalId ? { offlineLocalId: updId } : {})
+              };
+              delete expBody._id;
+              delete expBody.id;
+              delete expBody.createdAt;
+              delete expBody.updatedAt;
+              const updRes = updId
+                ? await api.put(action.url && !String(action.url).endsWith('/expenses') ? action.url : `/api/expenses/${updId}`, expBody)
+                    .catch(() => api.put(`/api/expense/${updId}`, expBody))
+                : await api.post("/api/expenses", expBody);
               const srvExp = updRes?.expense || updRes?.data?.expense;
               if (srvExp && (srvExp._id || srvExp.id)) {
                 const updatedExps = storageManager.addOrUpdateLocalExpense(
                   currentCoIdForSync,
-                  { ...srvExp, offlineLocalId: updId || "", isOfflineCreated: false, synced: true },
+                  { ...srvExp, offlineLocalId: srvExp.offlineLocalId || (isTempUpd ? updId : ""), isOfflineCreated: false, hasLocalEdits: false, synced: true },
                   updId
                 );
                 setGharKharchList(updatedExps);
@@ -984,6 +994,7 @@ function MobileVyaparAppContent() {
       console.error("processOfflineSyncQueue error:", e);
     } finally {
       isSyncQueueRunningRef.current = false;
+      if (typeof window !== 'undefined') window.__vbSyncQueueLock = false;
       if (isManual) setIsManualSyncing(false);
     }
   };
@@ -2601,6 +2612,7 @@ function MobileVyaparAppContent() {
   const [gharKharchPaymentMode, setGharKharchPaymentMode] = useState("cash");
   const [gharKharchNotes, setGharKharchNotes] = useState("");
   const [savingGharKharch, setSavingGharKharch] = useState(false);
+  const savingGharKharchRef = useRef(false);
   const [editingGharKharchItem, setEditingGharKharchItem] = useState(null); // When editing an existing entry
   const [savedFamilyMembers, setSavedFamilyMembers] = useState(() => {
     try {
@@ -3520,8 +3532,18 @@ function MobileVyaparAppContent() {
     if (!item) return;
     setEditingGharKharchItem(item);
     setSelectedFamilyMember(item.familyMember || "Self");
-    const itemDate = item.date ? new Date(item.date) : new Date();
-    setGharKharchDate(itemDate.toISOString().split("T")[0]);
+    let itemDate = new Date();
+    if (item.date) {
+      const rawDateStr = String(item.date).trim();
+      if (/^\d{4}-\d{2}-\d{2}$/.test(rawDateStr)) {
+        const [yy, mmPart, ddPart] = rawDateStr.split('-').map(Number);
+        itemDate = new Date(yy, mmPart - 1, ddPart, 12, 0, 0);
+      } else {
+        const parsed = new Date(rawDateStr);
+        if (!Number.isNaN(parsed.getTime())) itemDate = parsed;
+      }
+    }
+    setGharKharchDate(toExpenseLocalDateKey(itemDate) || toExpenseLocalDateKey(new Date()));
     const hh = String(itemDate.getHours()).padStart(2, '0');
     const mm = String(itemDate.getMinutes()).padStart(2, '0');
     setGharKharchTime(`${hh}:${mm}`);
@@ -3552,10 +3574,12 @@ function MobileVyaparAppContent() {
 
   const handleSaveGharKharch = async (e) => {
     if (e) e.preventDefault();
+    if (savingGharKharchRef.current) return;
     if (!gharKharchAmount || Number(gharKharchAmount) <= 0) {
       alert("कृपया सही राशि (₹) दर्ज करें!");
       return;
     }
+    savingGharKharchRef.current = true;
     const finalMember = (selectedFamilyMember === "अन्य (Custom)" || selectedFamilyMember === "+ नया सदस्य")
       ? (customFamilyMember.trim() || "अन्य सदस्य")
       : selectedFamilyMember;
@@ -3571,20 +3595,34 @@ function MobileVyaparAppContent() {
 
     let finalDateTime = new Date();
     if (gharKharchDate) {
-      if (gharKharchTime) {
-        finalDateTime = new Date(`${gharKharchDate}T${gharKharchTime}:00`);
-      } else {
-        const parts = gharKharchDate.split('-').map(Number);
-        if (parts.length === 3 && parts[0] && parts[1] && parts[2]) {
-          finalDateTime = new Date(parts[0], parts[1] - 1, parts[2], 12, 0, 0);
-        } else {
-          finalDateTime = new Date(gharKharchDate);
+      const parts = String(gharKharchDate).trim().split('-').map(Number);
+      if (parts.length === 3 && parts[0] && parts[1] && parts[2]) {
+        let hh = 12;
+        let mm = 0;
+        if (gharKharchTime && /^\d{1,2}:\d{2}/.test(String(gharKharchTime).trim())) {
+          const [th, tm] = String(gharKharchTime).trim().split(':').map(Number);
+          if (Number.isFinite(th) && Number.isFinite(tm) && th >= 0 && th <= 23 && tm >= 0 && tm <= 59) {
+            hh = th;
+            mm = tm;
+          }
         }
+        finalDateTime = new Date(parts[0], parts[1] - 1, parts[2], hh, mm, 0);
+      } else {
+        const parsed = new Date(gharKharchDate);
+        if (!Number.isNaN(parsed.getTime())) finalDateTime = parsed;
       }
     }
+    const finalDateIso = finalDateTime.toISOString();
 
     setSavingGharKharch(true);
     try {
+      const currentCoId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
+      const tempId = editingGharKharchItem
+        ? (editingGharKharchItem._id || editingGharKharchItem.id)
+        : `exp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      const isEditingOfflineItem = Boolean(editingGharKharchItem && (String(tempId).startsWith("exp_") || String(tempId).startsWith("temp_") || editingGharKharchItem.isOfflineCreated));
+      const stableOfflineLocalId = editingGharKharchItem?.offlineLocalId || (String(tempId).startsWith("exp_") || String(tempId).startsWith("temp_") ? String(tempId) : "");
+
       const payload = {
         title: finalTitle,
         amount: Number(gharKharchAmount),
@@ -3596,21 +3634,18 @@ function MobileVyaparAppContent() {
         paymentMethod: gharKharchPaymentMode,
         description: gharKharchNotes.trim(),
         notes: gharKharchNotes.trim(),
-        date: finalDateTime
+        date: finalDateIso,
+        ...(stableOfflineLocalId ? { offlineLocalId: stableOfflineLocalId } : {})
       };
 
-      const currentCoId = String(selectedCompany?._id || selectedCompany?.id || localStorage.getItem("companyId") || "").trim();
-      const tempId = editingGharKharchItem
-        ? (editingGharKharchItem._id || editingGharKharchItem.id)
-        : `exp_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
-      const isEditingOfflineItem = Boolean(editingGharKharchItem && (String(tempId).startsWith("exp_") || String(tempId).startsWith("temp_") || editingGharKharchItem.isOfflineCreated));
       const newExpenseRecord = {
         _id: tempId,
         id: tempId,
-        offlineLocalId: editingGharKharchItem?.offlineLocalId || (String(tempId).startsWith("exp_") || String(tempId).startsWith("temp_") ? String(tempId) : ""),
+        offlineLocalId: stableOfflineLocalId,
         ...payload,
         isOfflineCreated: editingGharKharchItem ? isEditingOfflineItem : true,
-        synced: editingGharKharchItem ? !isEditingOfflineItem : false,
+        hasLocalEdits: Boolean(editingGharKharchItem),
+        synced: false,
         createdAt: editingGharKharchItem?.createdAt || new Date().toISOString(),
         updatedAt: new Date().toISOString()
       };
@@ -3623,34 +3658,48 @@ function MobileVyaparAppContent() {
         console.warn("Local expense store err:", err);
       }
 
+      let syncedWithServer = false;
       if (editingGharKharchItem) {
         const expId = editingGharKharchItem._id || editingGharKharchItem.id;
         let putRes = null;
         let offlineEdit = typeof navigator !== "undefined" && navigator.onLine === false;
-        if (!offlineEdit && !isEditingOfflineItem) {
-          putRes = await api.put(`/api/expenses/${expId}`, payload).catch(() => api.put(`/api/expense/${expId}`, payload)).catch(() => {
+        if (!offlineEdit) {
+          try {
+            putRes = await api.put(`/api/expenses/${expId}`, payload).catch(() => api.put(`/api/expense/${expId}`, payload));
+          } catch (putErr) {
             offlineEdit = true;
-            return null;
-          });
-        } else {
-          offlineEdit = true;
+            putRes = null;
+          }
         }
         const serverExpense = putRes?.expense || putRes?.data?.expense;
         if (serverExpense && !storageManager._isExpenseDeleted({ _id: expId, id: expId })) {
+          syncedWithServer = true;
           const cleanList = storageManager.addOrUpdateLocalExpense(
             currentCoId,
-            { ...serverExpense, offlineLocalId: newExpenseRecord.offlineLocalId, isOfflineCreated: false, synced: true },
+            {
+              ...serverExpense,
+              offlineLocalId: serverExpense.offlineLocalId || newExpenseRecord.offlineLocalId || "",
+              isOfflineCreated: false,
+              hasLocalEdits: false,
+              synced: true
+            },
             expId
           );
           setGharKharchList(cleanList);
         } else if (offlineEdit) {
+          const cleanPendingList = storageManager.addOrUpdateLocalExpense(
+            currentCoId,
+            { ...newExpenseRecord, hasLocalEdits: true, synced: false },
+            expId
+          );
+          setGharKharchList(cleanPendingList);
           enqueueOfflineSync({
-            type: isEditingOfflineItem ? 'CREATE_EXPENSE' : 'UPDATE_EXPENSE',
+            type: 'UPDATE_EXPENSE',
             entity: 'expense',
             entityId: expId,
             localId: expId,
-            method: isEditingOfflineItem ? 'POST' : 'PUT',
-            url: isEditingOfflineItem ? '/api/expenses' : `/api/expenses/${expId}`,
+            method: 'PUT',
+            url: `/api/expenses/${expId}`,
             payload,
             data: payload
           });
@@ -3668,6 +3717,7 @@ function MobileVyaparAppContent() {
         }
         const serverExpense = createRes?.expense || createRes?.data?.expense;
         if (serverExpense && (serverExpense._id || serverExpense.id)) {
+          syncedWithServer = true;
           // Ensure it wasn't deleted by user right before server responded
           if (!storageManager._isExpenseDeleted({ _id: tempId, id: tempId, offlineLocalId: tempId })) {
             const cleanList = storageManager.addOrUpdateLocalExpense(
@@ -3714,12 +3764,16 @@ function MobileVyaparAppContent() {
       setCustomGharKharchCategory("");
       setGharKharchCategory("राशन/किराना");
       handleToggleGharKharchEntry(false);
-      fetchGharKharchData(true);
+      if (syncedWithServer) {
+        invalidateOfflineApiCache("/expenses").catch(() => {});
+        fetchGharKharchData(true);
+      }
       fetchPagarBookData(pagarBookMonth, pagarBookYear);
     } catch (err) {
       console.error(err);
       alert("एंट्री सेव/अपडेट करने में त्रुटि आई।");
     } finally {
+      savingGharKharchRef.current = false;
       setSavingGharKharch(false);
     }
   };
@@ -3825,18 +3879,18 @@ function MobileVyaparAppContent() {
       const { remaining, cancelledQueuedCreate } = storageManager.deleteExpense(currentCoId, id, targetItem);
       setGharKharchList(remaining);
 
-      // 2. Delete on backend if this record existed on server (or queue DELETE if currently offline)
+      // 2. Delete on backend (even if id is exp_/temp_, backend matches any already-synced offlineLocalId twin)
       const serverDeleteId = (targetItem && (targetItem._id || targetItem.id)) ? (targetItem._id || targetItem.id) : id;
-      const isLocalOnlyId = String(serverDeleteId || "").startsWith("exp_") || String(serverDeleteId || "").startsWith("temp_");
-      if (!cancelledQueuedCreate && !isLocalOnlyId) {
+      const isLocalOnlyId = String(serverDeleteId || "").startsWith("exp_") || String(serverDeleteId || "").startsWith("temp_") || String(serverDeleteId || "").startsWith("mock_");
+      if (!cancelledQueuedCreate) {
         const isCurrentlyOffline = typeof navigator !== "undefined" && navigator.onLine === false;
-        let needQueueDelete = isCurrentlyOffline;
+        let needQueueDelete = isCurrentlyOffline && !isLocalOnlyId;
         if (!isCurrentlyOffline) {
           try {
             await api.delete(`/api/expenses/${serverDeleteId}`).catch(() => api.delete(`/api/expense/${serverDeleteId}`));
           } catch (delErr) {
             const st = Number(delErr?.status || delErr?.response?.status || 0);
-            if (!st || st >= 500 || delErr?.isNetworkFailure || delErr?.isOfflineError) {
+            if (!isLocalOnlyId && (!st || st >= 500 || delErr?.isNetworkFailure || delErr?.isOfflineError)) {
               needQueueDelete = true;
             }
           }

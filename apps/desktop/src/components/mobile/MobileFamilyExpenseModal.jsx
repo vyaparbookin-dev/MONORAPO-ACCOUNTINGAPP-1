@@ -23,7 +23,7 @@ import api from "../../services/api";
 import { storageManager } from "../../services/storageManager";
 import { useCompany } from "../../contexts/CompanyContext";
 import { deduplicateExpenses } from "../../utils/deduplicateExpenses";
-import { syncQueue } from "@repo/shared";
+import { syncQueue, toExpenseLocalDateKey } from "@repo/shared";
 import WealthTrackerExportModal from "../wealth_tracker/WealthTrackerExportModal";
 
 const DEFAULT_MEMBERS = [
@@ -67,7 +67,7 @@ export default function MobileFamilyExpenseModal({ isOpen, onClose, onOpenSaving
     category: "राशन व किराना (Grocery)",
     paymentMode: "CASH_DRAWER",
     description: "",
-    date: new Date().toISOString().split("T")[0]
+    date: toExpenseLocalDateKey(new Date())
   });
   const [saving, setSaving] = useState(false);
 
@@ -118,17 +118,17 @@ export default function MobileFamilyExpenseModal({ isOpen, onClose, onOpenSaving
     setPeriod(p);
     const now = new Date();
     if (p === "today") {
-      const todayStr = now.toISOString().split("T")[0];
+      const todayStr = toExpenseLocalDateKey(now);
       setStartDate(todayStr);
       setEndDate(todayStr);
     } else if (p === "month") {
       const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-      setStartDate(startOfMonth.toISOString().split("T")[0]);
-      setEndDate(now.toISOString().split("T")[0]);
+      setStartDate(toExpenseLocalDateKey(startOfMonth));
+      setEndDate(toExpenseLocalDateKey(now));
     } else if (p === "year") {
       const startOfYear = new Date(now.getFullYear(), 0, 1);
-      setStartDate(startOfYear.toISOString().split("T")[0]);
-      setEndDate(now.toISOString().split("T")[0]);
+      setStartDate(toExpenseLocalDateKey(startOfYear));
+      setEndDate(toExpenseLocalDateKey(now));
     } else if (p === "all") {
       setStartDate("");
       setEndDate("");
@@ -138,7 +138,8 @@ export default function MobileFamilyExpenseModal({ isOpen, onClose, onOpenSaving
   const isDateInRange = (dateVal) => {
     if (!startDate && !endDate) return true;
     if (!dateVal) return true;
-    const dStr = String(dateVal).split("T")[0];
+    const dStr = toExpenseLocalDateKey(dateVal);
+    if (!dStr) return true;
     if (startDate && dStr < startDate) return false;
     if (endDate && dStr > endDate) return false;
     return true;
@@ -213,7 +214,7 @@ export default function MobileFamilyExpenseModal({ isOpen, onClose, onOpenSaving
       let isLiveServer = false;
       if (typeof navigator === "undefined" || navigator.onLine !== false) {
         try {
-          const res = await api.get("/api/expenses?limit=1000");
+          const res = await api.get("/api/expenses?limit=all");
           const rawList = res?.data?.expenses || res?.expenses || res?.data || [];
           if (Array.isArray(rawList) && !res?._isOfflineCached) {
             serverExp = rawList;
@@ -258,7 +259,7 @@ export default function MobileFamilyExpenseModal({ isOpen, onClose, onOpenSaving
       familyMember: memberToSave,
       paymentMode: formData.paymentMode,
       paymentMethod: formData.paymentMode === "BANK_UPI" ? "upi" : "cash",
-      date: formData.date || new Date().toISOString().split("T")[0],
+      date: formData.date || toExpenseLocalDateKey(new Date()),
       isOfflineCreated: true,
       synced: false,
       createdAt: new Date().toISOString()
@@ -314,7 +315,7 @@ export default function MobileFamilyExpenseModal({ isOpen, onClose, onOpenSaving
         category: "राशन व किराना (Grocery)",
         paymentMode: "CASH_DRAWER",
         description: "",
-        date: new Date().toISOString().split("T")[0]
+        date: toExpenseLocalDateKey(new Date())
       });
       fetchExpenses();
     } catch (err) {
@@ -343,16 +344,16 @@ export default function MobileFamilyExpenseModal({ isOpen, onClose, onOpenSaving
       } catch (evErr) {}
 
       const serverDeleteId = (targetItem && (targetItem._id || targetItem.id)) ? (targetItem._id || targetItem.id) : id;
-      const isLocalOnlyId = String(serverDeleteId || "").startsWith("exp_") || String(serverDeleteId || "").startsWith("temp_");
-      if (!cancelledQueuedCreate && !isLocalOnlyId) {
+      const isLocalOnlyId = String(serverDeleteId || "").startsWith("exp_") || String(serverDeleteId || "").startsWith("temp_") || String(serverDeleteId || "").startsWith("mock_");
+      if (!cancelledQueuedCreate) {
         const isOffline = typeof navigator !== "undefined" && navigator.onLine === false;
-        let needQueueDelete = isOffline;
+        let needQueueDelete = isOffline && !isLocalOnlyId;
         if (!isOffline) {
           try {
             await api.delete(`/api/expenses/${serverDeleteId}`).catch(() => api.delete(`/api/expense/${serverDeleteId}`));
           } catch (delErr) {
             const st = Number(delErr?.status || delErr?.response?.status || 0);
-            if (!st || st >= 500 || delErr?.isNetworkFailure || delErr?.isOfflineError) {
+            if (!isLocalOnlyId && (!st || st >= 500 || delErr?.isNetworkFailure || delErr?.isOfflineError)) {
               needQueueDelete = true;
             }
           }
@@ -392,16 +393,42 @@ export default function MobileFamilyExpenseModal({ isOpen, onClose, onOpenSaving
         date: expense.date || new Date()
       };
 
-      const nextList = storageManager.addOrUpdateLocalExpense(coId, { ...expense, ...updatedPayload }, id);
+      const nextList = storageManager.addOrUpdateLocalExpense(
+        coId,
+        { ...expense, ...updatedPayload, hasLocalEdits: true, synced: false },
+        id
+      );
       const updatedRec = nextList.find(it => (it._id || it.id) === id);
 
       // 2. Update on backend API (or queue if offline)
-      try {
-        await api.put(`/api/expenses/${id}`, updatedPayload).catch(() => api.put(`/api/expense/${id}`, updatedPayload));
-      } catch (err) {
+      let syncedExp = null;
+      let needQueuePut = typeof navigator !== "undefined" && navigator.onLine === false;
+      if (!needQueuePut) {
+        try {
+          const putPayload = {
+            ...updatedPayload,
+            ...(String(id).startsWith("exp_") || String(id).startsWith("temp_") || String(id).startsWith("mock_")
+              ? { offlineLocalId: String(expense?.offlineLocalId || id) }
+              : {})
+          };
+          const putRes = await api.put(`/api/expenses/${id}`, putPayload).catch(() => api.put(`/api/expense/${id}`, putPayload));
+          syncedExp = putRes?.expense || putRes?.data?.expense;
+        } catch (err) {
+          needQueuePut = true;
+        }
+      }
+      if (syncedExp && (syncedExp._id || syncedExp.id)) {
+        storageManager.addOrUpdateLocalExpense(
+          coId,
+          { ...syncedExp, offlineLocalId: expense?.offlineLocalId || (String(id).startsWith("exp_") ? id : ""), isOfflineCreated: false, hasLocalEdits: false, synced: true },
+          id
+        );
+      } else if (needQueuePut) {
         await syncQueue.enqueue({
+          type: "UPDATE_EXPENSE",
           entity: "expense",
           entityId: id,
+          localId: id,
           method: "PUT",
           url: `/api/expenses/${id}`,
           data: updatedPayload,

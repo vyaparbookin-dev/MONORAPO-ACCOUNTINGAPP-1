@@ -34,6 +34,21 @@ const resolveMongoCompanyId = async (companyId) => {
   return companyId;
 };
 
+const parseExpenseDateSafe = (rawVal) => {
+  if (rawVal === undefined || rawVal === null || rawVal === "") return undefined;
+  if (rawVal instanceof Date) {
+    return isNaN(rawVal.getTime()) ? undefined : rawVal;
+  }
+  const s = String(rawVal).trim();
+  if (!s) return undefined;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+    const parsedIstNoon = new Date(`${s}T12:00:00+05:30`);
+    return isNaN(parsedIstNoon.getTime()) ? undefined : parsedIstNoon;
+  }
+  const d = new Date(s);
+  return isNaN(d.getTime()) ? undefined : d;
+};
+
 export const addExpense = async (req, res) => {
   try {
     if (!req.companyId) {
@@ -41,6 +56,15 @@ export const addExpense = async (req, res) => {
     }
     const resolvedCompanyId = await resolveMongoCompanyId(req.companyId);
     const expanceData = { ...req.body, companyId: resolvedCompanyId };
+    const rawOfflineId = String(
+      req.body.offlineLocalId ||
+      req.body.localId ||
+      (expanceData._id && !mongoose.Types.ObjectId.isValid(String(expanceData._id)) ? expanceData._id : "") ||
+      ""
+    ).trim();
+    if (rawOfflineId) {
+      expanceData.offlineLocalId = rawOfflineId;
+    }
     if (expanceData._id && !mongoose.Types.ObjectId.isValid(String(expanceData._id))) {
       delete expanceData._id;
     }
@@ -58,6 +82,32 @@ export const addExpense = async (req, res) => {
     // Auto-deduct from Bank / UPI Account if paymentMethod is 'upi' or 'bank'
     const pMethod = expanceData.paymentMethod;
     const amountNum = Number(req.body.amount) || 0;
+
+    // Idempotency / Anti-Loop Guard: never create duplicate server rows for the same offlineLocalId or rapid identical retry
+    if (rawOfflineId) {
+      const existingByOffline = await Expense.findOne({ companyId: resolvedCompanyId, offlineLocalId: rawOfflineId });
+      if (existingByOffline) {
+        if (existingByOffline.isDeleted) {
+          await awaitDualWrite(syncExpenseToSupabase(existingByOffline), "addExpenseDeletedNoop");
+          return res.json({ success: true, expense: existingByOffline, deduplicated: true, deleted: true });
+        }
+        await awaitDualWrite(syncExpenseToSupabase(existingByOffline), "addExpenseIdempotent");
+        return res.json({ success: true, expense: existingByOffline, deduplicated: true });
+      }
+    }
+    const recentDupWindow = new Date(Date.now() - 20000);
+    const existingRecentDup = await Expense.findOne({
+      companyId: resolvedCompanyId,
+      title: expanceData.title,
+      amount: amountNum,
+      expenseType: expanceData.expenseType,
+      familyMember: expanceData.familyMember,
+      isDeleted: { $ne: true },
+      createdAt: { $gte: recentDupWindow }
+    });
+    if (existingRecentDup) {
+      return res.json({ success: true, expense: existingRecentDup, deduplicated: true });
+    }
 
     let targetBank = null;
     if (req.body.bankAccountId) {
@@ -227,7 +277,44 @@ export const updateExpense = async (req, res) => {
       return res.status(400).json({ success: false, error: "Expense ID is required" });
     }
 
-    const updateData = { ...req.body, companyId: req.companyId };
+    const resolvedCompanyId = await resolveMongoCompanyId(req.companyId);
+    const validCoIds = [];
+    if (resolvedCompanyId && mongoose.Types.ObjectId.isValid(String(resolvedCompanyId))) {
+      validCoIds.push(new mongoose.Types.ObjectId(String(resolvedCompanyId)));
+    }
+    if (req.companyId && mongoose.Types.ObjectId.isValid(String(req.companyId))) {
+      const reqOid = new mongoose.Types.ObjectId(String(req.companyId));
+      if (!validCoIds.some(v => String(v) === String(reqOid))) {
+        validCoIds.push(reqOid);
+      }
+    }
+    const coFilter = validCoIds.length > 0
+      ? { companyId: { $in: validCoIds } }
+      : { companyId: resolvedCompanyId || req.companyId };
+    const coUuid = mongoIdToUuid(resolvedCompanyId || req.companyId);
+
+    const updateData = { ...req.body };
+    delete updateData._id;
+    delete updateData.id;
+    delete updateData.__v;
+    delete updateData.createdAt;
+    delete updateData.updatedAt;
+    delete updateData.companyId;
+    delete updateData.synced;
+    delete updateData.isOfflineCreated;
+    delete updateData.hasLocalEdits;
+    delete updateData.localId;
+    updateData.companyId = resolvedCompanyId || req.companyId;
+
+    if (updateData.date !== undefined) {
+      const parsedDate = parseExpenseDateSafe(updateData.date);
+      if (parsedDate) {
+        updateData.date = parsedDate;
+      } else {
+        delete updateData.date;
+      }
+    }
+
     if (updateData.paymentMethod !== undefined || updateData.paymentMode !== undefined) {
       updateData.paymentMethod = normalizeExpensePaymentMethod(updateData.paymentMethod || updateData.paymentMode);
     }
@@ -243,7 +330,11 @@ export const updateExpense = async (req, res) => {
 
     const isMongoId = Boolean(id && /^[0-9a-fA-F]{24}$/.test(id));
     const isUuid = Boolean(id && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id));
-    const isOfflineId = Boolean(id && (id.startsWith('exp_') || id.startsWith('temp_')));
+    const isOfflineId = Boolean(id && (id.startsWith('exp_') || id.startsWith('temp_') || id.startsWith('mock_')));
+    const rawOfflineLocalId = String(updateData.offlineLocalId || (isOfflineId ? id : '')).trim();
+    if (rawOfflineLocalId) {
+      updateData.offlineLocalId = rawOfflineLocalId;
+    }
 
     let oldExpense = null;
     let expense = null;
@@ -263,7 +354,8 @@ export const updateExpense = async (req, res) => {
             savingsId: updateData.savingsId ? String(updateData.savingsId) : undefined,
             forMonth: updateData.forMonth ? String(updateData.forMonth) : undefined,
             staffId: updateData.staffId ? String(updateData.staffId) : undefined,
-            staffTransactionId: updateData.staffTransactionId ? String(updateData.staffTransactionId) : undefined
+            staffTransactionId: updateData.staffTransactionId ? String(updateData.staffTransactionId) : undefined,
+            offlineLocalId: rawOfflineLocalId || undefined
           };
           const cleanDesc = (updateData.description || updateData.notes || '').replace(/\[VB_META:[^\]]+\]\s*/g, '').trim();
           const encodedDescription = `[VB_META:${JSON.stringify(meta)}] ${cleanDesc}`.trim();
@@ -272,17 +364,19 @@ export const updateExpense = async (req, res) => {
             title: updateData.title || "खर्च",
             amount: Number(updateData.amount || 0),
             category: updateData.category || "General",
-            date: updateData.date ? new Date(updateData.date).toISOString() : new Date().toISOString(),
             description: encodedDescription,
             status: updateData.status || "approved",
             updated_at: new Date().toISOString()
           };
+          if (updateData.date instanceof Date && !isNaN(updateData.date.getTime())) {
+            sbPayload.date = updateData.date.toISOString();
+          }
 
           const { data: updatedSbData, error: sbErr } = await supabase
             .from("expenses")
             .update(sbPayload)
             .eq("id", targetUuid)
-            .eq("company_id", mongoIdToUuid(req.companyId))
+            .eq("company_id", coUuid)
             .select()
             .maybeSingle();
 
@@ -297,22 +391,36 @@ export const updateExpense = async (req, res) => {
 
     // 2. UPDATE IN MONGODB
     if (isMongoId) {
-      oldExpense = await Expense.findOne({ _id: id, companyId: req.companyId, isDeleted: { $ne: true } });
+      oldExpense = await Expense.findOne({ _id: id, ...coFilter, isDeleted: { $ne: true } });
       if (oldExpense) {
         expense = await Expense.findOneAndUpdate(
-          { _id: id, companyId: req.companyId, isDeleted: { $ne: true } },
+          { _id: id, ...coFilter, isDeleted: { $ne: true } },
           { $set: updateData },
           { new: true }
         );
       }
     } else if (isUuid) {
       // Find matching document in MongoDB strictly by deterministic UUID match
-      const candidates = await Expense.find({ companyId: req.companyId, isDeleted: { $ne: true } }).lean();
+      const candidates = await Expense.find({ ...coFilter, isDeleted: { $ne: true } }).lean();
       const match = candidates.find(c => mongoIdToUuid(c._id) === id);
       if (match) {
         oldExpense = match;
         expense = await Expense.findOneAndUpdate(
-          { _id: match._id, companyId: req.companyId },
+          { _id: match._id, ...coFilter },
+          { $set: updateData },
+          { new: true }
+        );
+      }
+    } else if (rawOfflineLocalId) {
+      // Lookup existing synced doc by offlineLocalId so online edits of exp_/temp_ items update in-place without duplicating
+      oldExpense = await Expense.findOne({
+        ...coFilter,
+        offlineLocalId: rawOfflineLocalId,
+        isDeleted: { $ne: true }
+      }).sort({ createdAt: -1 });
+      if (oldExpense) {
+        expense = await Expense.findOneAndUpdate(
+          { _id: oldExpense._id, ...coFilter },
           { $set: updateData },
           { new: true }
         );
@@ -324,7 +432,8 @@ export const updateExpense = async (req, res) => {
       try {
         expense = await Expense.create({
           ...updateData,
-          companyId: req.companyId
+          ...(rawOfflineLocalId ? { offlineLocalId: rawOfflineLocalId } : {}),
+          companyId: resolvedCompanyId || req.companyId
         });
       } catch (crErr) {
         console.warn("[updateExpense] Mongo fallback create note:", crErr.message);
@@ -534,7 +643,7 @@ export const listExpenses = async (req, res) => {
 
     const page = parseInt(req.query.page) || 1;
     const isAllLimit = String(req.query.limit || '').toLowerCase() === 'all';
-    const limit = isAllLimit ? 10000 : ((parseInt(req.query.limit) >= 500) ? parseInt(req.query.limit) : (parseInt(req.query.limit) || 200));
+    const limit = isAllLimit ? 50000 : ((parseInt(req.query.limit) >= 500) ? parseInt(req.query.limit) : (parseInt(req.query.limit) || 200));
     const skip = (page - 1) * limit;
 
     const coIdStr = String(req.companyId || "");
@@ -734,26 +843,49 @@ export const getGharKharchSummary = async (req, res) => {
 
 export const deleteExpense = async (req, res) => {
   try {
-    const id = req.params.id;
-    
-    // Offline-only IDs (exp_, temp_) don't exist in DB
-    if (id && (id.startsWith('exp_') || id.startsWith('temp_'))) {
-      return res.json({ success: true, message: "Offline expense deleted locally", offline: true });
-    }
+    const id = String(req.params.id || "").trim();
+    const resolvedCoId = await resolveMongoCompanyId(req.companyId);
+    const validCoIds = Array.from(new Set([resolvedCoId, req.companyId].filter(Boolean)));
+    const coUuid = mongoIdToUuid(resolvedCoId || req.companyId);
 
-    let query = { companyId: req.companyId, isDeleted: { $ne: true } };
     let oldExpense = null;
 
-    if (id && id.match(/^[0-9a-fA-F]{24}$/)) {
-      query._id = id;
-      oldExpense = await Expense.findOne(query);
-      if (oldExpense) {
-        await Expense.findOneAndUpdate(query, { isDeleted: true }, { new: true });
-        await awaitDualWrite(syncExpenseToSupabase({ ...(oldExpense.toObject ? oldExpense.toObject() : oldExpense), isDeleted: true }), "deleteExpense");
+    if (id && (id.startsWith('exp_') || id.startsWith('temp_') || id.startsWith('mock_'))) {
+      // Offline temp ID: soft-delete any MongoDB & Supabase docs already synced with this offlineLocalId
+      const syncedDocs = await Expense.find({ companyId: { $in: validCoIds }, offlineLocalId: id });
+      for (const doc of syncedDocs) {
+        if (!oldExpense && !doc.isDeleted) oldExpense = doc;
+        await Expense.updateOne({ _id: doc._id }, { $set: { isDeleted: true } });
+        await awaitDualWrite(syncExpenseToSupabase({ ...(doc.toObject ? doc.toObject() : doc), isDeleted: true }), "deleteExpenseByOfflineId");
+      }
+      if (syncedDocs.length === 0) {
+        return res.json({ success: true, message: "Offline expense deleted locally", offline: true });
+      }
+    } else if (id && id.match(/^[0-9a-fA-F]{24}$/)) {
+      const foundDoc = await Expense.findOne({ _id: id, companyId: { $in: validCoIds } });
+      if (foundDoc) {
+        const wasAlreadyDeleted = Boolean(foundDoc.isDeleted);
+        if (!wasAlreadyDeleted) oldExpense = foundDoc;
+        await Expense.updateOne({ _id: foundDoc._id }, { $set: { isDeleted: true } });
+        await awaitDualWrite(syncExpenseToSupabase({ ...(foundDoc.toObject ? foundDoc.toObject() : foundDoc), isDeleted: true }), "deleteExpense");
+        // Also soft-delete any duplicate MongoDB doc sharing the exact same offlineLocalId
+        if (foundDoc.offlineLocalId) {
+          const twinDocs = await Expense.find({ companyId: { $in: validCoIds }, offlineLocalId: foundDoc.offlineLocalId, _id: { $ne: foundDoc._id } });
+          for (const twin of twinDocs) {
+            await Expense.updateOne({ _id: twin._id }, { $set: { isDeleted: true } });
+            await awaitDualWrite(syncExpenseToSupabase({ ...(twin.toObject ? twin.toObject() : twin), isDeleted: true }), "deleteExpenseTwin");
+          }
+        }
+        if (wasAlreadyDeleted) {
+          return res.json({ success: true, message: "Expense already deleted" });
+        }
+      } else if (supabase) {
+        // Ensure Supabase row is soft-deleted even if MongoDB doc wasn't matched
+        await supabase.from("expenses").update({ is_deleted: true, updated_at: new Date().toISOString() }).eq("id", mongoIdToUuid(id)).eq("company_id", coUuid).catch(() => {});
+        return res.json({ success: true, message: "Expense deleted from cloud backup" });
       }
     } else if (id && id.match(/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i)) {
-      // Supabase UUID passed from frontend — match ONLY the exact expense record!
-      const coUuid = mongoIdToUuid(req.companyId);
+      // Supabase UUID passed from frontend
       try {
         if (supabase) {
           await supabase
@@ -765,18 +897,20 @@ export const deleteExpense = async (req, res) => {
       } catch (sbDelErr) {
         console.warn("[Supabase Delete] note:", sbDelErr.message);
       }
-      const candidates = await Expense.find({ companyId: req.companyId, isDeleted: { $ne: true } }).lean();
+      const candidates = await Expense.find({ companyId: { $in: validCoIds } }).lean();
       const matchedDoc = candidates.find((c) => mongoIdToUuid(c._id) === id);
       if (matchedDoc) {
-        oldExpense = matchedDoc;
-        await Expense.findOneAndUpdate({ _id: matchedDoc._id, companyId: req.companyId }, { isDeleted: true });
+        if (!matchedDoc.isDeleted) oldExpense = matchedDoc;
+        await Expense.updateOne({ _id: matchedDoc._id }, { $set: { isDeleted: true } });
         await awaitDualWrite(syncExpenseToSupabase({ ...matchedDoc, isDeleted: true }), "deleteExpenseUuid");
+      } else {
+        return res.json({ success: true, message: "Expense deleted successfully!" });
       }
     } else {
       return res.status(400).json({ success: false, error: "Invalid expense ID format" });
     }
 
-    if (!oldExpense && !id.match(/^[0-9a-f]{8}-[0-9a-f]{4}/i)) {
+    if (!oldExpense && !id.match(/^[0-9a-f]{8}-[0-9a-f]{4}/i) && !id.startsWith('exp_') && !id.startsWith('temp_')) {
       return res.status(404).json({ success: false, error: "Expense not found" });
     }
     const expense = oldExpense || { _id: id, isDeleted: true };

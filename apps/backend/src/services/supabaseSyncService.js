@@ -383,7 +383,8 @@ export const syncExpenseToSupabase = async (expense) => {
       savingsId: expense.savingsId ? String(expense.savingsId) : undefined,
       forMonth: expense.forMonth ? String(expense.forMonth) : undefined,
       staffId: expense.staffId ? String(expense.staffId) : undefined,
-      staffTransactionId: expense.staffTransactionId ? String(expense.staffTransactionId) : undefined
+      staffTransactionId: expense.staffTransactionId ? String(expense.staffTransactionId) : undefined,
+      offlineLocalId: expense.offlineLocalId ? String(expense.offlineLocalId) : undefined
     };
     const cleanDesc = (expense.description || expense.notes || '').replace(/\[VB_META:[^\]]+\]\s*/g, '').trim();
     const encodedDescription = `[VB_META:${JSON.stringify(meta)}] ${cleanDesc}`.trim();
