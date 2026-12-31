@@ -232,7 +232,18 @@ const processQueue = async () => {
       const res = await api({ method: request.method || 'POST', url: request.url, data: reqData });
       const createdEntity = res?.data?.party || res?.party || res?.data?.staff || res?.staff || res?.data?.expense || res?.expense || res?.data?.transaction || res?.transaction || res?.data || res;
       const serverId = createdEntity?._id || createdEntity?.id;
-      if (serverId && (request.entity === 'expense' || request.type === 'CREATE_EXPENSE' || request.type === 'UPDATE_EXPENSE' || String(request.url || '').includes('/expense'))) {
+      const isExpenseReq = request.entity === 'expense' || request.type === 'CREATE_EXPENSE' || request.type === 'UPDATE_EXPENSE' || String(request.url || '').includes('/expense');
+      if (isExpenseReq && serverId && reqMethod !== 'DELETE') {
+        const freshDel = getDeletedEntryIdsSet();
+        const srvKey = String(serverId).trim().toLowerCase();
+        const locKey = String(request.entityId || request.localId || '').trim().toLowerCase();
+        if ((srvKey && freshDel.has(srvKey)) || (locKey && freshDel.has(locKey))) {
+          await api.delete(`/api/expenses/${serverId}`).catch(() => {});
+          await saveQueue([...deferredCustomItems, ...queue]);
+          continue;
+        }
+      }
+      if (serverId && isExpenseReq) {
         if (typeof window !== 'undefined') {
           try {
             window.dispatchEvent(new CustomEvent('vb-expense-synced', { detail: { localId: request.entityId || request.localId || serverId, serverExpense: createdEntity } }));

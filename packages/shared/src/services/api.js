@@ -27,6 +27,8 @@ export const readLocalJson = (keys, fallback = []) => {
     }
   }
 
+  const isSyncQueueLookup = candidates.some(c => String(c || '').includes('sync_queue'));
+
   // If expecting an array (e.g. bills, parties, items, expenses), merge across ALL candidate keys!
   // This prevents newly scoped keys from shadowing or hiding legacy/unscoped records.
   if (isArrayFallback) {
@@ -41,7 +43,14 @@ export const readLocalJson = (keys, fallback = []) => {
         if (Array.isArray(parsed)) {
           for (const item of parsed) {
             if (!item || typeof item !== 'object') continue;
-            const itemId = String(item._id || item.id || item.billNumber || item.invoiceNumber || JSON.stringify(item));
+            const itemId = isSyncQueueLookup
+              ? String(
+                  item._qid ||
+                  item.id ||
+                  ((item.entityId || item.localId) ? `${item.type || item.method || ''}:${item.entityId || item.localId}` : '') ||
+                  JSON.stringify(item)
+                )
+              : String(item._id || item.id || item.billNumber || item.invoiceNumber || JSON.stringify(item));
             if (!seen.has(itemId)) {
               seen.add(itemId);
               collected.push(item);
@@ -55,7 +64,6 @@ export const readLocalJson = (keys, fallback = []) => {
 
     // Also do a resilient fallback sweep across any matching localStorage keys if none found yet
     // (Never sweep unrelated company sync queues!)
-    const isSyncQueueLookup = candidates.some(c => String(c || '').includes('sync_queue'));
     if (collected.length === 0 && !isSyncQueueLookup) {
       try {
         for (let i = 0; i < localStorage.length; i++) {

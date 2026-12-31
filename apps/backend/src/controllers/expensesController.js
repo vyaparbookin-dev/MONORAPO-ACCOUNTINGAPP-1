@@ -49,6 +49,8 @@ const parseExpenseDateSafe = (rawVal) => {
   return isNaN(d.getTime()) ? undefined : d;
 };
 
+const inFlightExpenseCreates = new Map();
+
 export const addExpense = async (req, res) => {
   try {
     if (!req.companyId) {
@@ -83,15 +85,40 @@ export const addExpense = async (req, res) => {
     const pMethod = expanceData.paymentMethod;
     const amountNum = Number(req.body.amount) || 0;
 
+    const mutexKey = rawOfflineId
+      ? `off:${String(resolvedCompanyId)}:${rawOfflineId}`
+      : `fp:${String(resolvedCompanyId)}:${String(expanceData.title || '').trim()}:${amountNum}:${expanceData.expenseType}:${expanceData.familyMember}`;
+
+    if (inFlightExpenseCreates.has(mutexKey)) {
+      try {
+        const inFlightDoc = await inFlightExpenseCreates.get(mutexKey);
+        if (inFlightDoc) {
+          return res.json({ success: true, expense: inFlightDoc, deduplicated: true });
+        }
+      } catch (lockErr) {
+        // Fall through only if first request failed before creating
+      }
+    }
+
+    let resolveCreateLock, rejectCreateLock;
+    const createLockPromise = new Promise((resolve, reject) => {
+      resolveCreateLock = resolve;
+      rejectCreateLock = reject;
+    });
+    inFlightExpenseCreates.set(mutexKey, createLockPromise);
+
+    try {
     // Idempotency / Anti-Loop Guard: never create duplicate server rows for the same offlineLocalId or rapid identical retry
     if (rawOfflineId) {
       const existingByOffline = await Expense.findOne({ companyId: resolvedCompanyId, offlineLocalId: rawOfflineId });
       if (existingByOffline) {
         if (existingByOffline.isDeleted) {
           await awaitDualWrite(syncExpenseToSupabase(existingByOffline), "addExpenseDeletedNoop");
+          resolveCreateLock(existingByOffline);
           return res.json({ success: true, expense: existingByOffline, deduplicated: true, deleted: true });
         }
         await awaitDualWrite(syncExpenseToSupabase(existingByOffline), "addExpenseIdempotent");
+        resolveCreateLock(existingByOffline);
         return res.json({ success: true, expense: existingByOffline, deduplicated: true });
       }
     }
@@ -106,6 +133,7 @@ export const addExpense = async (req, res) => {
       createdAt: { $gte: recentDupWindow }
     });
     if (existingRecentDup) {
+      resolveCreateLock(existingRecentDup);
       return res.json({ success: true, expense: existingRecentDup, deduplicated: true });
     }
 
@@ -239,8 +267,15 @@ export const addExpense = async (req, res) => {
     // Audit Trail
     const label = expense.expenseType === 'drawings' ? `Ghar Kharch (${expense.familyMember || 'Family'})` : 'Business Expense';
     await logActivity(req, `Added ${label}: ${expense.title || 'Unknown'} for ₹${expense.amount || 0}`);
-    
+
+    resolveCreateLock(expense);
     res.status(201).json({ success: true, expense });
+    } catch (lockBodyErr) {
+      rejectCreateLock(lockBodyErr);
+      throw lockBodyErr;
+    } finally {
+      inFlightExpenseCreates.delete(mutexKey);
+    }
   } catch (err) { res.status(500).json({ success: false, message: err.message }); }
 };
 

@@ -697,18 +697,36 @@ function MobileVyaparAppContent() {
   };
 
   // ☁️ Auto-sync stranded local party transactions (मैंने दिए / मुझे मिले) to Cloud Server
-  const syncLocalPartyTransactionsToServer = async () => {
+  const syncLocalPartyTransactionsToServer = async (allowInsideQueueLock = false) => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) return { synced: 0, failed: 0 };
+    if (!allowInsideQueueLock && typeof window !== 'undefined' && window.__vbSyncQueueLock) {
+      return { synced: 0, failed: 0 };
+    }
     try {
       const stored = JSON.parse(localStorage.getItem("vb_local_party_txs") || "[]");
       if (!Array.isArray(stored) || stored.length === 0) return { synced: 0, failed: 0 };
 
-      // Find unsynced local-only payment/receipt transactions (exclude Purchase ledger entries synced via /api/purchase)
+      const queuedPaymentIds = new Set();
+      try {
+        const q = readLocalJson(["vb_offline_sync_queue", "sync_queue"], []);
+        if (Array.isArray(q)) {
+          q.forEach(item => {
+            if (!item) return;
+            if (item.type === 'PAYMENT_ENTRY' || item.type === 'CREATE_PARTY_TX' || item.url === '/api/payment/entry') {
+              const lid = String(item.localId || item.entityId || '').trim();
+              if (lid) queuedPaymentIds.add(lid);
+            }
+          });
+        }
+      } catch (qReadErr) {}
+
+      // Find unsynced local-only payment/receipt transactions (exclude Purchase ledger entries & queued items handled by processOfflineSyncQueue)
       const unsynced = stored.filter(t => {
         if (!t) return false;
         if (t.isSynced === true) return false;
         if (t.source === 'Purchase' || t.type === 'purchase' || t.type === 'sale') return false;
         const id = String(t._id || t.id || '');
+        if (queuedPaymentIds.has(id)) return false;
         if (id.startsWith("pur_") || id.startsWith("open_")) return false;
         const isMongoId = id.length === 24 && !id.includes('-') && !id.includes('_') && /^[0-9a-fA-F]{24}$/.test(id);
         const isSbUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id);
@@ -1034,7 +1052,7 @@ function MobileVyaparAppContent() {
         setSyncFailedCount(0);
       }
       // Also sync any stranded local party transactions
-      const ptxRes = await syncLocalPartyTransactionsToServer();
+      const ptxRes = await syncLocalPartyTransactionsToServer(true);
       if (ptxRes?.synced > 0) syncedThisRun += ptxRes.synced;
 
       if (syncedThisRun > 0) {
@@ -3594,6 +3612,29 @@ function MobileVyaparAppContent() {
     setShowAddNewMemberInput(false);
   };
 
+  const resetGharKharchForm = (defaultType = "drawings") => {
+    const now = new Date();
+    setEditingGharKharchItem(null);
+    setGharKharchType(defaultType);
+    setSelectedFamilyMember("Self");
+    setCustomFamilyMember("");
+    setGharKharchDate(toExpenseLocalDateKey(now));
+    setGharKharchTime(now.toTimeString().slice(0, 5));
+    setSelectedStaffId("");
+    setGharKharchTitle("");
+    setGharKharchAmount("");
+    setGharKharchNotes("");
+    setCustomGharKharchCategory("");
+    setGharKharchCategory(defaultType === "operating" ? "दुकान किराया" : "राशन/किराना");
+    setGharKharchFlow("given");
+    setGharKharchPaymentMode("cash");
+  };
+
+  const openNewGharKharchForm = (defaultType = "drawings") => {
+    resetGharKharchForm(defaultType);
+    handleToggleGharKharchEntry(true);
+  };
+
   const handleOpenEditGharKharch = (item) => {
     if (!item) return;
     setEditingGharKharchItem(item);
@@ -3767,15 +3808,8 @@ function MobileVyaparAppContent() {
                 ? `🏢 दुकान खर्च ₹${gharKharchAmount} तुरंत सेव हुआ (${matchedStaff.name} एडवांस)!`
                 : `🏢 दुकान खर्च ₹${gharKharchAmount} तुरंत सेव हो गया!`));
 
-      // 3. Close modal immediately without waiting for network
-      setEditingGharKharchItem(null);
-      setSelectedStaffId("");
-      setGharKharchTitle("");
-      setGharKharchAmount("");
-      setGharKharchNotes("");
-      setCustomFamilyMember("");
-      setCustomGharKharchCategory("");
-      setGharKharchCategory("राशन/किराना");
+      // 3. Close modal immediately and reset form/date back to fresh Today
+      resetGharKharchForm("drawings");
       handleToggleGharKharchEntry(false);
       savingGharKharchRef.current = false;
       setSavingGharKharch(false);
@@ -8593,6 +8627,7 @@ function MobileVyaparAppContent() {
       setManualSalePhone("");
       setManualSaleCustomer("काउंटर नकद ग्राहक");
       setManualSalePaymentMode("CASH");
+      setManualSaleDate(getLocalYmd());
 
       if (manualSalePaymentMode === 'UPI') {
         speakUpiPayment(saleAmt, "व्यापार");
@@ -10387,10 +10422,7 @@ function MobileVyaparAppContent() {
                       हिसाब →
                     </button>
                     <button
-                      onClick={() => {
-                        setGharKharchType("operating");
-                        handleToggleGharKharchEntry(true);
-                      }}
+                      onClick={() => openNewGharKharchForm("operating")}
                       className="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] rounded-xl shadow-xs transition cursor-pointer flex items-center gap-1"
                     >
                       <Plus size={12} /> खर्च
@@ -10465,10 +10497,7 @@ function MobileVyaparAppContent() {
                       लेजर →
                     </button>
                     <button
-                      onClick={() => {
-                        setGharKharchType("drawings");
-                        handleToggleGharKharchEntry(true);
-                      }}
+                      onClick={() => openNewGharKharchForm("drawings")}
                       className="px-2.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white font-bold text-[11px] rounded-xl shadow-xs transition cursor-pointer flex items-center gap-1"
                     >
                       <Plus size={12} /> खर्च
@@ -10668,7 +10697,7 @@ function MobileVyaparAppContent() {
                     <Sparkles size={11} /> Wealth Tracker
                   </button>
                   <button
-                    onClick={() => handleToggleGharKharchEntry(true)}
+                    onClick={() => openNewGharKharchForm("drawings")}
                     className="text-[10px] font-black text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-200 px-2 py-1 rounded-lg transition flex items-center gap-1"
                   >
                     <Plus size={11} /> + खर्च
@@ -14234,8 +14263,8 @@ function MobileVyaparAppContent() {
               </div>
               <button 
                 onClick={() => {
-                  setEditingGharKharchItem(null);
-                  setShowGharKharchModal(false);
+                  resetGharKharchForm("drawings");
+                  handleToggleGharKharchEntry(false);
                 }} 
                 className="text-slate-400 hover:text-slate-600 cursor-pointer p-1"
               >
@@ -14556,9 +14585,8 @@ function MobileVyaparAppContent() {
                 </button>
                 <button
                   onClick={() => {
-                    setEditingGharKharchItem(null);
                     handleToggleGharKharchLedger(false);
-                    setShowGharKharchModal(true);
+                    openNewGharKharchForm("drawings");
                   }}
                   className="px-2.5 py-1 bg-amber-600 text-white font-bold text-xs rounded-xl shadow-sm cursor-pointer"
                 >
