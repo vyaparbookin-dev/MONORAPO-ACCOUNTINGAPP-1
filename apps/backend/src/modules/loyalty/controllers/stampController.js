@@ -475,3 +475,110 @@ export const processStampAwardOnBill = async (companyId, bill) => {
     cardId: card._id
   };
 };
+
+// ==========================================
+// 4. PUBLIC WALK-IN REGISTRATION & DIGITAL PASS (Standalone VyaparBook)
+// ==========================================
+
+export const publicRegisterWalkinStamp = async (req, res) => {
+  try {
+    const { companyId } = req.params;
+    const cleanPhone = String(req.body?.phone || req.body?.customerPhone || "").replace(/\D/g, "").slice(-10);
+    const cleanName = String(req.body?.name || req.body?.customerName || "सम्मानित ग्राहक").trim();
+
+    if (!companyId || !mongoose.Types.ObjectId.isValid(companyId)) {
+      return res.status(400).json({ success: false, message: "Invalid shop / company ID" });
+    }
+    if (cleanPhone.length !== 10) {
+      return res.status(400).json({ success: false, message: "कृपया 10 अंकों का मान्य व्हाट्सएप नंबर दर्ज करें।" });
+    }
+
+    let program = await StampProgram.findOne({ companyId, isActive: true }).sort({ createdAt: -1 }).lean();
+    if (!program) {
+      program = await StampProgram.create({
+        companyId,
+        title: "VIP ग्राहक लॉयल्टी स्टैम्प कार्ड",
+        totalStamps: 5,
+        rewardType: "free_item",
+        rewardItemName: "1 मुफ़्त विशेष उपहार",
+        businessModule: "all",
+        isActive: true
+      });
+    }
+
+    let card = await CustomerStampCard.findOne({ companyId, customerPhone: cleanPhone });
+    if (!card) {
+      card = await CustomerStampCard.create({
+        companyId,
+        programId: program._id,
+        customerPhone: cleanPhone,
+        customerName: cleanName,
+        totalStamps: program.totalStamps || 5,
+        currentStamps: 0,
+        status: "active"
+      });
+    } else if (cleanName && cleanName !== "सम्मानित ग्राहक") {
+      card.customerName = cleanName;
+      await card.save();
+    }
+
+    return res.status(200).json({
+      success: true,
+      card,
+      passPath: `/stamp-pass/${companyId}/${cleanPhone}`,
+      message: "✅ आपका डिजिटल स्टैम्प पास तैयार है!"
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+export const publicGetCompanyStampPass = async (req, res) => {
+  try {
+    const { companyId, phone } = req.params;
+    const cleanPhone = String(phone || "").replace(/\D/g, "").slice(-10);
+
+    if (!companyId || !mongoose.Types.ObjectId.isValid(companyId)) {
+      return res.status(400).json({ success: false, message: "Invalid shop / company ID" });
+    }
+    if (cleanPhone.length !== 10) {
+      return res.status(400).json({ success: false, message: "Invalid 10-digit phone number" });
+    }
+
+    const { default: Company } = await import("../../../model/company.js");
+    const [company, program, card] = await Promise.all([
+      Company.findById(companyId).select("name address city phone mobileNumber").lean(),
+      StampProgram.findOne({ companyId, isActive: true }).sort({ createdAt: -1 }).lean(),
+      CustomerStampCard.findOne({ companyId, customerPhone: cleanPhone }).sort({ updatedAt: -1 }).lean()
+    ]);
+
+    const total = card?.totalStamps || program?.totalStamps || 5;
+    const cur = card?.currentStamps || 0;
+
+    return res.status(200).json({
+      success: true,
+      shop: {
+        id: companyId,
+        name: company?.name || "Partner Store",
+        address: company?.address || company?.city || "",
+        phone: company?.phone || company?.mobileNumber || ""
+      },
+      program: {
+        title: program?.title || "VIP ग्राहक लॉयल्टी स्टैम्प कार्ड",
+        totalStamps: total,
+        rewardDescription: getRewardDescription(program) || "1 मुफ़्त विशेष उपहार"
+      },
+      card: {
+        customerName: card?.customerName || "सम्मानित ग्राहक",
+        customerPhone: cleanPhone,
+        currentStamps: cur,
+        totalStamps: total,
+        status: card?.status || "active",
+        rewardCode: card?.rewardCode || "",
+        qrData: `vyapar-stamp:${cleanPhone}`
+      }
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};

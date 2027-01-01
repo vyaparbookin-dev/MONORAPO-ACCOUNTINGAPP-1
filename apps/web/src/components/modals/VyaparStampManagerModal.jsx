@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { X, Star, Gift, Users, CheckCircle2, MessageSquare, Loader2, Sparkles, Plus } from 'lucide-react';
+import { X, Star, Gift, Users, CheckCircle2, MessageSquare, Loader2, Sparkles, Plus, Camera, Printer, QrCode } from 'lucide-react';
 import api from '../../services/api';
+import BarcodeScanner from '../BarcodeScanner';
 
 export default function VyaparStampManagerModal({ isOpen, onClose }) {
   const [activeTab, setActiveTab] = useState('cards');
@@ -26,6 +27,43 @@ export default function VyaparStampManagerModal({ isOpen, onClose }) {
   const [custName, setCustName] = useState('');
   const [custPhone, setCustPhone] = useState('');
   const [billAmt, setBillAmt] = useState('');
+  const [showQrScanner, setShowQrScanner] = useState(false);
+
+  const activeCompanyId = localStorage.getItem('companyId') || program?.companyId || '';
+  const standeeJoinUrl = activeCompanyId ? `${window.location.origin}/stamp-join/${activeCompanyId}` : '';
+  const standeeQrImg = standeeJoinUrl
+    ? `https://api.qrserver.com/v1/create-qr-code/?size=260x260&data=${encodeURIComponent(standeeJoinUrl)}`
+    : '';
+
+  const handleQrScanAward = async (decodedText) => {
+    setShowQrScanner(false);
+    let raw = String(decodedText || '');
+    if (raw.includes('vyapar-stamp:')) raw = raw.split('vyapar-stamp:')[1];
+    else if (raw.includes('dealclose-stamp:')) raw = raw.split('dealclose-stamp:')[1];
+    const clean = raw.replace(/\D/g, '').slice(-10);
+    if (clean.length !== 10) {
+      alert(`अमान्य QR कोड: 10 अंकों का नंबर नहीं मिला (${decodedText})`);
+      return;
+    }
+    setPunching(true);
+    try {
+      const res = await api.post('/api/stamps/award-stamp', {
+        customerPhone: clean,
+        billAmount: Number(billAmt || 0),
+        programId: program?._id
+      });
+      if (res.data?.awarded) {
+        alert(`⭐ QR स्कैन से स्टैम्प जुड़ गया! (${res.data.visualStamps})`);
+        loadData();
+      } else {
+        alert(res.data?.reason || res.data?.message || 'स्टैम्प नहीं जुड़ा (शायद आज का 1 स्टैम्प पहले ही लग चुका है)।');
+      }
+    } catch (err) {
+      alert(err?.response?.data?.message || 'QR Punch failed');
+    } finally {
+      setPunching(false);
+    }
+  };
 
   const loadData = async () => {
     setLoading(true);
@@ -187,7 +225,35 @@ export default function VyaparStampManagerModal({ isOpen, onClose }) {
           >
             <Sparkles size={14} /> ⚙️ Scheme &amp; Custom WhatsApp Message
           </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('standee')}
+            className={`pb-2 text-xs font-black border-b-2 transition cursor-pointer flex items-center gap-1.5 ${
+              activeTab === 'standee' ? 'border-amber-600 text-amber-700' : 'border-transparent text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <QrCode size={14} /> 🖨️ Counter Standee QR
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowQrScanner(prev => !prev)}
+            className="ml-auto mb-1.5 px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold flex items-center gap-1 cursor-pointer"
+          >
+            <Camera size={13} /> {showQrScanner ? 'Close Scanner' : '📷 Camera QR Scan'}
+          </button>
         </div>
+
+        {showQrScanner && (
+          <div className="p-4 bg-slate-950 text-white border-b border-slate-800">
+            <div className="max-w-sm mx-auto space-y-2 text-center">
+              <p className="text-xs font-bold text-amber-300">ग्राहक का Stamp Pass QR कैमरे के सामने रखें:</p>
+              <BarcodeScanner
+                onScanSuccess={handleQrScanAward}
+                onScanFailure={() => {}}
+              />
+            </div>
+          </div>
+        )}
 
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
           {loading ? (
@@ -278,6 +344,31 @@ export default function VyaparStampManagerModal({ isOpen, onClose }) {
                 )}
               </div>
             </>
+          ) : activeTab === 'standee' ? (
+            <div className="text-center space-y-4 py-4">
+              <h3 className="text-sm font-black text-slate-800">🖨️ दुकान काउंटर के लिए Printable Walk-In Stamp QR Standee</h3>
+              <p className="text-xs text-slate-500 max-w-md mx-auto">
+                इस QR को प्रिंट करके काउंटर पर लगाएं — नया ग्राहक स्कैन करके अपना नाम और नंबर डालेगा और उसका डिजिटल स्टैम्प पास बन जाएगा!
+              </p>
+              {standeeQrImg ? (
+                <div className="inline-flex flex-col items-center p-5 bg-white border-2 border-amber-500 rounded-2xl shadow-md space-y-2">
+                  <img src={standeeQrImg} alt="Counter Stamp Standee QR" className="w-52 h-52 object-contain" />
+                  <div className="text-xs font-black text-amber-700">{title}</div>
+                  <div className="text-[10px] text-slate-500 font-mono break-all max-w-xs">{standeeJoinUrl}</div>
+                </div>
+              ) : (
+                <p className="text-xs text-rose-600">Company ID nahi mili — pehle company select karein.</p>
+              )}
+              <div>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="px-5 py-2.5 bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs rounded-xl inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Printer size={14} /> Print Counter Standee
+                </button>
+              </div>
+            </div>
           ) : (
             <form onSubmit={handleSaveProgram} className="space-y-3 text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
