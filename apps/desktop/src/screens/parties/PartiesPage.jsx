@@ -7,6 +7,7 @@ import { syncQueue, formatCompanyContactsWhatsApp } from "@repo/shared";
 import CreditLimitHubModal from '../../components/modals/CreditLimitHubModal';
 import TradeContactTaggerModal from '../../components/modals/TradeContactTaggerModal';
 import AiCallCommandModal from '../../components/modals/AiCallCommandModal';
+import VyaparStampManagerModal from '../../components/modals/VyaparStampManagerModal';
 import { getWebSafeImageUrl, compressImageFile, isPdfUrl } from '../../utils/photoStorage';
 import { storageManager, normalizePartyKey } from '../../services/storageManager';
 import { useCompany } from '../../contexts/CompanyContext';
@@ -1076,6 +1077,7 @@ export default function PartiesPage() {
   const [showBulkImportModal, setShowBulkImportModal] = useState(false);
   const [showTradeTaggerModal, setShowTradeTaggerModal] = useState(false);
   const [showAiCallCommandModal, setShowAiCallCommandModal] = useState(false);
+  const [showVyaparStampModal, setShowVyaparStampModal] = useState(false);
   const [bulkPartiesList, setBulkPartiesList] = useState([]);
   const [bulkImportLoading, setBulkImportLoading] = useState(false);
   const [bulkImportFileName, setBulkImportFileName] = useState('');
@@ -4566,6 +4568,13 @@ export default function PartiesPage() {
               <Bot size={17} /> 🤖 AI Call / Random Number
             </button>
             <button 
+              onClick={() => setShowVyaparStampModal(true)} 
+              className="bg-orange-600 hover:bg-orange-700 text-white px-3.5 py-2.5 rounded-xl font-bold flex items-center gap-1.5 cursor-pointer shadow-md transition text-xs sm:text-sm"
+              title="VyaparBook Stamp Card Scheme, Customer Cards & Custom WhatsApp Message"
+            >
+              <CreditCard size={17} /> ⭐ Stamp Cards
+            </button>
+            <button 
               onClick={() => setShowBulkImportModal(true)} 
               className="bg-teal-600 hover:bg-teal-700 text-white px-3.5 py-2.5 rounded-xl font-bold flex items-center gap-1.5 cursor-pointer shadow-md transition text-xs sm:text-sm"
               title="Excel से देनदार व लेनदार पार्टियां एक साथ बल्क में जोड़ें"
@@ -7398,6 +7407,11 @@ export default function PartiesPage() {
       <AiCallCommandModal
         isOpen={showAiCallCommandModal}
         onClose={() => setShowAiCallCommandModal(false)}
+      />
+
+      <VyaparStampManagerModal
+        isOpen={showVyaparStampModal}
+        onClose={() => setShowVyaparStampModal(false)}
       />
     </>
   );

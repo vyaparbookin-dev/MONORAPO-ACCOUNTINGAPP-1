@@ -9,23 +9,26 @@ import {
   redeemReward,
   listCustomerStampCards
 } from "../controllers/stampController.js";
-import { protect } from "../../../middleware/authmiddleware.js";
+import { protect, requireCompany } from "../../../middleware/authmiddleware.js";
 
 const router = express.Router();
 
+router.use(protect);
+router.use(requireCompany);
+
 // Program CRUD
 router.route("/programs")
-  .post(protect, createProgram)
-  .get(protect, listPrograms);
+  .post(createProgram)
+  .get(listPrograms);
 
 router.route("/programs/:id")
-  .put(protect, updateProgram)
-  .delete(protect, deleteProgram);
+  .put(updateProgram)
+  .delete(deleteProgram);
 
 // Customer Stamps & Rewards
-router.get("/customer-status", protect, getCustomerStampStatus);
-router.post("/award-stamp", protect, awardStamp);
-router.post("/redeem-reward", protect, redeemReward);
-router.get("/customer-cards", protect, listCustomerStampCards);
+router.get("/customer-status", getCustomerStampStatus);
+router.post("/award-stamp", awardStamp);
+router.post("/redeem-reward", redeemReward);
+router.get("/customer-cards", listCustomerStampCards);
 
 export default router;

@@ -86,6 +86,7 @@ import UdharOtpVerificationModal from "../../components/modals/UdharOtpVerificat
 import CreditLimitHubModal from "../../components/modals/CreditLimitHubModal";
 import TradeContactTaggerModal from "../../components/modals/TradeContactTaggerModal";
 import AiCallCommandModal from "../../components/modals/AiCallCommandModal";
+import VyaparStampManagerModal from "../../components/modals/VyaparStampManagerModal";
 import { deduplicateExpenses } from "../../utils/deduplicateExpenses";
 import { deduplicateBills } from "../../utils/deduplicateBills";
 import { speakUpiPayment, playPaymentChime } from "../../utils/soundBox";
@@ -496,6 +497,7 @@ function MobileVyaparAppContent() {
   const [showCreditLimitHub, setShowCreditLimitHub] = useState(false);
   const [showTradeTaggerModal, setShowTradeTaggerModal] = useState(false);
   const [showAiCallCommandModal, setShowAiCallCommandModal] = useState(false);
+  const [showVyaparStampModal, setShowVyaparStampModal] = useState(false);
   const [bypassCreditLock, setBypassCreditLock] = useState(false);
 
   // ⚡ Direct Lump-Sum Amount Bill & Site Tagging States
@@ -11140,6 +11142,13 @@ function MobileVyaparAppContent() {
                   >
                     🤖 AI Call &amp; Report
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowVyaparStampModal(true)}
+                    className="px-2.5 py-1.5 bg-orange-600 hover:bg-orange-700 text-white font-bold text-[11px] rounded-xl shadow-sm cursor-pointer"
+                  >
+                    ⭐ Stamps
+                  </button>
                   <button 
                     onClick={() => {
                       if (partyFilterTab === "to_pay" || partyFilterTab === "supplier") {
@@ -21144,6 +21153,11 @@ function MobileVyaparAppContent() {
       <AiCallCommandModal
         isOpen={showAiCallCommandModal}
         onClose={() => setShowAiCallCommandModal(false)}
+      />
+
+      <VyaparStampManagerModal
+        isOpen={showVyaparStampModal}
+        onClose={() => setShowVyaparStampModal(false)}
       />
 
       {/* 🔔 HARDWARE BACK BUTTON & NON-BLOCKING APP TOAST */}

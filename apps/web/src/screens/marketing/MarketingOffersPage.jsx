@@ -9,6 +9,7 @@ import {
   X, AlertCircle, ArrowRight, Clock, Search, Filter, User, FileText, Eye, History
 } from 'lucide-react';
 import { openWhatsAppDirectly } from '../parties/PartiesPage';
+import VyaparStampManagerModal from '../../components/modals/VyaparStampManagerModal';
 
 // 📋 High-Converting Pre-Designed Offer & Festival Templates
 const PRESET_TEMPLATES = [
@@ -158,6 +159,7 @@ export default function MarketingOffersPage() {
   const [offerTitle, setOfferTitle] = useState('🎉 विशेष डिस्काउंट ऑफर (FLAT 15% OFF)');
   const [discountValue, setDiscountValue] = useState('15% की छूट');
   const [couponCode, setCouponCode] = useState('OFFER15');
+  const [showVyaparStampModal, setShowVyaparStampModal] = useState(false);
   const [minOrder, setMinOrder] = useState('₹999');
   const [validDays, setValidDays] = useState(5);
   const [offerNotes, setOfferNotes] = useState('सभी प्रकार के सामानों पर लागू। जल्दी आएं और ऑफर का लाभ उठाएं।');
@@ -730,6 +732,14 @@ export default function MarketingOffersPage() {
             >
               <History size={15} />
               <span>2. भेजे गए संदेश इतिहास (Outbox Audit Log)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowVyaparStampModal(true)}
+              className="px-4 py-2 rounded-xl text-xs font-black transition cursor-pointer flex items-center gap-2 bg-amber-600 hover:bg-amber-700 text-white shadow-md"
+            >
+              <Sparkles size={15} />
+              <span>⭐ 3. Stamp Card Manager</span>
             </button>
           </div>
         </div>
@@ -2071,6 +2081,11 @@ export default function MarketingOffersPage() {
           </div>
         </div>
       )}
+
+      <VyaparStampManagerModal
+        isOpen={showVyaparStampModal}
+        onClose={() => setShowVyaparStampModal(false)}
+      />
     </div>
   );
 }
