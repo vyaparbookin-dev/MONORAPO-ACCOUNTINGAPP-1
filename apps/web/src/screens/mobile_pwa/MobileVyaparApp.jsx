@@ -5107,12 +5107,21 @@ function MobileVyaparAppContent() {
         }
 
         const stampAward = res?.data?.stampResult;
-        if (stampAward?.awarded) {
-          let msg = `⭐ ग्राहक का स्टैंप जुड़ा: ${stampAward.visualStamps}`;
-          if (stampAward.rewardUnlocked) {
+        const loyaltyShare = res?.data?.loyaltyShare;
+        if (stampAward?.awarded || loyaltyShare?.waLink) {
+          let msg = stampAward?.awarded
+            ? `⭐ ग्राहक का स्टैंप जुड़ा: ${stampAward.visualStamps}`
+            : `🎁 ग्राहक का डिजिटल स्टैम्प कार्ड तैयार है!`;
+          if (stampAward?.rewardUnlocked) {
             msg += `\n\n🎉 बधाई! लक्ष्य पूरा हुआ - रिवॉर्ड कोड: ${stampAward.rewardData?.code} (${stampAward.rewardDescription})`;
           }
-          alert(msg);
+          if (loyaltyShare?.waLink) {
+            if (window.confirm(`${msg}\n\n📲 Kya aap abhi WhatsApp par Stamp Card Send karna chahte hain?`)) {
+              window.open(loyaltyShare.waLink, "_blank");
+            }
+          } else {
+            alert(msg);
+          }
         }
       }
     } catch (err) {

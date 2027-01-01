@@ -589,10 +589,31 @@ _(नोट: कृपया अपने मोबाइल पर उपरो
         ? `https://wa.me/${custPhoneClean.slice(-10)}?text=${encodeURIComponent(legalAgreementText)}`
         : "";
 
+      let loyaltyShare = null;
+      if (custPhoneClean.length >= 10) {
+        const cleanTen = custPhoneClean.slice(-10);
+        const dealcloseOrigin = String(process.env.DEALCLOSE_FRONTEND_URL || "https://dealcloseai.in").replace(/\/+$/, "");
+        const passLink = `${dealcloseOrigin}/pass/${cleanTen}`;
+        const stampLine = stampResult?.awarded
+          ? `⭐ आज का स्टैम्प जुड़ गया: ${stampResult.visualStamps || "+1"}\n`
+          : `⭐ आपका डिजिटल स्टैम्प & लॉयल्टी कार्ड तैयार है!\n`;
+        const rewardLine = stampResult?.rewardUnlocked && stampResult?.rewardData?.code
+          ? `🎉 बधाई! रिवॉर्ड अनलॉक: *${stampResult.rewardData.code}* (${stampResult.rewardDescription || "Free Gift"})\n`
+          : "";
+        const loyaltyWaText = `🙏 नमस्ते ${bill.customerName || "ग्राहक"} जी!\nबिल #${bill.billNumber || ""} (₹${Number(bill.finalAmount || bill.total || 0).toLocaleString("en-IN")}) के लिए धन्यवाद!\n${stampLine}${rewardLine}🎁 अपना लाइव स्टैम्प कार्ड यहाँ देखें:\n👉 ${passLink}`;
+        loyaltyShare = {
+          phone: cleanTen,
+          passLink,
+          waText: loyaltyWaText,
+          waLink: `https://wa.me/91${cleanTen}?text=${encodeURIComponent(loyaltyWaText)}`
+        };
+      }
+
       res.status(201).json({ 
         success: true, 
         bill, 
         stampResult, 
+        loyaltyShare,
         udharProtection: shouldProtectWithOtp ? {
           isUdharProtected: true,
           otpCode,
