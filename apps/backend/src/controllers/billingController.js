@@ -600,7 +600,22 @@ _(नोट: कृपया अपने मोबाइल पर उपरो
         const rewardLine = stampResult?.rewardUnlocked && stampResult?.rewardData?.code
           ? `🎉 बधाई! रिवॉर्ड अनलॉक: *${stampResult.rewardData.code}* (${stampResult.rewardDescription || "Free Gift"})\n`
           : "";
-        const loyaltyWaText = `🙏 नमस्ते ${bill.customerName || "ग्राहक"} जी!\nबिल #${bill.billNumber || ""} (₹${Number(bill.finalAmount || bill.total || 0).toLocaleString("en-IN")}) के लिए धन्यवाद!\n${stampLine}${rewardLine}🎁 अपना लाइव स्टैम्प कार्ड यहाँ देखें:\n👉 ${passLink}`;
+        let customTpl = "";
+        try {
+          const { default: StampProgram } = await import("../modules/loyalty/models/stampProgram.js");
+          const prog = await StampProgram.findOne({ companyId: req.companyId, isActive: true }).select("customWhatsappMessage").lean();
+          customTpl = String(prog?.customWhatsappMessage || "").trim();
+        } catch (_) {}
+
+        const loyaltyWaText = customTpl
+          ? customTpl
+              .replace(/\{name\}/gi, bill.customerName || "ग्राहक")
+              .replace(/\{billNo\}/gi, bill.billNumber || "")
+              .replace(/\{amount\}/gi, Number(bill.finalAmount || bill.total || 0).toLocaleString("en-IN"))
+              .replace(/\{stamps\}/gi, stampResult?.visualStamps || "+1")
+              .replace(/\{reward\}/gi, stampResult?.rewardDescription || "Free Gift")
+              .replace(/\{passLink\}/gi, passLink)
+          : `🙏 नमस्ते ${bill.customerName || "ग्राहक"} जी!\nबिल #${bill.billNumber || ""} (₹${Number(bill.finalAmount || bill.total || 0).toLocaleString("en-IN")}) के लिए धन्यवाद!\n${stampLine}${rewardLine}🎁 अपना लाइव स्टैम्प कार्ड यहाँ देखें:\n👉 ${passLink}`;
         loyaltyShare = {
           phone: cleanTen,
           passLink,

@@ -38,6 +38,7 @@ const stampProgramSchema = new mongoose.Schema({
 
   // Anti-fraud / Anti-gaming rule
   oneStampPerDay: { type: Boolean, default: true },
+  customWhatsappMessage: { type: String, default: "" },
 
   isActive: { type: Boolean, default: true },
   createdAt: { type: Date, default: Date.now },
