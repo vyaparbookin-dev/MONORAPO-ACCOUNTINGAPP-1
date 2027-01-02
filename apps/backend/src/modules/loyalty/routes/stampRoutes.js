@@ -9,7 +9,10 @@ import {
   redeemReward,
   listCustomerStampCards,
   publicRegisterWalkinStamp,
-  publicGetCompanyStampPass
+  publicGetCompanyStampPass,
+  getStampSystemStatus,
+  toggleStampSystem,
+  publicGetStampConfig
 } from "../controllers/stampController.js";
 import { protect, requireCompany } from "../../../middleware/authmiddleware.js";
 
@@ -18,9 +21,13 @@ const router = express.Router();
 // 🌐 Public Walk-in QR Registration & Digital Pass View (Standalone VyaparBook)
 router.post("/public/register/:companyId", publicRegisterWalkinStamp);
 router.get("/public/pass/:companyId/:phone", publicGetCompanyStampPass);
+router.get("/public/config/:companyId", publicGetStampConfig);
 
 router.use(protect);
 router.use(requireCompany);
+
+router.get("/system-status", getStampSystemStatus);
+router.post("/system-toggle", toggleStampSystem);
 
 // Program CRUD
 router.route("/programs")

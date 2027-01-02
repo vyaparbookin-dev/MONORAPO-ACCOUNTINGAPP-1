@@ -16,6 +16,15 @@ export default function PublicStampPassPage({ mode = 'pass' }) {
   // Pass view
   const [loading, setLoading] = useState(mode === 'pass');
   const [passData, setPassData] = useState(null);
+  const [stampEnabled, setStampEnabled] = useState(false);
+
+  useEffect(() => {
+    if (mode === 'join' && companyId) {
+      api.get(`/api/stamps/public/config/${companyId}`).then(r => {
+        if (r.data?.success) setStampEnabled(Boolean(r.data.stampSystemEnabled));
+      }).catch(() => {});
+    }
+  }, [mode, companyId]);
 
   const loadPass = async () => {
     if (!companyId || !phone) return;
@@ -70,9 +79,13 @@ export default function PublicStampPassPage({ mode = 'pass' }) {
             <div className="w-14 h-14 rounded-2xl bg-amber-500 text-black flex items-center justify-center mx-auto shadow-lg">
               <Star className="w-7 h-7 fill-black" />
             </div>
-            <h1 className="text-xl font-black">अपना डिजिटल स्टैम्प पास पाएं</h1>
+            <h1 className="text-xl font-black">
+              {stampEnabled ? 'अपना डिजिटल स्टैम्प पास पाएं' : 'VIP ग्राहक चेक-इन'}
+            </h1>
             <p className="text-xs text-slate-400">
-              हर विजिट/बिल पर स्टैम्प पाएं और लक्ष्य पूरा होने पर मुफ़्त उपहार या छूट अनलॉक करें!
+              {stampEnabled
+                ? 'हर विजिट/बिल पर स्टैम्प पाएं और लक्ष्य पूरा होने पर मुफ़्त उपहार या छूट अनलॉक करें!'
+                : 'अपना नाम और व्हाट्सएप नंबर दर्ज करें — विशेष ऑफर्स व VIP अपडेट्स सीधे पाएं!'}
             </p>
           </div>
 
@@ -140,6 +153,7 @@ export default function PublicStampPassPage({ mode = 'pass' }) {
   }
 
   const { shop, program, card } = passData;
+  const isStampOn = Boolean(passData.stampSystemEnabled);
   const total = card.totalStamps || 5;
   const cur = card.currentStamps || 0;
   const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=240x240&data=${encodeURIComponent(card.qrData)}`;
@@ -160,39 +174,45 @@ export default function PublicStampPassPage({ mode = 'pass' }) {
             <h1 className="text-lg font-black mt-0.5">{card.customerName}</h1>
             <p className="text-xs text-slate-400 font-mono">{card.customerPhone}</p>
           </div>
-          <span className="px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30 text-xs font-black">
-            {cur} / {total} ⭐
-          </span>
-        </div>
-
-        <div className="grid grid-cols-5 gap-2">
-          {Array.from({ length: total }).map((_, idx) => {
-            const filled = idx < cur;
-            return (
-              <div
-                key={idx}
-                className={`aspect-square rounded-2xl border flex items-center justify-center ${
-                  filled
-                    ? 'bg-amber-500 border-amber-300 text-black shadow-md'
-                    : 'bg-slate-950 border-dashed border-slate-700 text-slate-600'
-                }`}
-              >
-                {filled ? <Star className="w-5 h-5 fill-black" /> : <span className="text-xs font-bold">{idx + 1}</span>}
-              </div>
-            );
-          })}
-        </div>
-
-        <div className="bg-slate-950 border border-slate-800 rounded-2xl p-3 text-xs flex items-center justify-between">
-          <span className="text-slate-300 flex items-center gap-1.5">
-            <Gift size={14} className="text-amber-400" /> इनाम: <strong>{program.rewardDescription}</strong>
-          </span>
-          {card.rewardCode && (
-            <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono font-bold">
-              {card.rewardCode}
+          {isStampOn && (
+            <span className="px-2.5 py-1 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30 text-xs font-black">
+              {cur} / {total} ⭐
             </span>
           )}
         </div>
+
+        {isStampOn && (
+          <>
+            <div className="grid grid-cols-5 gap-2">
+              {Array.from({ length: total }).map((_, idx) => {
+                const filled = idx < cur;
+                return (
+                  <div
+                    key={idx}
+                    className={`aspect-square rounded-2xl border flex items-center justify-center ${
+                      filled
+                        ? 'bg-amber-500 border-amber-300 text-black shadow-md'
+                        : 'bg-slate-950 border-dashed border-slate-700 text-slate-600'
+                    }`}
+                  >
+                    {filled ? <Star className="w-5 h-5 fill-black" /> : <span className="text-xs font-bold">{idx + 1}</span>}
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="bg-slate-950 border border-slate-800 rounded-2xl p-3 text-xs flex items-center justify-between">
+              <span className="text-slate-300 flex items-center gap-1.5">
+                <Gift size={14} className="text-amber-400" /> इनाम: <strong>{program.rewardDescription}</strong>
+              </span>
+              {card.rewardCode && (
+                <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-mono font-bold">
+                  {card.rewardCode}
+                </span>
+              )}
+            </div>
+          </>
+        )}
 
         <div className="bg-white rounded-2xl p-4 flex flex-col items-center text-center">
           <img src={qrUrl} alt="Stamp Pass QR" className="w-44 h-44 object-contain" />

@@ -569,10 +569,15 @@ _(नोट: कृपया अपने मोबाइल पर उपरो
       ).catch(() => {});
     }
 
-    // --- AUTOMATIC DIGITAL LOYALTY STAMPS EVALUATION ---
+    // --- AUTOMATIC DIGITAL LOYALTY STAMPS EVALUATION (Only when stampSystemEnabled is ON) ---
     let stampResult = null;
+    let isStampEnabled = false;
     try {
-      stampResult = await processStampAwardOnBill(req.companyId, bill);
+      const compDoc = await Company.findById(req.companyId).select("stampSystemEnabled").lean();
+      isStampEnabled = Boolean(compDoc?.stampSystemEnabled);
+      if (isStampEnabled) {
+        stampResult = await processStampAwardOnBill(req.companyId, bill);
+      }
     } catch (stampErr) {
       console.warn("Auto stamp award warning:", stampErr.message);
     }
@@ -590,7 +595,7 @@ _(नोट: कृपया अपने मोबाइल पर उपरो
         : "";
 
       let loyaltyShare = null;
-      if (custPhoneClean.length >= 10) {
+      if (isStampEnabled && custPhoneClean.length >= 10) {
         const cleanTen = custPhoneClean.slice(-10);
         const dealcloseOrigin = String(process.env.DEALCLOSE_FRONTEND_URL || "https://dealcloseai.in").replace(/\/+$/, "");
         const passLink = `${dealcloseOrigin}/pass/${cleanTen}`;

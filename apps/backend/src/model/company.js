@@ -73,6 +73,7 @@ const companySchema = new mongoose.Schema({
 
   // Udhar / Credit Settings
   udharOtpThreshold: { type: Number, default: 500 }, // Under this amount, Udhar OTP is not mandatory / auto-approved
+  stampSystemEnabled: { type: Boolean, default: false }, // Opt-in toggle for Stamp Card Loyalty on billing & QR
 
   // New Settings object for extensibility
   settings: {

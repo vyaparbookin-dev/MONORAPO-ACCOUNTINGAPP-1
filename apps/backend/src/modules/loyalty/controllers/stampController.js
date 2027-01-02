@@ -557,6 +557,7 @@ export const publicGetCompanyStampPass = async (req, res) => {
 
     return res.status(200).json({
       success: true,
+      stampSystemEnabled: Boolean(company?.stampSystemEnabled),
       shop: {
         id: companyId,
         name: company?.name || "Partner Store",
@@ -577,6 +578,51 @@ export const publicGetCompanyStampPass = async (req, res) => {
         rewardCode: card?.rewardCode || "",
         qrData: `vyapar-stamp:${cleanPhone}`
       }
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+export const getStampSystemStatus = async (req, res) => {
+  try {
+    const { default: Company } = await import("../../../model/company.js");
+    const comp = await Company.findById(req.companyId).select("stampSystemEnabled").lean();
+    return res.status(200).json({ success: true, stampSystemEnabled: Boolean(comp?.stampSystemEnabled) });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+export const toggleStampSystem = async (req, res) => {
+  try {
+    const { default: Company } = await import("../../../model/company.js");
+    const enabled = Boolean(req.body?.enabled);
+    await Company.findByIdAndUpdate(req.companyId, { $set: { stampSystemEnabled: enabled } });
+    return res.status(200).json({
+      success: true,
+      stampSystemEnabled: enabled,
+      message: enabled
+        ? "✅ VyaparBook Stamp Card System ON ho gaya! Ab Billing aur Counter QR par Stamp Card chalega."
+        : "✅ VyaparBook Stamp Card System OFF ho gaya! Ab normal billing bina Stamp Card ke chalegi."
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+};
+
+export const publicGetStampConfig = async (req, res) => {
+  try {
+    const { companyId } = req.params;
+    if (!companyId || !mongoose.Types.ObjectId.isValid(companyId)) {
+      return res.status(200).json({ success: true, stampSystemEnabled: false, shopName: "Partner Store" });
+    }
+    const { default: Company } = await import("../../../model/company.js");
+    const comp = await Company.findById(companyId).select("name stampSystemEnabled").lean();
+    return res.status(200).json({
+      success: true,
+      stampSystemEnabled: Boolean(comp?.stampSystemEnabled),
+      shopName: comp?.name || "Partner Store"
     });
   } catch (err) {
     return res.status(500).json({ success: false, message: err.message });

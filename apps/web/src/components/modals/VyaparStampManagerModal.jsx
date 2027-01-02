@@ -28,6 +28,8 @@ export default function VyaparStampManagerModal({ isOpen, onClose }) {
   const [custPhone, setCustPhone] = useState('');
   const [billAmt, setBillAmt] = useState('');
   const [showQrScanner, setShowQrScanner] = useState(false);
+  const [stampSystemEnabled, setStampSystemEnabled] = useState(false);
+  const [togglingStamp, setTogglingStamp] = useState(false);
 
   const activeCompanyId = localStorage.getItem('companyId') || program?.companyId || '';
   const standeeJoinUrl = activeCompanyId ? `${window.location.origin}/stamp-join/${activeCompanyId}` : '';
@@ -68,10 +70,14 @@ export default function VyaparStampManagerModal({ isOpen, onClose }) {
   const loadData = async () => {
     setLoading(true);
     try {
-      const [progRes, cardsRes] = await Promise.all([
+      const [progRes, cardsRes, statusRes] = await Promise.all([
         api.get('/api/stamps/programs').catch(() => ({ data: { programs: [] } })),
-        api.get('/api/stamps/customer-cards').catch(() => ({ data: { cards: [] } }))
+        api.get('/api/stamps/customer-cards').catch(() => ({ data: { cards: [] } })),
+        api.get('/api/stamps/system-status').catch(() => ({ data: { stampSystemEnabled: false } }))
       ]);
+      if (typeof statusRes?.data?.stampSystemEnabled === 'boolean') {
+        setStampSystemEnabled(statusRes.data.stampSystemEnabled);
+      }
       const progs = progRes.data?.programs || [];
       if (progs.length > 0) {
         const p = progs[0];
@@ -201,9 +207,32 @@ export default function VyaparStampManagerModal({ isOpen, onClose }) {
               Bina kisi external app ke seedhe VyaparBook me Stamp Scheme, Customer Cards aur Custom WhatsApp Message chalayein
             </p>
           </div>
-          <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-white/20 cursor-pointer">
-            <X size={20} />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={togglingStamp}
+              onClick={async () => {
+                setTogglingStamp(true);
+                try {
+                  const nextVal = !stampSystemEnabled;
+                  const res = await api.post('/api/stamps/system-toggle', { enabled: nextVal });
+                  setStampSystemEnabled(nextVal);
+                  alert(res.data?.message || 'Updated!');
+                } finally { setTogglingStamp(false); }
+              }}
+              className={`px-3 py-1.5 rounded-xl text-xs font-black border cursor-pointer transition ${
+                stampSystemEnabled
+                  ? 'bg-emerald-500 text-white border-emerald-300'
+                  : 'bg-slate-900/70 text-amber-200 border-white/30'
+              }`}
+              title="OFF rakhne par Billing aur Counter QR bina Stamp Card ke chalenge"
+            >
+              {stampSystemEnabled ? '✅ Stamp System: ON' : '⭕ Stamp System: OFF'}
+            </button>
+            <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-white/20 cursor-pointer">
+              <X size={20} />
+            </button>
+          </div>
         </div>
 
         <div className="px-4 pt-2.5 bg-slate-50 border-b border-slate-200 flex gap-4">
